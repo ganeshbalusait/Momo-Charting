@@ -18,7 +18,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { createPortal } from "react-dom";
 import { Zap } from "lucide-react";
 import {
-  chartEventMarkers, earningsCardLines, eventsSignature, eventsUrl, headlineList, headlineStamp, headlinesUrl, logoUrl, markerLabel, moodLine,
+  chartEventMarkers, earningsCardLines, eventsSignature, eventsUrl, headlineList, iconSpot, headlineStamp, headlinesUrl, logoUrl, markerLabel, moodLine,
   nextLoadDelay, toneLabel, uncrowded,
 } from "./chartEvents.js";
 import "./chartEvents.css";
@@ -205,6 +205,10 @@ function NewsPopup({ ticker, payload, days, stamps, anchor, onClose }) {
             {item.url ? <a href={item.url} target="_blank" rel="noreferrer noopener">{item.headline}</a> : <span>{item.headline}</span>}
           </li>)}</ul>
         </> : <p className="chart-events-empty">No stored headlines for {ticker} in the last {payload?.newsLookbackDays || 45} days.</p>}
+        {/* Phone only: the way to switch the chart's icons off (a desktop has the toolbar button). */}
+        <button type="button" className="chart-events-hide" data-testid="chart-events-hide" onClick={() => { onClose(); setEnabled(false); }}>
+          Hide the news and earnings icons on the chart
+        </button>
       </div>
     </Popup>
   );
@@ -289,9 +293,15 @@ export default function ChartEventMarkers({ symbol = "", chartApiRef, chartVersi
       const spots = markers.map((marker) => {
         let x = timeScale.timeToCoordinate(marker.time);
         if (x != null && marker.barsAhead) x += marker.barsAhead * spacing;
-        // A candle whose middle is inside the pane keeps its icon; the icon itself is kept fully inside.
-        return { kind: marker.kind, slot: marker.slot, x: x == null || x < minX || x > width ? null : Math.min(Math.max(x, minX + ICON / 2), width - ICON / 2) };
+        // A candle whose middle is inside the pane keeps its icon; the icon itself is kept fully inside. The
+        // one news bolt is always on screen, pinned to the edge when the latest candle is out of view.
+        return { kind: marker.kind, slot: marker.slot, ...iconSpot(x, { minX, width, icon: ICON, pin: marker.latest === true }) };
       });
+      // The news bolt is never hidden: where an earnings icon is in its place it sits one row up.
+      const bolt = spots.findIndex((spot, index) => markers[index].latest === true && spot.x !== null);
+      if (bolt >= 0 && spots.some((spot, index) => index !== bolt && spot.x !== null && spot.slot === spots[bolt].slot && Math.abs(spot.x - spots[bolt].x) < ICON + 4)) {
+        spots[bolt].slot += 1;
+      }
       const shown = uncrowded(spots, ICON + 4);
       for (let index = 0; index < nodes.length; index += 1) {
         const node = nodes[index];
@@ -299,6 +309,7 @@ export default function ChartEventMarkers({ symbol = "", chartApiRef, chartVersi
         const display = spot && shown[index] ? "" : "none";
         if (node.style.display !== display) node.style.display = display;
         if (display) continue;
+        if (node.dataset.pinned !== spot.pinned) node.dataset.pinned = spot.pinned;
         const transform = `translate(${Math.round(left + spot.x - ICON / 2)}px, ${Math.round(floor - ICON - 3 - spot.slot * SLOT_GAP)}px)`;
         if (node.style.transform !== transform) node.style.transform = transform;
       }
@@ -346,8 +357,11 @@ export default function ChartEventMarkers({ symbol = "", chartApiRef, chartVersi
         data-count={markers.length}
         data-loaded={payload ? "yes" : "no"}
       >
-        {/* Phone only (the stylesheet hides it on a desktop, where the toolbar has the button). */}
-        <button
+        {/* Phone only (the stylesheet hides it on a desktop, where the toolbar has the button), and only while
+            the icons are OFF, to turn them back on. While they are on it looked like the news bolt, and a tap on
+            it switched the icons off instead of opening the headlines (2026-11-29): the off switch is in the
+            headlines sheet now. */}
+        {enabled ? null : <button
           type="button"
           className={`chart-events-phone-toggle${enabled ? " is-active" : ""}`}
           style={{ visibility: "hidden" }}
@@ -356,7 +370,7 @@ export default function ChartEventMarkers({ symbol = "", chartApiRef, chartVersi
           title={enabled ? "News and earnings icons are on: tap to hide them" : "Show news and earnings icons under the candles"}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => { event.stopPropagation(); setEnabled(!enabled); }}
-        ><Zap size={12} aria-hidden="true" /></button>
+        ><Zap size={12} aria-hidden="true" /></button>}
         {markers.map((marker) => (marker.kind === "earnings" ? <button
           key={`e|${marker.time}|${marker.barsAhead}`}
           type="button"

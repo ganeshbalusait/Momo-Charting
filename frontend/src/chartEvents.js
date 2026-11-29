@@ -185,6 +185,19 @@ export function chartEventMarkers({ news = [], earnings = [], bars = [], timefra
   return markers;
 }
 
+// Where an icon is drawn along the chart: { x, pinned }. `x` is the middle of its candle (null: not on the
+// chart). An icon whose candle is in view sits on it, kept fully inside; one whose candle is out of view is not
+// drawn (x null), unless `pin`: the one news bolt always stays on screen, at the edge its candle went past
+// (2026-11-29: scrolled back on a phone it was gone, and only the look-alike on/off chip was left to tap).
+export function iconSpot(x, { minX = 0, width = 0, icon = 20, pin = false } = {}) {
+  const low = minX + icon / 2;
+  const high = width - icon / 2;
+  const known = x !== null && x !== undefined && Number.isFinite(Number(x));
+  if (known && x >= minX && x <= width) return { x: Math.min(Math.max(x, low), high), pinned: "" };
+  if (!pin) return { x: null, pinned: "" };
+  return known && x < minX ? { x: low, pinned: "left" } : { x: high, pinned: "right" };
+}
+
 // Positive / negative (2026-11-29, Ganesh: "news is bullish or bearish ... I mean news is positive or negative").
 // Each headline arrives with tone "positive" | "negative" | "neutral" from the server (chart_events.tone_of).
 export function toneCounts(items = []) {

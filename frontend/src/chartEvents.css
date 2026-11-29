@@ -138,3 +138,12 @@ p.chart-events-mood { margin: 10px 2px 0; color: #8a8a97; font-size: 11px; font-
   .chart-events-popup > header.is-centered { padding-top: 10px; }
   .chart-events-popup { max-height: 78vh; border-radius: 22px 22px 0 0; }
 }
+
+/* The off switch on a phone: a quiet line at the end of the headlines sheet. */
+.chart-events-hide { display: none; }
+@media (max-width: 760px) {
+  .chart-events-hide {
+    display: block; width: 100%; margin: 16px 0 4px; padding: 11px 12px; border: 1px solid #34343d; border-radius: 10px;
+    background: transparent; color: #9a9aa8; font: 600 12.5px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif; cursor: pointer;
+  }
+}

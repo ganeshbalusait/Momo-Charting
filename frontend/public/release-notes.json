@@ -2,6 +2,15 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-11-29T08:56:06-05:00",
+      "heading": "Chart news bolt: always on screen, and the popup opens",
+      "items": [
+        "Fixed: on the phone, tapping the bolt at the bottom-left of the chart did nothing. That was the on/off chip, which looked just like the news bolt: a tap switched the icons off instead of opening the headlines. The chip is gone while the icons are on.",
+        "The news bolt now stays on screen. When the latest candle is in view it sits on it; when you scroll the chart back in time it waits at the right edge. Tap it anywhere for \"Headlines for NVDA\".",
+        "To hide the icons on the phone: open the headlines and tap \"Hide the news and earnings icons on the chart\" at the end of the list. A dim bolt chip at the bottom-left then brings them back. On a desktop the toolbar bolt button still does both."
+      ]
+    },
+    {
       "at": "2026-11-29T08:50:17-05:00",
       "heading": "Chart news: one bolt with everything, like TradingView",
       "items": [

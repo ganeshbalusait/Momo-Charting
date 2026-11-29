@@ -175,21 +175,39 @@ e2eTest("on a phone the headlines open as a sheet from the bottom, the headlines
     const { page } = app;
     const { chart } = await iconsOn(page);
     await iconsInsideChart(chart);
-    // On a phone the toolbar row has no room for the on/off button: it is a chip at the left of the icon row.
+    // On a phone the toolbar row has no room for the on/off button. While the icons are on there is no on/off
+    // chip in the icon row either: it looked like the news bolt, and a tap on it switched the icons off instead
+    // of opening the headlines (2026-11-29, Ganesh: "popup is not working").
     assert.equal(await chart.locator(TOGGLE).isVisible(), false);
     const chip = chart.locator("button.chart-events-phone-toggle");
-    await chip.waitFor({ state: "visible", timeout: 15_000 });
-    assert.equal(await chip.getAttribute("aria-pressed"), "true");
-    const chipBox = await chip.boundingBox();
-    const iconLefts = await chart.locator(".chart-events-icon:visible").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().left));
-    assert.ok(iconLefts.every((left) => left >= chipBox.x + chipBox.width), "an icon sits under the on/off chip");
-    await chip.click();
+    assert.equal(await chip.count(), 0);
+    const bolt = chart.locator(".chart-events-icon.is-news:visible");
+
+    // Scrolled back in time, the latest candle is out of view: the bolt stays, pinned to the right edge.
+    const canvas = await chart.locator(".oi-finder-chart-canvas").boundingBox();
+    const back = chart.locator(".oi-chart-scrollbar-arrow").first();
+    for (let taps = 0; taps < 12 && (await bolt.getAttribute("data-pinned")) !== "right"; taps += 1) {
+      await back.click();
+      await page.waitForTimeout(250);
+    }
+    assert.equal(await bolt.getAttribute("data-pinned"), "right", "the bolt was not pinned after scrolling back");
+    const pinned = await bolt.boundingBox();
+    assert.ok(pinned.x >= canvas.x && pinned.x + pinned.width <= canvas.x + canvas.width + 1, "the pinned bolt is cut off");
+
+    // The off switch is at the end of the headlines sheet; a dim chip then turns the icons back on.
+    await bolt.click();
+    const offSheet = page.locator(NEWS);
+    await offSheet.waitFor({ state: "visible", timeout: 15_000 });
+    await offSheet.locator('[data-testid="chart-events-hide"]').click();
+    await offSheet.waitFor({ state: "detached", timeout: 10_000 });
     await chart.locator(".chart-events-icon").first().waitFor({ state: "detached", timeout: 10_000 });
     assert.equal(await readStorage(page, "oiFinderChartEvents"), "off");
+    await chip.waitFor({ state: "visible", timeout: 15_000 });
     assert.equal(await chip.getAttribute("aria-pressed"), "false");
     await chip.click();
-    await chart.locator(".chart-events-icon.is-news:visible").first().waitFor({ timeout: 30_000 });
-    await chart.locator(".chart-events-icon.is-news:visible").last().click();
+    await bolt.waitFor({ timeout: 30_000 });
+    assert.equal(await chip.count(), 0);
+    await bolt.click();
     const popup = page.locator(NEWS);
     await popup.waitFor({ state: "visible", timeout: 15_000 });
     await popup.locator('[data-testid="chart-events-ai"][data-status="off"]').waitFor({ timeout: 15_000 });
