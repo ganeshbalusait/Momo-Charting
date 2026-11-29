@@ -294,8 +294,9 @@ export default function ChartEventMarkers({ symbol = "", chartApiRef, chartVersi
         let x = timeScale.timeToCoordinate(marker.time);
         if (x != null && marker.barsAhead) x += marker.barsAhead * spacing;
         // A candle whose middle is inside the pane keeps its icon; the icon itself is kept fully inside. The
-        // one news bolt is always on screen, pinned to the edge when the latest candle is out of view.
-        return { kind: marker.kind, slot: marker.slot, ...iconSpot(x, { minX, width, icon: ICON, pin: marker.latest === true }) };
+        // news bolt moves with the latest candle and leaves the screen with it, as TradingView's does
+        // (2026-11-29, Ganesh: "News icon is not moving", about the bolt held at the edge of the chart).
+        return { kind: marker.kind, slot: marker.slot, ...iconSpot(x, { minX, width, icon: ICON }) };
       });
       // The news bolt is never hidden: where an earnings icon is in its place it sits one row up.
       const bolt = spots.findIndex((spot, index) => markers[index].latest === true && spot.x !== null);

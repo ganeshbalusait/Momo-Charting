@@ -276,18 +276,12 @@ test("with one bolt for the news, it sits on the latest candle and stands for ev
   assert.deepEqual(chartEventMarkers({ news: stories, earnings, bars, timeframe: "D", newsIcons: "latest" }).map((marker) => marker.kind), ["earnings", "news"]);
 });
 
-// ---- the one bolt is always on screen (2026-11-29: scrolled back, only the on/off chip was left and it looked
-// like the bolt, so tapping it switched the icons off instead of opening the headlines) -------------------------
-test("the news bolt stays on screen: at its candle when that is in view, pinned to the edge the candle went past otherwise", () => {
+// ---- the bolt moves with its candle (2026-11-29: "News icon is not moving", about a bolt held at the edge) ----
+test("an icon sits on its candle, kept whole near an edge, and is not drawn when its candle is out of view", () => {
   const room = { minX: 0, width: 300, icon: 20 };
   assert.deepEqual(iconSpot(120, room), { x: 120, pinned: "" });
-  // Near an edge the whole icon is kept inside.
   assert.deepEqual(iconSpot(296, room), { x: 290, pinned: "" });
-  // An ordinary icon whose candle is out of view is not drawn.
   assert.deepEqual(iconSpot(640, room), { x: null, pinned: "" });
+  assert.deepEqual(iconSpot(-80, room), { x: null, pinned: "" });
   assert.deepEqual(iconSpot(null, room), { x: null, pinned: "" });
-  // The news bolt is pinned: latest candle off to the right (the chart is scrolled back) or to the left.
-  assert.deepEqual(iconSpot(640, { ...room, pin: true }), { x: 290, pinned: "right" });
-  assert.deepEqual(iconSpot(-80, { ...room, pin: true }), { x: 10, pinned: "left" });
-  assert.deepEqual(iconSpot(null, { ...room, pin: true }), { x: 290, pinned: "right" });
 });

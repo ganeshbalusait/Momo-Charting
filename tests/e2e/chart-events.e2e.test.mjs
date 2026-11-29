@@ -183,16 +183,16 @@ e2eTest("on a phone the headlines open as a sheet from the bottom, the headlines
     assert.equal(await chip.count(), 0);
     const bolt = chart.locator(".chart-events-icon.is-news:visible");
 
-    // Scrolled back in time, the latest candle is out of view: the bolt stays, pinned to the right edge.
-    const canvas = await chart.locator(".oi-finder-chart-canvas").boundingBox();
+    // The bolt moves with the latest candle (2026-11-29, Ganesh: "News icon is not moving"): scrolling back in
+    // time carries it to the right and off the chart with its candle, and the latest view brings it back.
     const back = chart.locator(".oi-chart-scrollbar-arrow").first();
-    for (let taps = 0; taps < 12 && (await bolt.getAttribute("data-pinned")) !== "right"; taps += 1) {
+    for (let taps = 0; taps < 14 && (await bolt.count()) > 0; taps += 1) {
       await back.click();
-      await page.waitForTimeout(250);
+      await page.waitForTimeout(300);
     }
-    assert.equal(await bolt.getAttribute("data-pinned"), "right", "the bolt was not pinned after scrolling back");
-    const pinned = await bolt.boundingBox();
-    assert.ok(pinned.x >= canvas.x && pinned.x + pinned.width <= canvas.x + canvas.width + 1, "the pinned bolt is cut off");
+    assert.equal(await bolt.count(), 0, "the bolt stayed on screen after its candle scrolled out of view");
+    await chart.locator(".oi-chart-scrollbar-arrow.is-live").click();
+    await bolt.waitFor({ timeout: 15_000 });
 
     // The off switch is at the end of the headlines sheet; a dim chip then turns the icons back on.
     await bolt.click();
