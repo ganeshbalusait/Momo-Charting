@@ -1,0 +1,177 @@
+"""Integration (2026-11-28, chart news and earnings icons): the real
+GET /api/chart-events and GET /api/ai/headlines over HTTP, with the real
+headline store behind them. Only what leaves the PC is faked: the two earnings
+providers and the AI model."""
+
+from __future__ import annotations
+
+import time
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from agents import ai_endpoints, ai_provider
+from api_harness import api_server, running_api
+
+SYMBOL = "ZEVT"  # not a real ticker: nothing else stores headlines for it
+BUSY = "ZBSY"  # its own ticker: the scratch database is shared by the tests in a run
+
+
+def stamp(days_ago: float) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).replace(microsecond=0).isoformat()
+
+
+@pytest.fixture(autouse=True)
+def clean(monkeypatch):
+    ai_endpoints.invalidate()
+    for name in ("_chart_news_cache", "_chart_earnings_book"):
+        api_server.STATE.__dict__.pop(name, None)
+    monkeypatch.setenv("FMP_API_KEY", "test-only-not-a-key")
+    monkeypatch.setenv("FINNHUB_API_KEY", "test-only-not-a-key")
+    yield
+    ai_endpoints.invalidate()
+    for name in ("_chart_news_cache", "_chart_earnings_book"):
+        api_server.STATE.__dict__.pop(name, None)
+
+
+@pytest.fixture
+def stored_headlines():
+    api_server.STATE._momx_news().repository.log_catalysts([
+        {"symbol": SYMBOL, "headline": "Zevt CEO to testify before Congress", "source": "Benzinga",
+         "url": "https://example.com/zevt-1", "published_at": stamp(0.2)},
+        {"symbol": SYMBOL, "headline": "Zevt pauses server shipments", "source": "Stocktwits",
+         "url": "https://example.com/zevt-2", "published_at": stamp(3)},
+        {"symbol": SYMBOL, "headline": "Zevt story from last quarter", "source": "Alpaca",
+         "url": "https://example.com/zevt-3", "published_at": stamp(200)},
+    ])
+
+
+@pytest.fixture
+def earnings_sources(monkeypatch):
+    asked = []
+
+    def request(url):
+        asked.append(url)
+        if "financialmodelingprep" in url:
+            return [
+                {"symbol": SYMBOL, "date": "2099-02-24", "epsActual": None, "epsEstimated": 2.87},
+                {"symbol": SYMBOL, "date": "2026-11-17", "epsActual": 2.68, "epsEstimated": 2.49},
+            ]
+        return {"earningsCalendar": [{"symbol": SYMBOL, "date": "2026-11-17", "hour": "amc", "epsActual": 2.68}]}
+
+    monkeypatch.setattr(api_server.DashboardState, "_earnings_calendar_request", staticmethod(request))
+    return asked
+
+
+def events(api, symbol):
+    """A slow earnings read answers "pending" and lands for the next call, as the chart re-asks."""
+    for _ in range(40):
+        status, body = api.get(f"/api/chart-events?symbol={symbol}")
+        if not body.get("earningsPending"):
+            return status, body
+        time.sleep(0.25)
+    raise AssertionError("the earnings read never finished")
+
+
+def test_the_chart_gets_stored_headlines_and_earnings_for_its_ticker(stored_headlines, earnings_sources):
+    with running_api() as api:
+        status, body = events(api, SYMBOL.lower())
+        again_status, again = events(api, SYMBOL)
+    assert status == 200 and again_status == 200
+    assert body["symbol"] == SYMBOL
+    # Newest first; the 200-day-old story is outside the 45 days the chart shows.
+    assert [item["headline"] for item in body["news"]] == [
+        "Zevt CEO to testify before Congress", "Zevt pauses server shipments",
+    ]
+    assert body["news"][0]["url"] == "https://example.com/zevt-1" and body["news"][0]["source"] == "Benzinga"
+    assert body["earningsPending"] is False and body["earningsError"] == ""
+    past, upcoming = body["earnings"]
+    assert (past["date"], past["timingCode"], past["epsActual"], past["upcoming"]) == ("2026-11-17", "amc", 2.68, False)
+    assert past["surprisePct"] == 7.6
+    assert (upcoming["date"], upcoming["upcoming"]) == ("2099-02-24", True)
+    # The second read reuses the earnings: each provider was asked once.
+    assert len(earnings_sources) == 2 and again["earnings"] == body["earnings"]
+
+
+def test_a_busy_day_of_headlines_does_not_hide_last_weeks(earnings_sources):
+    """NVDA stores hundreds of headlines a day: the newest N alone reached back three days."""
+    busy = [
+        {"symbol": BUSY, "headline": f"Zevt busy-day story {n}", "source": "Benzinga",
+         "url": f"https://example.com/zevt-busy-{n}", "published_at": stamp(0.5 + n / 1000)}
+        for n in range(40)
+    ]
+    older = [{"symbol": BUSY, "headline": "Zevt story from ten days ago", "source": "Alpaca",
+              "url": "https://example.com/zevt-old", "published_at": stamp(10)}]
+    api_server.STATE._momx_news().repository.log_catalysts(busy + older)
+    with running_api() as api:
+        status, body = events(api, BUSY)
+    assert status == 200
+    headlines = [item["headline"] for item in body["news"]]
+    assert "Zevt story from ten days ago" in headlines
+    assert 1 <= sum("busy-day" in text for text in headlines) <= 8
+    assert headlines[0] == "Zevt busy-day story 0"
+
+
+def test_an_index_gets_news_but_no_earnings_request(earnings_sources):
+    with running_api() as api:
+        status, body = api.get("/api/chart-events?symbol=%24SPX")
+    assert status == 200
+    assert body["earnings"] == [] and body["earningsPending"] is False
+    assert earnings_sources == []
+
+
+def test_earnings_providers_down_still_gives_the_headlines(stored_headlines, monkeypatch):
+    def request(url):
+        raise OSError("provider down")
+
+    monkeypatch.setattr(api_server.DashboardState, "_earnings_calendar_request", staticmethod(request))
+    with running_api() as api:
+        status, body = events(api, SYMBOL)
+    assert status == 200
+    assert len(body["news"]) == 2
+    assert body["earnings"] == [] and "OSError" in body["earningsError"]
+
+
+class FakeProvider:
+    name = "fake"
+
+    def __init__(self):
+        self.calls = []
+
+    def available(self):
+        return True
+
+    def complete(self, *, system, user, max_tokens=2000, schema=None):
+        self.calls.append(user)
+        return {"ok": True, "data": {"bullets": ["The CEO will testify to Congress.", "Server shipments are paused."]}}
+
+
+def settled(api, path):
+    for _ in range(40):
+        status, body = api.get(path)
+        if not body.get("pending"):
+            return status, body
+        time.sleep(0.25)
+    raise AssertionError(f"{path} never finished building")
+
+
+def test_the_popup_bullets_are_written_from_the_stored_headlines(stored_headlines, monkeypatch):
+    provider = FakeProvider()
+    monkeypatch.setattr(ai_provider, "get_provider", lambda *args, **kwargs: provider)
+    with running_api() as api:
+        status, body = settled(api, f"/api/ai/headlines?symbol={SYMBOL}")
+        settled(api, f"/api/ai/headlines?symbol={SYMBOL}")
+    assert status == 200 and body["available"] is True
+    assert body["bullets"] == ["The CEO will testify to Congress.", "Server shipments are paused."]
+    assert body["headlinesConsidered"] == 2
+    # One model call for the two reads, and it was shown the stored headlines.
+    assert len(provider.calls) == 1
+    assert "Zevt CEO to testify before Congress" in provider.calls[0]
+
+
+def test_with_no_ai_key_the_popup_says_the_summary_is_off(stored_headlines, monkeypatch):
+    monkeypatch.setattr(ai_provider, "get_provider", lambda *args, **kwargs: None)
+    with running_api() as api:
+        status, body = settled(api, f"/api/ai/headlines?symbol={SYMBOL}")
+    assert status == 200
+    assert body["available"] is False and body["bullets"] == [] and "off" in body["reason"]

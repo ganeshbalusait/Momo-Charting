@@ -1596,6 +1596,38 @@ class TradingRepository:
                 out.extend(frame.to_dict("records"))
         return out
 
+    def get_catalyst_days_for_symbol(self, symbol: str, per_day: int = 12, lookback_days: int = 45) -> list[dict]:
+        """One ticker's stored headlines, newest first, at most ``per_day`` for
+        each (UTC) day of the last ``lookback_days``.
+
+        For the chart's news icons (2026-11-28): a busy ticker stores 200-700
+        headlines a day, so "the newest N" only ever reaches back a few days.
+        Read-only and DB-only, off the process-wide connection lock.
+        """
+        ticker = str(symbol or "").strip().upper()
+        if not ticker:
+            return []
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=max(int(lookback_days), 1))).isoformat()
+        frame = self._read_only_frame(
+            """
+            SELECT symbol, headline, source, url, published_at, created_at
+            FROM (
+                SELECT catalyst_items.*,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY SUBSTR(published_at, 1, 10)
+                           ORDER BY published_at DESC, created_at DESC, id DESC
+                       ) AS day_rank
+                FROM catalyst_items
+                WHERE UPPER(symbol) = ?
+                  AND published_at >= ?
+            )
+            WHERE day_rank <= ?
+            ORDER BY published_at DESC, created_at DESC
+            """,
+            (ticker, cutoff, max(int(per_day), 1)),
+        )
+        return [] if frame.empty else frame.to_dict("records")
+
     def get_recent_catalysts(self, limit: int = 50) -> pd.DataFrame:
         return self._query_frame(
             f"SELECT * FROM catalyst_items ORDER BY published_at DESC, created_at DESC LIMIT {int(limit)}"

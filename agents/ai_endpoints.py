@@ -55,6 +55,7 @@ __all__ = [
     "catalyst",
     "default_board_loader",
     "default_headlines_loader",
+    "headlines",
     "invalidate",
     "journal_lessons",
     "status",
@@ -332,3 +333,39 @@ def catalyst(
         return catalyst_explainer.explain(ticker, change_pct, rows)
 
     return cached(f"catalyst:{ticker}", build)
+
+
+# --------------------------------------------------------------- headlines --
+
+# The chart's news popup. Half an hour: the bullets sum up days of headlines,
+# and every chart the trader opens can ask for them.
+HEADLINES_TTL_SECONDS = 1800.0
+# A failed summary (quota, timeout) is tried again after this, not after half an hour.
+HEADLINES_RETRY_SECONDS = 60.0
+
+
+def headlines(symbol: str, *, headlines_loader: Callable[[str], list]) -> dict:
+    """Up to three bullets on a ticker's stored headlines ("Headlines for NVDA")."""
+    ticker = str(symbol or "").strip().upper()
+    if not ticker:
+        return _unavailable(
+            "Name a symbol, for example /api/ai/headlines?symbol=NVDA.",
+            symbol="", bullets=[], headlinesConsidered=0,
+        )
+
+    def build() -> dict:
+        from agents import headline_digest
+
+        # With no key the answer is fixed, so the headline read is skipped.
+        rows = headlines_loader(ticker) if _provider_configured() else []
+        return headline_digest.digest(ticker, rows)
+
+    key = f"headlines:{ticker}"
+    body = cached(key, build, ttl=HEADLINES_TTL_SECONDS)
+    if (
+        not body.get("available")
+        and not body.get("pending")
+        and float(body.get("cacheAgeSeconds") or 0.0) >= HEADLINES_RETRY_SECONDS
+    ):
+        invalidate(key)
+    return body

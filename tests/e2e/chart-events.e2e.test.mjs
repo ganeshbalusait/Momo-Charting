@@ -1,0 +1,199 @@
+// Chart news and earnings icons (2026-11-28), end to end in the real app.
+//
+// Under the candles: a green E on an earnings day, a purple bolt on a day with
+// headlines. Tapping the bolt opens "Headlines for AAPL" (AI bullets, then the
+// headlines); tapping the E opens the earnings card. One toolbar button hides
+// the icons.
+//
+// The real AAPL daily chart is used (read only). The news, the earnings and
+// the AI bullets are fixtures dated relative to today, so the icons always land
+// on candles the chart has, and no AI call is made.
+import assert from "node:assert/strict";
+
+import { PHONE, e2eTest, overflowsSideways } from "./harness.mjs";
+import { noPageErrors, readStorage } from "./charts-studies-helpers.mjs";
+import { card, waitForTape, withCharts } from "./charts-core.helpers.mjs";
+
+const STRIP = '[data-testid="chart-events"]';
+const NEWS = '[data-testid="chart-events-news"]';
+const EARNINGS = '[data-testid="chart-events-earnings"]';
+const TOGGLE = 'button.oi-finder-chart-events-toggle';
+
+const DAY = 86_400_000;
+const isoDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+// A weekday at least `back` days ago (an earnings report is never on a weekend).
+function weekdayAgo(back) {
+  let at = Date.now() - back * DAY;
+  while ([0, 6].includes(new Date(at).getUTCDay())) at -= DAY;
+  return isoDay(at);
+}
+const REPORTED = weekdayAgo(9);
+const UPCOMING = isoDay(Date.now() + 40 * DAY);
+
+const events = () => ({
+  json: {
+    symbol: "AAPL",
+    news: [
+      { headline: "Apple fixture headline one", url: "https://example.com/apple-1", source: "Benzinga", publishedAt: new Date(Date.now() - 0.5 * DAY).toISOString() },
+      { headline: "Apple fixture headline two", url: "https://example.com/apple-2", source: "Stocktwits", publishedAt: new Date(Date.now() - 0.6 * DAY).toISOString() },
+      { headline: "Apple fixture headline from last week", url: "", source: "Alpaca", publishedAt: new Date(Date.now() - 6 * DAY).toISOString() },
+    ],
+    newsLookbackDays: 45,
+    newsError: "",
+    earnings: [
+      { date: REPORTED, timingCode: "amc", timing: "After market close", epsEstimate: 2.49, epsActual: 2.68, revenueEstimate: 109280400000, revenueActual: 115844000000, surprisePct: 7.6, upcoming: false },
+      { date: UPCOMING, timingCode: "amc", timing: "After market close", epsEstimate: 2.94, epsActual: null, revenueEstimate: null, revenueActual: null, surprisePct: null, upcoming: true },
+    ],
+    earningsPending: false,
+    earningsError: "",
+  },
+});
+
+const BULLETS = {
+  json: { available: true, reason: "", provider: "fake", symbol: "AAPL", headlinesConsidered: 3, bullets: ["Fixture bullet about the first story.", "Fixture bullet about the second story."] },
+};
+const AI_OFF = {
+  json: { available: false, reason: "The AI summary is off (no AI key is set). The headlines are below.", provider: null, symbol: "AAPL", headlinesConsidered: 0, bullets: [] },
+};
+
+const dailyChart = (fakeReads, options = {}) => ({
+  ...options,
+  workspace: { symbols: ["AAPL"], timeframes: ["D"] },
+  fakeReads: { "GET /api/chart-events": events, ...fakeReads },
+});
+
+// The strip once the chart has candles and the icons have been placed under them.
+async function iconsOn(page) {
+  await waitForTape(page, { symbol: "AAPL", timeframe: "D", timeout: 120_000 });
+  const chart = card(page, 0);
+  const strip = chart.locator(STRIP);
+  await strip.waitFor({ state: "attached", timeout: 30_000 });
+  await page.waitForFunction((node) => Number(node?.dataset.count || 0) >= 3, await strip.elementHandle(), { timeout: 60_000 });
+  await chart.locator(".chart-events-icon.is-news:visible").first().waitFor({ timeout: 30_000 });
+  return { chart, strip };
+}
+
+// Every icon on screen sits inside the chart and in the band just above the dates.
+async function iconsInsideChart(chart) {
+  const frame = await chart.locator(".oi-finder-chart-canvas").boundingBox();
+  const boxes = await chart.locator(".chart-events-icon:visible").evaluateAll((nodes) => nodes.map((node) => {
+    const box = node.getBoundingClientRect();
+    return { left: box.left, right: box.right, top: box.top, bottom: box.bottom };
+  }));
+  assert.ok(boxes.length >= 2, "at least a news icon and an earnings icon are on screen");
+  for (const box of boxes) {
+    assert.ok(box.left >= frame.x - 1 && box.right <= frame.x + frame.width + 1, "an icon is cut off sideways");
+    assert.ok(box.top >= frame.y && box.bottom <= frame.y + frame.height, "an icon is outside the chart");
+  }
+}
+
+e2eTest("news and earnings icons sit under the daily candles; the bolt opens AI headlines and the E opens the earnings card", async () => {
+  await withCharts(dailyChart({ "GET /api/ai/headlines": BULLETS }), async (app) => {
+    const { page } = app;
+    const { chart } = await iconsOn(page);
+    assert.ok(app.reads.some((read) => read.path === "/api/chart-events" && /symbol=AAPL/.test(read.search)), "the chart asked for AAPL's events");
+    await iconsInsideChart(chart);
+
+    // The newest headlines' icon: two stories under one candle.
+    const bolt = chart.locator(".chart-events-icon.is-news:visible").last();
+    assert.match(await bolt.getAttribute("aria-label"), /^2 AAPL headlines/);
+    await bolt.click();
+    const popup = page.locator(NEWS);
+    await popup.waitFor({ state: "visible", timeout: 15_000 });
+    assert.match(await popup.locator("header b").innerText(), /Headlines for AAPL/);
+    await popup.locator('[data-testid="chart-events-ai"][data-status="ready"]').waitFor({ timeout: 15_000 });
+    assert.deepEqual(await popup.locator(".chart-events-ai li").allInnerTexts(), ["Fixture bullet about the first story.", "Fixture bullet about the second story."]);
+    assert.match(await popup.locator('[data-testid="chart-events-next"]').innerText(), /^Next earnings: .*After market close$/);
+    // The tapped day's two stories first, then the older one.
+    assert.deepEqual(await popup.locator(".chart-events-group li a, .chart-events-group li span").allInnerTexts(), [
+      "Apple fixture headline one", "Apple fixture headline two", "Apple fixture headline from last week",
+    ]);
+    assert.equal(await popup.locator(".chart-events-group li a").first().getAttribute("href"), "https://example.com/apple-1");
+    assert.equal(await popup.locator(".chart-events-group h4").last().innerText().then((text) => text.toUpperCase()), "MORE HEADLINES");
+    await page.keyboard.press("Escape");
+    await popup.waitFor({ state: "detached", timeout: 10_000 });
+
+    // The earnings icon of the reported quarter.
+    const letter = chart.locator(`.chart-events-icon.is-earnings[data-date="${REPORTED}"]`);
+    await letter.waitFor({ state: "visible", timeout: 15_000 });
+    await letter.click();
+    const earnings = page.locator(EARNINGS);
+    await earnings.waitFor({ state: "visible", timeout: 15_000 });
+    const text = await earnings.innerText();
+    assert.match(text, /AAPL earnings/);
+    assert.match(text, /After market close/);
+    assert.match(text, /2\.68 vs 2\.49 expected/);
+    assert.match(text, /\+7\.6% \(beat\)/);
+    await earnings.locator("button.chart-events-close").click();
+    await earnings.waitFor({ state: "detached", timeout: 10_000 });
+
+    // The toolbar button hides the icons and remembers it.
+    const toggle = chart.locator(TOGGLE);
+    assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+    await toggle.click();
+    await chart.locator(STRIP).waitFor({ state: "detached", timeout: 10_000 });
+    assert.equal(await readStorage(page, "oiFinderChartEvents"), "off");
+    await toggle.click();
+    await chart.locator(".chart-events-icon.is-news:visible").first().waitFor({ timeout: 30_000 });
+    assert.equal(await readStorage(page, "oiFinderChartEvents"), "on");
+    noPageErrors(app);
+  });
+}, { timeout: 420_000 });
+
+e2eTest("with the icons switched off the chart asks for no events and draws none", async () => {
+  await withCharts(dailyChart({}, { storage: { oiFinderChartEvents: "off" } }), async (app) => {
+    const { page } = app;
+    await waitForTape(page, { symbol: "AAPL", timeframe: "D", timeout: 120_000 });
+    const chart = card(page, 0);
+    assert.equal(await chart.locator(TOGGLE).getAttribute("aria-pressed"), "false");
+    assert.equal(await chart.locator(STRIP).count(), 0);
+    assert.equal(app.reads.filter((read) => read.path === "/api/chart-events").length, 0);
+    noPageErrors(app);
+  });
+}, { timeout: 300_000 });
+
+e2eTest("on a phone the headlines open as a sheet from the bottom, the headlines show even with the AI off, and nothing is cut off", async () => {
+  await withCharts(dailyChart({ "GET /api/ai/headlines": AI_OFF }, { viewport: PHONE }), async (app) => {
+    const { page } = app;
+    const { chart } = await iconsOn(page);
+    await iconsInsideChart(chart);
+    // On a phone the toolbar row has no room for the on/off button: it is a chip at the left of the icon row.
+    assert.equal(await chart.locator(TOGGLE).isVisible(), false);
+    const chip = chart.locator("button.chart-events-phone-toggle");
+    await chip.waitFor({ state: "visible", timeout: 15_000 });
+    assert.equal(await chip.getAttribute("aria-pressed"), "true");
+    const chipBox = await chip.boundingBox();
+    const iconLefts = await chart.locator(".chart-events-icon:visible").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().left));
+    assert.ok(iconLefts.every((left) => left >= chipBox.x + chipBox.width), "an icon sits under the on/off chip");
+    await chip.click();
+    await chart.locator(".chart-events-icon").first().waitFor({ state: "detached", timeout: 10_000 });
+    assert.equal(await readStorage(page, "oiFinderChartEvents"), "off");
+    assert.equal(await chip.getAttribute("aria-pressed"), "false");
+    await chip.click();
+    await chart.locator(".chart-events-icon.is-news:visible").first().waitFor({ timeout: 30_000 });
+    await chart.locator(".chart-events-icon.is-news:visible").last().click();
+    const popup = page.locator(NEWS);
+    await popup.waitFor({ state: "visible", timeout: 15_000 });
+    await popup.locator('[data-testid="chart-events-ai"][data-status="off"]').waitFor({ timeout: 15_000 });
+    assert.match(await popup.locator(".chart-events-ai-note").innerText(), /AI summary is off/);
+    assert.equal(await popup.locator(".chart-events-group li").count(), 3);
+    const box = await popup.boundingBox();
+    const view = page.viewportSize();
+    assert.ok(box.x <= 1 && Math.abs(box.width - view.width) <= 2, "the sheet spans the phone's width");
+    assert.ok(Math.abs(box.y + box.height - view.height) <= 2, "the sheet sits on the bottom edge");
+    assert.ok(box.height <= view.height * 0.75, "the sheet leaves the chart visible above it");
+    assert.equal(await overflowsSideways(page), false);
+    await popup.locator("button.chart-events-close").click();
+    await popup.waitFor({ state: "detached", timeout: 10_000 });
+
+    const letter = chart.locator(`.chart-events-icon.is-earnings[data-date="${REPORTED}"]`);
+    await letter.waitFor({ state: "visible", timeout: 15_000 });
+    await letter.click();
+    const earnings = page.locator(EARNINGS);
+    await earnings.waitFor({ state: "visible", timeout: 15_000 });
+    const sheet = await earnings.boundingBox();
+    assert.ok(sheet.x <= 1 && Math.abs(sheet.width - view.width) <= 2);
+    assert.equal(await overflowsSideways(page), false);
+    noPageErrors(app);
+  });
+}, { timeout: 420_000 });

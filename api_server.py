@@ -10956,6 +10956,64 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             self.earnings_calendar_cache = (now, watchlist, payload)
             return payload
 
+    # ---- Chart news and earnings icons (chart_events.py, 2026-11-28) ----------
+    #: One stored-headline read per ticker per minute: every open chart asks, and
+    #: each read takes the repository's process-wide DB lock.
+    CHART_NEWS_TTL_SECONDS = 60.0
+
+    def chart_news_rows(self, symbol: str) -> list[dict]:
+        """Stored headlines for one ticker. DB only, never scrapes."""
+        import chart_events
+
+        ticker = chart_events.clean_symbol(symbol)
+        if not ticker:
+            return []
+        guard = self.__dict__.setdefault("_chart_news_guard", threading.Lock())
+        with guard:
+            cache = self.__dict__.setdefault("_chart_news_cache", {})
+            entry = cache.get(ticker)
+        if entry is not None and (time.monotonic() - entry[0]) < self.CHART_NEWS_TTL_SECONDS:
+            return entry[1]
+        rows = self._momx_news().repository.get_catalyst_days_for_symbol(
+            ticker, per_day=chart_events.NEWS_ROWS_PER_DAY, lookback_days=chart_events.NEWS_LOOKBACK_DAYS,
+        )
+        items = chart_events.news_items(rows)
+        with guard:
+            cache[ticker] = (time.monotonic(), items)
+            if len(cache) > 256:
+                for stale in sorted(cache, key=lambda key: cache[key][0])[:-256]:
+                    cache.pop(stale, None)
+        return items
+
+    def _chart_earnings_fetch(self, symbol: str) -> list[dict]:
+        import chart_events
+
+        return chart_events.fetch_earnings(
+            symbol,
+            self._earnings_calendar_request,
+            fmp_key=str(os.getenv("FMP_API_KEY", "")).strip(),
+            finnhub_key=str(os.getenv("FINNHUB_API_KEY", "")).strip(),
+            today=pd.Timestamp.now(tz=EASTERN_TZ).date(),
+        )
+
+    def chart_events_payload(self, symbol: str) -> dict:
+        """News and earnings for the icons under one chart's candles.
+        Informational only: never changes a scanner or trading decision."""
+        import chart_events
+
+        ticker = chart_events.clean_symbol(symbol)
+        news_error = ""
+        try:
+            news = self.chart_news_rows(ticker)
+        except Exception as exc:  # noqa: BLE001 - a store error must not blank the earnings icons
+            news = []
+            news_error = f"{type(exc).__name__}: {exc}"
+        book = self.__dict__.get("_chart_earnings_book")
+        if book is None:
+            book = chart_events.EarningsBook(lambda name: self._chart_earnings_fetch(name))
+            self.__dict__["_chart_earnings_book"] = book
+        return chart_events.build_payload(ticker, news, book.get(ticker), news_error=news_error)
+
     def forex_factory_us_news_payload(self, force: bool = False) -> dict:
         """Return today's and this week's medium/high impact USD events in ET.
 
@@ -23649,6 +23707,16 @@ class ApiHandler(BaseHTTPRequestHandler):
                         ),
                     )
                     return
+                if parsed.path == "/api/ai/headlines":
+                    # The chart's news popup: three bullets on the stored headlines.
+                    self._send_json(
+                        HTTPStatus.OK,
+                        _ai.headlines(
+                            str(_ai_query.get("symbol", [""])[0]).strip().upper(),
+                            headlines_loader=STATE.chart_news_rows,
+                        ),
+                    )
+                    return
                 self._send_json(
                     HTTPStatus.NOT_FOUND, {"error": f"no AI route {parsed.path}"}
                 )
@@ -24127,6 +24195,11 @@ class ApiHandler(BaseHTTPRequestHandler):
                     days = EARNINGS_CALENDAR_DEFAULT_DAYS
                 force = str(query.get("force", [""])[0]).strip().lower() in {"1", "true", "yes"}
                 self._send_json(HTTPStatus.OK, STATE.earnings_calendar_payload(days=days, force=force))
+                return
+            if parsed.path == "/api/chart-events":
+                # News and earnings icons under the chart's candles (chart_events.py).
+                query = parse_qs(parsed.query)
+                self._send_json(HTTPStatus.OK, STATE.chart_events_payload(query.get("symbol", [""])[0]))
                 return
             if parsed.path == "/api/accounts":
                 self._send_json(HTTPStatus.OK, {"accounts": STATE.available_accounts()})

@@ -2,6 +2,17 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-11-29T00:40:46-05:00",
+      "heading": "Charts: news and earnings icons under the candles, with AI headlines",
+      "items": [
+        "Like TradingView: a green E sits under the candle of an earnings day and a purple bolt under a candle that has news. They sit just above the dates and move with the chart.",
+        "Tap the bolt: \"Headlines for NVDA\" opens with up to three short AI bullet points on the news, then the headlines with time and source. Tap a headline to open the article. On the phone it slides up from the bottom.",
+        "Tap the E: the earnings card shows the date, before open or after close, and what was reported against what was expected. On a daily chart the next earnings date shows as a dashed E ahead of the last candle.",
+        "To hide the icons: on a computer, the new bolt button in the chart toolbar. On the phone, the small bolt at the left end of the icon row (the phone's button row has no room for another button). It applies to every chart.",
+        "Good to know: news icons go back 45 days (up to 8 headlines a day), earnings icons cover the last four reports and the next one. When icons would sit on top of each other the newest ones show; zoom in to see more. The AI bullets only sum up the headlines; they are not a buy or sell call."
+      ]
+    },
+    {
       "at": "2026-11-27T08:20:09-05:00",
       "heading": "Bot Paper page: the Research account now counts Level signals only",
       "items": [

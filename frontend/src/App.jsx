@@ -269,6 +269,7 @@ import { OI_SIDE_NOTE, oiSideCell } from "./oiSideEstimate";
 import { buildRoiAutofill, roiAutoTargets, roiEntryPrice, roiStopLevel } from "./roiCalcAutofill";
 import ChartProjectRoiCard, { ChartProjectRoiToolbar } from "./ChartProjectRoiCard";
 import { roiSessionOpen } from "./chartRoiAutoSide.js";
+import ChartEventMarkers, { ChartEventsToggle } from "./ChartEventMarkers";
 import {
   OI_AUTO_ALERT_MIRROR_SOURCE,
   activeLevelsForPrice,
@@ -24051,6 +24052,8 @@ function OiFinderCandleChart({
             cardOpen={projectRoiOpen}
             onCardOpenChange={setProjectRoiOpen}
           />
+          {/* News and earnings icons under the candles, on / off (ChartEventMarkers.jsx). */}
+          <ChartEventsToggle />
           <details
             className="oi-finder-indicators-menu"
             open={indicatorMenuOpen}
@@ -24767,6 +24770,13 @@ function OiFinderCandleChart({
             onPlanPricesChange={() => fitVisibleCandlePriceRangeRef.current?.()}
             open={projectRoiOpen}
             onClose={() => setProjectRoiOpen(false)}
+          />
+          <ChartEventMarkers
+            symbol={normalizedChartSymbol}
+            chartApiRef={chartApiRef}
+            chartVersion={chartSeriesResetVersion}
+            bars={chartBars}
+            timeframe={selectedTimeframe.key}
           />
           <ProfiledOiChartScrollbar
             applyRef={chartScrollbarApplyRef}
