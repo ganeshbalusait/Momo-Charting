@@ -1,8 +1,9 @@
 // News and earnings icons under the chart's candles, with their two popups (2026-11-28, Ganesh, from a
 // TradingView screenshot: "Can we do like this ... news, earnings and news popup with AI?").
 //
-//  - A green E under the candle of an earnings report, a purple bolt under a candle with headlines. They sit in
-//    the strip just above the dates and move with the chart.
+//  - A green E under the candle of an earnings report, and ONE purple bolt for the news, on the latest candle
+//    (2026-11-29, Ganesh: "TradingView have only one icon with everything"; a bolt per headline was "so many
+//    news"). They sit in the strip just above the dates and move with the chart.
 //  - Tap the bolt: "Headlines for NVDA", three AI bullets on the stored headlines, then the headlines. Every
 //    bullet and headline is tagged Positive or Negative where the news reader could tell, and the bolt itself is
 //    green or red when its day's headlines lean one way.
@@ -240,7 +241,7 @@ export default function ChartEventMarkers({ symbol = "", chartApiRef, chartVersi
   barsRef.current = bars;
   const barsKey = `${bars.length}|${bars[0]?.time || 0}|${bars[bars.length - 1]?.time || 0}`;
   const markers = useMemo(
-    () => (enabled && payload ? chartEventMarkers({ news: payload.news, earnings: payload.earnings, bars: barsRef.current, timeframe }) : []),
+    () => (enabled && payload ? chartEventMarkers({ news: payload.news, earnings: payload.earnings, bars: barsRef.current, timeframe, newsIcons: "latest" }) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [enabled, payload, barsKey, timeframe],
   );
@@ -368,7 +369,7 @@ export default function ChartEventMarkers({ symbol = "", chartApiRef, chartVersi
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => openFrom(event, { type: "earnings", report: marker.report })}
         >E</button> : <button
-          key={`n|${marker.time}`}
+          key={marker.latest ? "n|latest" : `n|${marker.time}`}
           type="button"
           className={`chart-events-icon is-news is-${marker.tone || "neutral"}`}
           data-kind="news"

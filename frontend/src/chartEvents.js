@@ -92,7 +92,12 @@ function lastBarAtOrBefore(times, seconds) {
 //  - time: the candle the icon sits under. barsAhead > 0 puts it that many candles to the right of `time`
 //    (the next report on a daily chart, in the empty space ahead of the last candle).
 //  - slot: 0 for the icon nearest the dates, 1 for one stacked above it under the same candle.
-export function chartEventMarkers({ news = [], earnings = [], bars = [], timeframe = "D" } = {}) {
+//
+// newsIcons "latest" (2026-11-29, Ganesh: "TradingView have only one icon with everything"; what the chart
+// uses): one bolt on the latest candle that stands for every headline (latest: true, count = all of them, no
+// days or stamps, so the popup lists everything newest first). "timed" (the two tries before it, kept for the
+// day he wants them back): a bolt on the candle of each important headline's time.
+export function chartEventMarkers({ news = [], earnings = [], bars = [], timeframe = "D", newsIcons = "timed" } = {}) {
   const times = [];
   for (const bar of Array.isArray(bars) ? bars : []) {
     const seconds = Number(bar?.time);
@@ -104,7 +109,11 @@ export function chartEventMarkers({ news = [], earnings = [], bars = [], timefra
   const lastTime = times[times.length - 1];
   const byKey = new Map();
 
-  for (const item of Array.isArray(news) ? news : []) {
+  const headlines = (Array.isArray(news) ? news : []).filter((item) => item?.headline && Number.isFinite(Date.parse(item.publishedAt)));
+  if (newsIcons === "latest" && headlines.length) {
+    byKey.set("news:latest", { kind: "news", latest: true, time: lastTime, barsAhead: 0, count: headlines.length, days: [], stamps: [], positive: 0, negative: 0 });
+  }
+  for (const item of newsIcons === "latest" ? [] : headlines) {
     const published = Date.parse(item?.publishedAt);
     // Only the news that matters gets a bolt (2026-11-29, Ganesh: "Too many icons"): clearly positive or
     // negative, a company press release, an 8-K. The server decides (chart_events.is_important); the other
@@ -307,6 +316,7 @@ export function earningsCardLines(report) {
 // One line for an icon's tooltip and screen-reader label.
 export function markerLabel(marker, ticker = "") {
   if (!marker) return "";
+  if (marker.latest) return `Latest ${ticker} headlines (${marker.count})`;
   if (marker.kind === "earnings") {
     const when = dayLabel(marker.report?.date, true);
     return marker.upcoming ? `${ticker} earnings expected ${when}` : `${ticker} earnings ${when}`;

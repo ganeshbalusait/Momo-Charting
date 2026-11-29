@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  businessDaysAfter, chartEventMarkers, easternDay, earningsCardLines, eventsSignature, eventsUrl, headlineGroups, headlineList, headlineStamp, logoUrl, moodLine,
+  businessDaysAfter, chartEventMarkers, easternDay, earningsCardLines, eventsSignature, eventsUrl, headlineGroups, headlineList, headlineStamp, logoUrl, markerLabel, moodLine,
   netTone, nextEarnings, nextLoadDelay, toneCounts, toneLabel, uncrowded,
 } from "./chartEvents.js";
 
@@ -257,4 +257,21 @@ test("only news that matters gets a bolt; the other headlines are still in the p
   assert.deepEqual(headlineList(stories, markers[0].days, markers[0].stamps).map((item) => item.headline), ["Company press release", "Another opinion", "Opinion piece"]);
   // A day of ordinary headlines only: no bolt, on any timeframe.
   assert.deepEqual(chartEventMarkers({ news: [stories[0], stories[2]], bars: [{ time: utcDay("2026-11-27") }], timeframe: "D" }), []);
+});
+
+// ---- one bolt with everything (2026-11-29, Ganesh: "TradingView have only one icon with everything") ---------
+test("with one bolt for the news, it sits on the latest candle and stands for every headline", () => {
+  const bars = dailyBars;
+  const stories = [news("Old", "2026-11-17T10:00:00"), plain("Ordinary", "2026-11-25T11:00:00"), news("New", "2026-11-27T15:00:00")];
+  const markers = chartEventMarkers({ news: stories, bars, timeframe: "D", newsIcons: "latest" });
+  assert.equal(markers.length, 1);
+  assert.deepEqual([markers[0].kind, markers[0].time, markers[0].count, markers[0].latest, markers[0].days, markers[0].stamps, markers[0].tone],
+    ["news", utcDay("2026-11-27"), 3, true, [], [], "neutral"]);
+  assert.equal(markerLabel(markers[0], "NVDA"), "Latest NVDA headlines (3)");
+  // Tapping it lists everything, newest first.
+  assert.deepEqual(headlineList(stories, markers[0].days, markers[0].stamps).map((item) => item.headline), ["New", "Ordinary", "Old"]);
+  // No headlines, no bolt; the earnings icons are untouched.
+  const earnings = [{ date: "2026-11-17", timingCode: "amc", upcoming: false }];
+  assert.deepEqual(chartEventMarkers({ news: [], earnings, bars, timeframe: "D", newsIcons: "latest" }).map((marker) => marker.kind), ["earnings"]);
+  assert.deepEqual(chartEventMarkers({ news: stories, earnings, bars, timeframe: "D", newsIcons: "latest" }).map((marker) => marker.kind), ["earnings", "news"]);
 });

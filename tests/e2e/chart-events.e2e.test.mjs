@@ -96,12 +96,10 @@ e2eTest("news and earnings icons sit under the daily candles; the bolt opens AI 
     assert.ok(app.reads.some((read) => read.path === "/api/chart-events" && /symbol=AAPL/.test(read.search)), "the chart asked for AAPL's events");
     await iconsInsideChart(chart);
 
-    // The newest headlines' icon: two stories under one candle.
-    const bolt = chart.locator(".chart-events-icon.is-news:visible").last();
-    assert.match(await bolt.getAttribute("aria-label"), /^2 AAPL headlines/);
-    // Both of that candle's stories are good news: the bolt is the positive (green) one.
-    assert.equal(await bolt.getAttribute("data-tone"), "positive");
-    assert.equal(await chart.locator('.chart-events-icon.is-news[data-tone="negative"]').count(), 2);
+    // One bolt for the news, as TradingView has (2026-11-29: "TradingView have only one icon with everything").
+    assert.equal(await chart.locator(".chart-events-icon.is-news").count(), 1);
+    const bolt = chart.locator(".chart-events-icon.is-news:visible");
+    assert.equal(await bolt.getAttribute("aria-label"), "Latest AAPL headlines (4)");
     await bolt.click();
     const popup = page.locator(NEWS);
     await popup.waitFor({ state: "visible", timeout: 15_000 });
@@ -245,7 +243,7 @@ const SESSION_NEWS = lastWeekdays(3).flatMap((day) => [["14:32", "early"], ["15:
 })));
 const sessionEvents = () => ({ json: { symbol: "AAPL", news: SESSION_NEWS, newsLookbackDays: 45, newsError: "", earnings: [], earningsPending: false, earningsError: "" } });
 
-e2eTest("on a phone's 5-minute chart the news icons sit along the day at the times the news came out, and a tap opens that candle's headlines first", async () => {
+e2eTest("on a phone's 5-minute chart there is one news bolt, on the latest candle, and it opens every headline newest first", async () => {
   await withCharts({
     viewport: PHONE, workspace: { symbols: ["AAPL"], timeframes: ["5m"] },
     fakeReads: { "GET /api/chart-events": sessionEvents, "GET /api/ai/headlines": AI_OFF },
@@ -253,32 +251,21 @@ e2eTest("on a phone's 5-minute chart the news icons sit along the day at the tim
     const { page } = app;
     await waitForTape(page, { symbol: "AAPL", timeframe: "5m", timeout: 120_000 });
     const chart = card(page, 0);
-    await chart.locator(".chart-events-icon.is-news:visible").nth(1).waitFor({ timeout: 60_000 });
-    const icons = await chart.locator(".chart-events-icon.is-news:visible").evaluateAll((nodes) => nodes.map((node) => ({
-      left: Math.round(node.getBoundingClientRect().left), stamps: node.dataset.stamps.split(","),
-    })));
-    // More than one icon across the day, each at its own place (before: the day's stories were all late ones).
-    assert.ok(new Set(icons.map((icon) => icon.left)).size >= 2, `the day has one icon place only: ${JSON.stringify(icons)}`);
-    // Each icon stands for the stories of its own candle: no two icons share a story.
-    const all = icons.flatMap((icon) => icon.stamps);
-    assert.equal(new Set(all).size, all.length);
-    // An ordinary headline gets no bolt ("Too many icons"): no icon anywhere stands for an opinion story.
-    const everyStamp = await chart.locator(".chart-events-icon.is-news").evaluateAll((nodes) => nodes.flatMap((node) => node.dataset.stamps.split(",")));
-    const opinions = new Set(SESSION_NEWS.filter((item) => !item.important).map((item) => item.publishedAt));
-    assert.ok(everyStamp.length >= 2 && everyStamp.every((stamp) => !opinions.has(stamp)));
-
-    // Tap the earliest icon on screen: its own stories head the list, newest first.
-    const first = chart.locator(".chart-events-icon.is-news:visible").first();
-    const stamps = (await first.getAttribute("data-stamps")).split(",");
-    const expected = SESSION_NEWS.filter((item) => stamps.includes(item.publishedAt))
-      .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt)).map((item) => item.headline);
-    assert.ok(expected.length >= 1);
-    await first.click();
+    const bolt = chart.locator(".chart-events-icon.is-news:visible");
+    await bolt.first().waitFor({ timeout: 60_000 });
+    // Fifteen headlines over three days: still one bolt (before: a bolt for each, "so many news").
+    assert.equal(await chart.locator(".chart-events-icon.is-news").count(), 1);
+    assert.equal(await bolt.getAttribute("aria-label"), `Latest AAPL headlines (${SESSION_NEWS.length})`);
+    // It sits at the latest candle: in the right half of the chart, inside it, clear of the on/off chip.
+    const frame = await chart.locator(".oi-finder-chart-canvas").boundingBox();
+    const box = await bolt.boundingBox();
+    assert.ok(box.x > frame.x + frame.width / 2 && box.x + box.width <= frame.x + frame.width + 1, `the bolt is not at the latest candle: ${JSON.stringify(box)}`);
+    await bolt.click();
     const popup = page.locator(NEWS);
     await popup.waitFor({ state: "visible", timeout: 15_000 });
     const shown = await popup.locator(".chart-events-list li > a, .chart-events-list li > span").allInnerTexts();
-    assert.deepEqual(shown.slice(0, expected.length), expected);
-    assert.equal(shown.length, SESSION_NEWS.length, "the rest of the headlines follow, the ordinary ones too");
+    const expected = [...SESSION_NEWS].sort((x, y) => Date.parse(y.publishedAt) - Date.parse(x.publishedAt)).map((item) => item.headline);
+    assert.deepEqual(shown, expected);
     assert.equal(await overflowsSideways(page), false);
     noPageErrors(app);
   });
