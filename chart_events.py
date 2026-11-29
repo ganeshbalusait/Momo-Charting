@@ -533,6 +533,54 @@ def is_important(item: dict) -> bool:
     )
 
 
+# Words that are in every finance headline: never a company's name.
+_NOT_A_NAME = frozenset("""
+the and for with from that this why how what when will its his her has have had are was were not but you your our all new now
+stock stocks shares share market markets today week month year price target analyst analysts says said after before over under
+buy sell hold rally drop falls fall rises rise jumps slips gains loses earnings revenue quarter report reports ceo inc corp company
+nasdaq dow jones futures investors investor billion million trillion still could should would may might into than more most best
+""".split())
+_WORD = re.compile(r"[A-Za-z][A-Za-z&'.-]{2,}")
+NAME_MIN_HEADLINES = 4
+NAME_SHARE = 0.4
+
+
+def name_words(items: object, symbol: str) -> list[str]:
+    """What the company is called in headlines, learned from the stories
+    tagged with this ticker alone: the words in at least 40% of them (at
+    least four such stories). NVDA -> ["nvidia"]. [] when it cannot tell."""
+    ticker = str(symbol or "").strip().upper()
+    own = [
+        str(item.get("headline") or "") for item in (items if isinstance(items, (list, tuple)) else [])
+        if isinstance(item, dict) and [str(name).upper() for name in (item.get("tickers") or [])] == [ticker]
+        and not item.get("filing") and not str(item.get("source") or "").upper().startswith("SEC")
+    ]
+    if len(own) < NAME_MIN_HEADLINES:
+        return []
+    counts: dict[str, int] = {}
+    for headline in own:
+        words = {word.casefold().removesuffix("'s").strip(".-'") for word in _WORD.findall(headline)}
+        for word in words:
+            if len(word) >= 3 and word not in _NOT_A_NAME and word != ticker.casefold():
+                counts[word] = counts.get(word, 0) + 1
+    need = max(NAME_MIN_HEADLINES, int(len(own) * NAME_SHARE + 0.999))
+    return sorted((word for word, count in counts.items() if count >= need), key=lambda word: (-counts[word], word))[:3]
+
+
+def about_the_stock(item: dict, symbol: str, names: list[str]) -> bool:
+    """False for a story tagged with other companies too whose headline names
+    neither this ticker nor its company (2026-11-29: NVDA's list led with
+    "Great News for Tesla Investors"). A filing always stays, and so does
+    every story when the company's name could not be learned."""
+    if not names or item.get("filing") or len(item.get("tickers") or []) <= 1:
+        return True
+    text = str(item.get("headline") or "").casefold()
+    ticker = str(symbol or "").strip().casefold()
+    if ticker and re.search(rf"(?<![a-z0-9]){re.escape(ticker)}(?![a-z0-9])", text):
+        return True
+    return any(name in text for name in names)
+
+
 def _across_the_day(items: list[dict], cap: int) -> list[dict]:
     """``cap`` of one day's headlines (newest first in, newest first out), taken
     in turns from each hour so every part of the day keeps some. When a turn
@@ -565,7 +613,7 @@ def _across_the_day(items: list[dict], cap: int) -> list[dict]:
 
 def news_items(
     rows: object, limit: int = NEWS_PER_SYMBOL, per_day: int = NEWS_PER_DAY, *,
-    recent_per_day: int = 0, recent_days: int = NEWS_RECENT_DAYS, now: datetime | None = None,
+    recent_per_day: int = 0, recent_days: int = NEWS_RECENT_DAYS, now: datetime | None = None, symbol: str = "",
 ) -> list[dict]:
     """Stored headline rows -> what the chart reads: newest first, one per story,
     at most ``per_day`` for any one New York day, picked across that day's
@@ -608,6 +656,10 @@ def news_items(
             **({"tone": row["tone"], "toneBy": str(row.get("toneBy") or ""), "toneP": row.get("toneP")}
                if row.get("tone") in TONES else tone_of(reading, row.get("sentiment"))),
         })
+    if symbol:
+        # Stories about other companies that only carry this ticker's tag are left out.
+        names = name_words(items, symbol)
+        items = [item for item in items if about_the_stock(item, symbol, names)]
     items.sort(key=lambda item: _sort_key(item["publishedAt"]), reverse=True)
     seen: set[str] = set()
     by_day: dict[str, list[dict]] = {}
@@ -653,7 +705,7 @@ def build_payload(symbol: object, news_rows: object, earnings: dict, *, news_err
     return {
         "symbol": ticker,
         # The server hands in its finished list: this pass only cleans a raw one, it never cuts a day again.
-        "news": news_items(news_rows, recent_per_day=NEWS_PER_RECENT_DAY),
+        "news": news_items(news_rows, recent_per_day=NEWS_PER_RECENT_DAY, symbol=ticker),
         "newsLookbackDays": NEWS_LOOKBACK_DAYS,
         "newsError": news_error,
         "earnings": list(earnings.get("rows") or []),

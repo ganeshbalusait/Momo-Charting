@@ -31,6 +31,7 @@ AI_ENV_VARS = (
     "AGX_AI_PROVIDER",
     "AGX_AI_TIMEOUT_SECONDS",
     "AGX_AI_EFFORT",
+    "AGX_AI_BACKUP_MODEL",
 )
 
 
@@ -625,3 +626,40 @@ def test_feature_unavailable_is_the_shared_no_key_body():
     assert "OPENAI_API_KEY" in body["reason"]
     assert body["provider"] is None
     assert body["generatedAt"].endswith("Z")
+
+
+# ---- a backup model when the usual one does not answer (2026-11-29: Google's gemini-3.6-flash hung for the
+# whole 45 s on every call; Ganesh: "Fix it", for every AI feature) -----------------------------------------
+
+GOOGLE = "https://generativelanguage.googleapis.com/v1beta/openai"
+
+
+def test_the_backup_model_is_the_light_gemini_on_googles_service_and_nothing_elsewhere(monkeypatch):
+    assert ai_provider.backup_model("gemini-3.6-flash", GOOGLE) == "gemini-flash-lite-latest"
+    assert ai_provider.backup_model("gpt-5", "https://api.openai.com/v1") == ""
+    # Never the same model again.
+    assert ai_provider.backup_model("gemini-flash-lite-latest", GOOGLE) == ""
+    monkeypatch.setenv("AGX_AI_BACKUP_MODEL", "my-backup")
+    assert ai_provider.backup_model("gpt-5", "https://api.openai.com/v1") == "my-backup"
+    monkeypatch.setenv("AGX_AI_BACKUP_MODEL", "off")
+    assert ai_provider.backup_model("gemini-3.6-flash", GOOGLE) == ""
+
+
+def test_when_the_usual_model_times_out_the_backup_model_answers():
+    transport = FakeTransport(TimeoutError("timed out"), (200, openai_body("Backup answer.")))
+    result = openai(transport, api_key="k", base_url=GOOGLE, model="gemini-3.6-flash").complete(system="s", user="u")
+    assert result["ok"] is True and result["text"] == "Backup answer."
+    assert [call["payload"]["model"] for call in transport.calls] == ["gemini-3.6-flash", "gemini-flash-lite-latest"]
+    assert result["model"] == "gemini-flash-lite-latest" and "timed out" in result["fellBackFrom"][0]
+
+
+def test_a_working_usual_model_is_asked_once_and_no_backup_call_is_made():
+    transport = FakeTransport((200, openai_body("Usual answer.")))
+    result = openai(transport, api_key="k", base_url=GOOGLE, model="gemini-3.6-flash").complete(system="s", user="u")
+    assert result["ok"] is True and result["text"] == "Usual answer." and len(transport.calls) == 1
+
+
+def test_when_the_backup_fails_too_the_usual_models_error_is_reported():
+    transport = FakeTransport(TimeoutError("timed out"), TimeoutError("timed out"))
+    result = openai(transport, api_key="k", base_url=GOOGLE, model="gemini-3.6-flash").complete(system="s", user="u")
+    assert result["ok"] is False and "timed out" in result["error"] and result["model"] == "gemini-3.6-flash"

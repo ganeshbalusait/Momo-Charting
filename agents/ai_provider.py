@@ -508,6 +508,36 @@ class OpenAIProvider(_BaseProvider):
         max_tokens: int = 2000,
         schema: dict | None = None,
     ) -> dict:
+        """Ask the usual model; when it does not answer, ask the backup model
+        of the same service once (``backup_model``). The usual model's error
+        is what is reported when both fail."""
+        result = self._complete_usual(system=system, user=user, max_tokens=max_tokens, schema=schema)
+        if result.get("ok") or not self.available():
+            return result
+        backup = backup_model(self.model, self.base_url)
+        if not backup:
+            return result
+        import copy
+
+        second = copy.copy(self)
+        second.model = backup
+        second.timeout = min(self.timeout, BACKUP_TIMEOUT_SECONDS)
+        try:
+            answer = second._complete_usual(system=system, user=user, max_tokens=max_tokens, schema=schema)
+        except Exception:  # noqa: BLE001 - the usual model's error stands
+            return result
+        if isinstance(answer, dict) and answer.get("ok"):
+            return {**answer, "fellBackFrom": [str(result.get("error") or "failed")]}
+        return result
+
+    def _complete_usual(
+        self,
+        *,
+        system: str,
+        user: str,
+        max_tokens: int = 2000,
+        schema: dict | None = None,
+    ) -> dict:
         if not self.available():
             return self._not_configured()
 
@@ -813,6 +843,26 @@ def make_provider(name: str, **overrides: Any) -> _BaseProvider | None:
     if resolved is None:
         return None
     return _PROVIDER_CLASSES[resolved](**overrides)
+
+
+# 2026-11-29: Google's free gemini-3.6-flash stopped answering (every call ran
+# out its 45 s) while a lighter model of the same service answered in under a
+# second. Ganesh: "Fix it", for every AI feature. A model that fails is
+# followed by one call to a backup model on the same key.
+BACKUP_TIMEOUT_SECONDS = 20.0
+GOOGLE_BACKUP_MODEL = "gemini-flash-lite-latest"
+
+
+def backup_model(model: str, base_url: str) -> str:
+    """The model to ask when ``model`` does not answer ("" for none):
+    AGX_AI_BACKUP_MODEL ("off" turns it off), or the light Gemini model on
+    Google's service. Never the same model again."""
+    named = _env("AGX_AI_BACKUP_MODEL")
+    if named.lower() in ("off", "none", "0"):
+        return ""
+    if not named and "generativelanguage.googleapis.com" in str(base_url or ""):
+        named = GOOGLE_BACKUP_MODEL
+    return "" if named == str(model or "").strip() else named
 
 
 def get_provider(preferred: str | None = None, **overrides: Any) -> AIProvider | None:

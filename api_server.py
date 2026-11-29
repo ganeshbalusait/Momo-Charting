@@ -11052,7 +11052,7 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
                 "summary": item.get("summary") or "",
             }
             for item in feed
-        ], recent_per_day=chart_events.NEWS_PER_RECENT_DAY)
+        ], recent_per_day=chart_events.NEWS_PER_RECENT_DAY, symbol=ticker)
         with guard:
             cache[ticker] = (time.monotonic(), items)
             if len(cache) > 256:

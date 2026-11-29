@@ -441,30 +441,10 @@ def test_a_press_release_gets_a_bolt_only_when_it_is_the_companys_own():
 # ---- the summary still arrives when the usual AI model hangs (2026-11-29, "I don't see like TradingView AI
 # summary": Google's gemini-3.6-flash timed out after 45 s on every call) ---------------------------------------
 
-def test_a_backup_model_is_named_only_for_googles_free_service(monkeypatch):
-    monkeypatch.delenv("AGX_AI_BACKUP_MODEL", raising=False)
-    monkeypatch.setenv("OPENAI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
-    monkeypatch.setenv("OPENAI_MODEL", "gemini-3.6-flash")
-    assert headline_digest.backup_model() == "gemini-flash-lite-latest"
-    monkeypatch.setenv("AGX_AI_BACKUP_MODEL", "some-other-model")
-    assert headline_digest.backup_model() == "some-other-model"
-    # The backup is never the same model again, and another AI service gets none by default.
-    monkeypatch.setenv("AGX_AI_BACKUP_MODEL", "gemini-3.6-flash")
-    assert headline_digest.backup_model() == ""
-    monkeypatch.delenv("AGX_AI_BACKUP_MODEL", raising=False)
-    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
-    assert headline_digest.backup_model() == ""
-
-
-def test_when_the_usual_model_times_out_the_backup_model_writes_the_summary():
-    slow = FakeProvider({"ok": False, "error": "OpenAI request failed: timed out after 12s"})
-    backup = FakeProvider({"ok": True, "provider": "openai", "data": {"bullets": [{"text": "Nvidia's CEO is to testify before Congress.", "tone": "negative"}]}})
-    result = headline_digest.digest("NVDA", HEADLINES, provider=headline_digest.with_backup(slow, backup))
-    assert result["available"] is True
-    assert result["bullets"] == ["Nvidia's CEO is to testify before Congress."] and result["bulletTones"] == ["negative"]
-    assert len(slow.calls) == 1 and len(backup.calls) == 1
-    # With no backup the usual provider is used as it is.
-    assert headline_digest.with_backup(slow, None) is slow
+def test_the_popup_gives_the_usual_model_a_short_wait(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-only-not-a-key")
+    provider = headline_digest.quick_provider()
+    assert provider is not None and provider.timeout == headline_digest.QUICK_TIMEOUT_SECONDS == 12.0
 
 
 def test_the_ai_reads_the_companys_real_news_first_and_recent_news_only():
@@ -482,3 +462,39 @@ def test_the_ai_reads_the_companys_real_news_first_and_recent_news_only():
     # A quiet ticker with nothing in the last week still gets its newest headlines summarised.
     quiet = chart_events.digest_rows([items[-1]], now=now)
     assert [row["headline"] for row in quiet] == ["Month-old big news"]
+
+
+# ---- stories that are not about the stock (2026-11-29: NVDA's list led with "Great News for Tesla Investors"
+# and "Disney Just Raised Its Dividend", stories tagged with NVDA that never mention it) -----------------------
+
+def _story(headline, minute, tickers, **extra):
+    return {"headline": headline, "source": "Motley Fool", "published_at": f"2026-10-14T15:{minute:02d}:00+00:00", "tickers": tickers, **extra}
+
+
+OWN = [_story(text, n, ["NVDA"]) for n, text in enumerate([
+    "Nvidia CEO Jensen Huang heads to Congress", "Why Nvidia stock slipped today", "Nvidia to pay $290 million settlement",
+    "S&P warns Nvidia of a downgrade", "Is Nvidia still a buy after its rally?",
+])]
+
+
+def test_the_companys_name_is_learned_from_its_own_headlines():
+    assert chart_events.name_words(OWN, "NVDA") == ["nvidia"]
+    # Too few of its own stories to tell: no name, and then nothing is filtered.
+    assert chart_events.name_words(OWN[:2], "NVDA") == []
+
+
+def test_a_story_tagged_with_other_companies_that_never_names_this_one_is_left_out():
+    rows = OWN + [
+        _story("Great News for Tesla Investors (and Why Its Robotaxi Service Could Scale Up)", 20, ["NVDA", "TSLA"]),
+        _story("Disney Just Raised Its Dividend 33%", 21, ["NVDA", "DIS"]),
+        _story("AMD Is Coming For Nvidia's AI Crown, Says Analyst", 22, ["NVDA", "AMD"]),
+        _story("Chip stocks slide; NVDA and AMD lead losses", 23, ["NVDA", "AMD"]),
+        _story("Tesla recall is bad news", 24, ["NVDA", "TSLA"], aiNews={"label": "bearish", "p": 0.95}),
+    ]
+    kept = [item["headline"] for item in chart_events.news_items(rows, symbol="NVDA")]
+    assert "AMD Is Coming For Nvidia's AI Crown, Says Analyst" in kept and "Chip stocks slide; NVDA and AMD lead losses" in kept
+    assert not any("Tesla" in text or "Disney" in text for text in kept)
+    assert len(kept) == 7
+    # Without the ticker named, or with no name learned, the list is left alone.
+    assert len(chart_events.news_items(rows, per_day=20)) == 10
+    assert len(chart_events.news_items(OWN[:2] + rows[5:], symbol="NVDA")) == 7

@@ -2,6 +2,15 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-11-29T09:39:48-05:00",
+      "heading": "AI answers again everywhere; chart headlines stick to the stock",
+      "items": [
+        "Every AI feature in the app now has a backup: when Google's usual free model does not answer (it has been hanging today), the app asks a lighter Google model once, which answers in a second or two. When the usual model works, nothing changes.",
+        "The chart's Headlines list no longer shows stories about other companies that only carry the stock's tag. On NVDA, \"Great News for Tesla Investors\" and \"Disney Just Raised Its Dividend\" are gone; \"AMD Is Coming For Nvidia's AI Crown\" stays because it names Nvidia.",
+        "Good to know: the app learns what a company is called from that stock's own headlines (NVDA: Nvidia, LITE: Lumentum, JPM: JPMorgan Chase). For an index or ETF like SPY it cannot, so that list is left as it is. The backup model is lighter, so its wording can be a little plainer."
+      ]
+    },
+    {
       "at": "2026-11-29T09:28:31-05:00",
       "heading": "Chart headlines: the AI summary is back",
       "items": [
