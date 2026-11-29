@@ -634,6 +634,20 @@ def news_items(
     return out[:max(int(limit), 1)]
 
 
+def digest_rows(items: object, limit: int = 20, *, recent_days: int = NEWS_RECENT_DAYS, now: datetime | None = None) -> list[dict]:
+    """The headlines the AI summary is written from: the last week's, the
+    news that matters first (``important``), then the rest, newest first in
+    each. A busy ticker's newest twenty are mostly market wrap-ups and other
+    companies' stories that only mention it (2026-11-29). With nothing in the
+    last week, the newest headlines there are."""
+    rows = [item for item in items if isinstance(item, dict) and item.get("headline")] if isinstance(items, (list, tuple)) else []
+    cutoff = ((now or datetime.now(timezone.utc)) - timedelta(days=max(int(recent_days), 1))).timestamp()
+    recent = [item for item in rows if _sort_key(str(item.get("publishedAt") or "")) >= cutoff]
+    pool = recent or rows
+    pool = sorted(pool, key=lambda item: _sort_key(str(item.get("publishedAt") or "")), reverse=True)
+    return ([item for item in pool if item.get("important")] + [item for item in pool if not item.get("important")])[:max(int(limit), 1)]
+
+
 def build_payload(symbol: object, news_rows: object, earnings: dict, *, news_error: str = "") -> dict:
     ticker = clean_symbol(symbol)
     return {

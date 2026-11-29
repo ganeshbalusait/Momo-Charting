@@ -117,13 +117,60 @@ def _clean_bullets(value: object) -> tuple[list[str], list[str]]:
     return bullets, tones
 
 
+# 2026-11-29 (Ganesh: "I don't see like TradingView AI summary"): the app's free
+# Gemini model (gemini-3.6-flash) hung on every call, 45 s each, so the popup
+# said "The AI is reading the headlines" and then nothing. The popup now gives
+# the usual model a short wait and then asks a lighter model of the same
+# service, which answered in under a second (measured).
+QUICK_TIMEOUT_SECONDS = 12.0
+BACKUP_TIMEOUT_SECONDS = 20.0
+GOOGLE_BACKUP_MODEL = "gemini-flash-lite-latest"
+
+
+def backup_model() -> str:
+    """The model to ask when the usual one does not answer ("" for none):
+    AGX_AI_BACKUP_MODEL, or the light Gemini model when the app's AI key is
+    Google's free service. Never the usual model again."""
+    import os
+
+    named = (os.getenv("AGX_AI_BACKUP_MODEL") or "").strip()
+    if not named and "generativelanguage.googleapis.com" in (os.getenv("OPENAI_BASE_URL") or ""):
+        named = GOOGLE_BACKUP_MODEL
+    return "" if named == (os.getenv("OPENAI_MODEL") or "").strip() else named
+
+
+def with_backup(usual, backup):
+    """``usual`` first, then ``backup`` when it fails (FallbackProvider)."""
+    if usual is None or backup is None:
+        return usual
+    from agents.ai_provider import FallbackProvider
+
+    return FallbackProvider([usual, backup])
+
+
+def quick_provider():
+    """The app's AI with a short wait, backed by a lighter model. None when
+    no AI key is set. Never raises."""
+    try:
+        from agents.ai_provider import OpenAIProvider, get_provider
+
+        usual = get_provider(timeout=QUICK_TIMEOUT_SECONDS)
+        model = backup_model()
+        backup = OpenAIProvider(model=model, timeout=BACKUP_TIMEOUT_SECONDS) if model else None
+        if backup is not None and not backup.available():
+            backup = None
+        return with_backup(usual, backup)
+    except Exception:  # noqa: BLE001 - fall back to the app's usual provider
+        return None
+
+
 def digest(symbol: str, headlines: object, *, provider=None) -> dict:
     """Up to three bullets on the headlines given. Never raises."""
     ticker = str(symbol or "").strip().upper()
     rows = _titles(headlines)
     common = {"symbol": ticker, "bullets": [], "bulletTones": [], "headlinesConsidered": len(rows)}
 
-    resolved = _resolve_provider(provider)
+    resolved = _resolve_provider(provider if provider is not None else quick_provider())
     if resolved is None or not _provider_available(resolved):
         return _result(False, "The AI summary is off (no AI key is set). The headlines are below.", **common)
     name = _provider_name(resolved)

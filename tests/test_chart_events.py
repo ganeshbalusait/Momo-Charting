@@ -436,3 +436,49 @@ def test_a_press_release_gets_a_bolt_only_when_it_is_the_companys_own():
     ]
     marked = {item["headline"][:6]: item["important"] for item in chart_events.news_items(rows)}
     assert marked == {"NVIDIA": True, "YYForc": False, "Halper": False, "SHAREH": False}
+
+
+# ---- the summary still arrives when the usual AI model hangs (2026-11-29, "I don't see like TradingView AI
+# summary": Google's gemini-3.6-flash timed out after 45 s on every call) ---------------------------------------
+
+def test_a_backup_model_is_named_only_for_googles_free_service(monkeypatch):
+    monkeypatch.delenv("AGX_AI_BACKUP_MODEL", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://generativelanguage.googleapis.com/v1beta/openai/")
+    monkeypatch.setenv("OPENAI_MODEL", "gemini-3.6-flash")
+    assert headline_digest.backup_model() == "gemini-flash-lite-latest"
+    monkeypatch.setenv("AGX_AI_BACKUP_MODEL", "some-other-model")
+    assert headline_digest.backup_model() == "some-other-model"
+    # The backup is never the same model again, and another AI service gets none by default.
+    monkeypatch.setenv("AGX_AI_BACKUP_MODEL", "gemini-3.6-flash")
+    assert headline_digest.backup_model() == ""
+    monkeypatch.delenv("AGX_AI_BACKUP_MODEL", raising=False)
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
+    assert headline_digest.backup_model() == ""
+
+
+def test_when_the_usual_model_times_out_the_backup_model_writes_the_summary():
+    slow = FakeProvider({"ok": False, "error": "OpenAI request failed: timed out after 12s"})
+    backup = FakeProvider({"ok": True, "provider": "openai", "data": {"bullets": [{"text": "Nvidia's CEO is to testify before Congress.", "tone": "negative"}]}})
+    result = headline_digest.digest("NVDA", HEADLINES, provider=headline_digest.with_backup(slow, backup))
+    assert result["available"] is True
+    assert result["bullets"] == ["Nvidia's CEO is to testify before Congress."] and result["bulletTones"] == ["negative"]
+    assert len(slow.calls) == 1 and len(backup.calls) == 1
+    # With no backup the usual provider is used as it is.
+    assert headline_digest.with_backup(slow, None) is slow
+
+
+def test_the_ai_reads_the_companys_real_news_first_and_recent_news_only():
+    now = chart_events.datetime(2026, 11, 29, 14, 0, tzinfo=chart_events.timezone.utc)
+    items = (
+        [{"headline": f"Wrap-up {n}", "publishedAt": f"2026-11-29T{13 - n // 10:02d}:{59 - n % 10:02d}:00+00:00", "important": False} for n in range(30)]
+        + [{"headline": "Press release", "publishedAt": "2026-11-27T15:00:00+00:00", "important": True},
+           {"headline": "Bad news", "publishedAt": "2026-11-26T15:00:00+00:00", "important": True},
+           {"headline": "Month-old big news", "publishedAt": "2026-10-28T15:00:00+00:00", "important": True}]
+    )
+    rows = chart_events.digest_rows(items, now=now)
+    assert len(rows) == 20
+    assert [row["headline"] for row in rows[:2]] == ["Press release", "Bad news"]
+    assert "Month-old big news" not in [row["headline"] for row in rows]
+    # A quiet ticker with nothing in the last week still gets its newest headlines summarised.
+    quiet = chart_events.digest_rows([items[-1]], now=now)
+    assert [row["headline"] for row in quiet] == ["Month-old big news"]

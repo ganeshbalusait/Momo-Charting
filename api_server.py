@@ -23788,7 +23788,8 @@ class ApiHandler(BaseHTTPRequestHandler):
                         HTTPStatus.OK,
                         _ai.headlines(
                             str(_ai_query.get("symbol", [""])[0]).strip().upper(),
-                            headlines_loader=STATE.chart_news_rows,
+                            # The news that matters first: the newest twenty alone are mostly wrap-ups.
+                            headlines_loader=lambda name: __import__("chart_events").digest_rows(STATE.chart_news_rows(name)),
                         ),
                     )
                     return
