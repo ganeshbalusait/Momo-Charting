@@ -498,3 +498,112 @@ def test_a_story_tagged_with_other_companies_that_never_names_this_one_is_left_o
     # Without the ticker named, or with no name learned, the list is left alone.
     assert len(chart_events.news_items(rows, per_day=20)) == 10
     assert len(chart_events.news_items(OWN[:2] + rows[5:], symbol="NVDA")) == 7
+
+
+# ---- 2026-11-29: fiscal quarter, revenue surprise, both upcoming quarters ----
+
+
+def test_each_report_carries_its_fiscal_quarter_and_revenue_surprise():
+    finnhub = [
+        {"symbol": "NVDA", "date": "2027-05-18", "hour": "", "quarter": 1, "year": 2028, "epsEstimate": 3.3784,
+         "epsActual": None, "revenueEstimate": 151406011697, "revenueActual": None},
+        {"symbol": "NVDA", "date": "2027-02-23", "hour": "amc", "quarter": 4, "year": 2027, "epsEstimate": 2.9375,
+         "epsActual": None, "revenueEstimate": 133310409753, "revenueActual": None},
+        # Finnhub can send the same row twice.
+        {"symbol": "NVDA", "date": "2026-11-17", "hour": "amc", "quarter": 3, "year": 2027, "epsEstimate": 2.5252,
+         "epsActual": 2.68, "revenueEstimate": 111294878734, "revenueActual": 115844000000},
+        {"symbol": "NVDA", "date": "2026-11-17", "hour": "amc", "quarter": 3, "year": 2027, "epsEstimate": 2.5252,
+         "epsActual": 2.68, "revenueEstimate": 111294878734, "revenueActual": 115844000000},
+    ]
+    rows = chart_events.merge_earnings(FMP_ROWS, finnhub, today=date(2026, 11, 29))
+    by_date = {row["date"]: row for row in rows}
+    assert len(rows) == len(by_date) == 4
+    november = by_date["2026-11-17"]
+    assert (november["fiscalQuarter"], november["fiscalYear"]) == (3, 2027)
+    # 115.844B against 109.2804B expected (the first source's estimate is kept) is a 6.0% beat.
+    assert november["revenueSurprisePct"] == 6.0
+    # A report only the first source names has no fiscal quarter from it.
+    august = by_date["2026-08-26"]
+    assert (august["fiscalQuarter"], august["fiscalYear"]) == (None, None)
+    assert august["revenueSurprisePct"] == 4.3
+    # Both upcoming quarters are there, each with its fiscal quarter, and no surprise yet.
+    assert [(row["date"], row["fiscalQuarter"], row["fiscalYear"], row["revenueSurprisePct"]) for row in rows if row["upcoming"]] == [
+        ("2027-02-23", 4, 2027, None), ("2027-05-18", 1, 2028, None),
+    ]
+
+
+def test_a_fiscal_quarter_that_is_not_a_number_is_left_empty():
+    rows = chart_events.merge_earnings(
+        None, [{"symbol": "NVDA", "date": "2026-11-17", "hour": "amc", "quarter": "third", "year": None, "epsActual": 2.68}],
+        today=date(2026, 11, 29),
+    )
+    assert (rows[0]["fiscalQuarter"], rows[0]["fiscalYear"], rows[0]["revenueSurprisePct"]) == (None, None, None)
+
+
+def test_the_second_source_is_asked_far_enough_ahead_for_both_upcoming_quarters():
+    asked = []
+
+    def request(url):
+        asked.append(url)
+        return {"earningsCalendar": []}
+
+    chart_events.fetch_earnings("NVDA", request, fmp_key="", finnhub_key="k2", today=date(2026, 11, 29))
+    # 250 days ahead of 2026-11-29 (it was 120, which missed the second upcoming report).
+    assert "to=2027-08-06" in asked[0] and "from=2025-10-25" in asked[0]
+
+
+# ---- 2026-11-29 review: one report to come dated by two providers days apart ----
+
+
+def test_two_sources_dating_the_next_report_days_apart_are_one_report():
+    """UNH: one source said 2027-01-20, the other 2027-01-25 (quarter 4 of 2026). Two icons,
+    and the board showed the second copy as the following quarter. AAPL: 2027-01-27 and 2027-02-04."""
+    fmp = [
+        {"symbol": "UNH", "date": "2027-01-20", "epsActual": None, "epsEstimated": 2.28, "revenueActual": None, "revenueEstimated": None},
+        {"symbol": "UNH", "date": "2026-10-13", "epsActual": 4.69, "epsEstimated": 4.14},
+    ]
+    finnhub = [
+        {"symbol": "UNH", "date": "2027-04-19", "hour": "", "quarter": 1, "year": 2027, "epsEstimate": 8.2565, "epsActual": None},
+        {"symbol": "UNH", "date": "2027-01-25", "hour": "amc", "quarter": 4, "year": 2026, "epsEstimate": 2.2901, "epsActual": None,
+         "revenueEstimate": 113449000000, "revenueActual": None},
+    ]
+    rows = chart_events.merge_earnings(fmp, finnhub, today=date(2026, 11, 29), symbol="UNH")
+    coming = [row for row in rows if row["upcoming"]]
+    # The source that names the time of day and the fiscal quarter wins the date; numbers one lacks come from the other.
+    assert [(row["date"], row["timingCode"], row["fiscalQuarter"], row["fiscalYear"], row["epsEstimate"], row["revenueEstimate"]) for row in coming] == [
+        ("2027-01-25", "amc", 4, 2026, 2.28, 113449000000), ("2027-04-19", "tbd", 1, 2027, 8.2565, None),
+    ]
+    assert [row["date"] for row in rows] == ["2026-10-13", "2027-01-25", "2027-04-19"]
+
+    apple = chart_events.merge_earnings(
+        [{"symbol": "AAPL", "date": "2027-02-04", "epsActual": None, "epsEstimated": 2.94}],
+        [{"symbol": "AAPL", "date": "2027-01-27", "hour": "", "quarter": 1, "year": 2027, "epsEstimate": 2.9588, "epsActual": None},
+         {"symbol": "AAPL", "date": "2027-04-28", "hour": "", "quarter": 2, "year": 2027, "epsEstimate": 2.1953, "epsActual": None}],
+        today=date(2026, 11, 29), symbol="AAPL",
+    )
+    assert [(row["date"], row["fiscalQuarter"]) for row in apple] == [("2027-01-27", 1), ("2027-04-28", 2)]
+
+
+def test_reports_with_results_days_apart_stay_two_reports():
+    """Only a report still to come is joined across days: one that has happened keeps the three-day rule."""
+    fmp = [{"symbol": "ZED", "date": "2026-11-05", "epsActual": 1.0, "epsEstimated": 0.9}]
+    finnhub = [{"symbol": "ZED", "date": "2026-11-12", "hour": "bmo", "quarter": 3, "year": 2026, "epsEstimate": 0.95, "epsActual": 1.1}]
+    rows = chart_events.merge_earnings(fmp, finnhub, today=date(2026, 11, 29), symbol="ZED")
+    assert [(row["date"], row["epsActual"]) for row in rows] == [("2026-11-05", 1.0), ("2026-11-12", 1.1)]
+    # A date to come is not joined across days to a report that already has its results.
+    finnhub = [{"symbol": "ZED", "date": "2026-12-09", "hour": "bmo", "quarter": 4, "year": 2026, "epsEstimate": 1.2, "epsActual": None}]
+    fmp = [{"symbol": "ZED", "date": "2026-11-29", "epsActual": 1.0, "epsEstimated": 0.9}]
+    rows = chart_events.merge_earnings(fmp, finnhub, today=date(2026, 11, 29), symbol="ZED")
+    assert [(row["date"], row["upcoming"]) for row in rows] == [("2026-11-29", False), ("2026-12-09", True)]
+
+
+def test_two_quarters_to_come_are_never_joined_into_one():
+    """The next two reports are about 90 days apart: each keeps its own row even when one source has only one of them."""
+    fmp = [{"symbol": "ZED", "date": "2027-02-10", "epsActual": None, "epsEstimated": 1.5}]
+    finnhub = [  # newest first, as the provider sends them
+        {"symbol": "ZED", "date": "2027-02-25", "hour": "amc", "quarter": 1, "year": 2027, "epsEstimate": 1.7, "epsActual": None},
+        {"symbol": "ZED", "date": "2027-02-01", "hour": "amc", "quarter": 4, "year": 2026, "epsEstimate": 1.4, "epsActual": None},
+    ]
+    rows = chart_events.merge_earnings(fmp, finnhub, today=date(2026, 11, 29), symbol="ZED")
+    # The first source's date joins the nearer of the two, once.
+    assert [(row["date"], row["fiscalQuarter"], row["epsEstimate"]) for row in rows] == [("2027-02-01", 4, 1.5), ("2027-02-25", 1, 1.7)]

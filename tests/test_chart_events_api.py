@@ -367,3 +367,64 @@ def test_a_stale_headline_list_is_answered_at_once_and_refreshed_behind(stored_h
             break
         time.sleep(0.1)
     assert state.chart_news_rows(SYMBOL)[0]["headline"] == "Zevt brand new headline"
+
+
+def test_each_earnings_row_carries_its_fiscal_quarter_and_revenue_surprise(monkeypatch):
+    """2026-11-29: the earnings popup labels a report "Q3 FY2027" and shows the revenue beat, and the
+    second upcoming report (about six months out) is asked for too."""
+    asked = []
+
+    def request(url):
+        asked.append(url)
+        if "financialmodelingprep" in url:
+            return [
+                {"symbol": SYMBOL, "date": "2026-11-17", "epsActual": 2.68, "epsEstimated": 2.49,
+                 "revenueActual": 115844000000, "revenueEstimated": 109280400000},
+                {"symbol": SYMBOL, "date": "2026-08-26", "epsActual": 2.22, "epsEstimated": 2.09},
+            ]
+        return {"earningsCalendar": [
+            {"symbol": SYMBOL, "date": "2099-05-18", "hour": "", "quarter": 1, "year": 2100, "epsEstimate": 3.3784, "epsActual": None},
+            {"symbol": SYMBOL, "date": "2099-02-23", "hour": "amc", "quarter": 4, "year": 2099, "epsEstimate": 2.9375, "epsActual": None},
+            {"symbol": SYMBOL, "date": "2026-11-17", "hour": "amc", "quarter": 3, "year": 2027, "epsEstimate": 2.5252, "epsActual": 2.68},
+        ]}
+
+    monkeypatch.setattr(api_server.DashboardState, "_earnings_calendar_request", staticmethod(request))
+    with running_api() as api:
+        status, body = events(api, SYMBOL)
+    assert status == 200
+    rows = {row["date"]: row for row in body["earnings"]}
+    assert list(rows) == ["2026-08-26", "2026-11-17", "2099-02-23", "2099-05-18"]
+    assert (rows["2026-11-17"]["fiscalQuarter"], rows["2026-11-17"]["fiscalYear"], rows["2026-11-17"]["revenueSurprisePct"]) == (3, 2027, 6.0)
+    assert (rows["2026-08-26"]["fiscalQuarter"], rows["2026-08-26"]["fiscalYear"], rows["2026-08-26"]["revenueSurprisePct"]) == (None, None, None)
+    assert [(row["fiscalQuarter"], row["fiscalYear"], row["upcoming"]) for row in body["earnings"][2:]] == [(4, 2099, True), (1, 2100, True)]
+    # Every field the chart already read is still there.
+    assert {"date", "timingCode", "timing", "epsEstimate", "epsActual", "revenueEstimate", "revenueActual", "surprisePct", "upcoming"} <= set(rows["2026-11-17"])
+    # The second provider is asked 250 days ahead (it was 120).
+    from datetime import date
+    from urllib.parse import parse_qs, urlparse
+
+    window = parse_qs(urlparse(next(url for url in asked if "finnhub" in url)).query)
+    assert (date.fromisoformat(window["to"][0]) - date.fromisoformat(window["from"][0])).days == 400 + 250
+
+
+def test_one_report_to_come_dated_by_two_providers_days_apart_is_one_icon(monkeypatch):
+    """2026-11-29 review (UNH): one provider said 20 January, the other 25 January. The chart
+    drew two E icons for the one report."""
+    def request(url):
+        if "financialmodelingprep" in url:
+            return [
+                {"symbol": SYMBOL, "date": "2099-01-20", "epsActual": None, "epsEstimated": 2.28},
+                {"symbol": SYMBOL, "date": "2026-10-13", "epsActual": 4.69, "epsEstimated": 4.14},
+            ]
+        return {"earningsCalendar": [
+            {"symbol": SYMBOL, "date": "2099-04-19", "hour": "", "quarter": 1, "year": 2099, "epsEstimate": 8.2565, "epsActual": None},
+            {"symbol": SYMBOL, "date": "2099-01-25", "hour": "amc", "quarter": 4, "year": 2098, "epsEstimate": 2.2901, "epsActual": None},
+        ]}
+
+    monkeypatch.setattr(api_server.DashboardState, "_earnings_calendar_request", staticmethod(request))
+    with running_api() as api:
+        status, body = events(api, SYMBOL)
+    assert status == 200
+    assert [(row["date"], row["timingCode"], row["fiscalQuarter"], row["epsEstimate"], row["upcoming"]) for row in body["earnings"]] == [
+        ("2026-10-13", "tbd", None, 4.14, False), ("2099-01-25", "amc", 4, 2.28, True), ("2099-04-19", "tbd", 1, 8.2565, True),
+    ]

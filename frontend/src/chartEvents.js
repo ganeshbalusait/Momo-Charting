@@ -296,32 +296,8 @@ export function nextEarnings(earnings = []) {
   return (Array.isArray(earnings) ? earnings : []).find((row) => row?.upcoming === true) || null;
 }
 
-const money = (value) => {
-  const amount = Number(value);
-  const size = Math.abs(amount);
-  if (size >= 1e9) return `$${(amount / 1e9).toFixed(2)}B`;
-  if (size >= 1e6) return `$${(amount / 1e6).toFixed(1)}M`;
-  return `$${amount.toFixed(0)}`;
-};
-const has = (value) => value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value));
-
-// The earnings card, as [label, value] rows.
-export function earningsCardLines(report) {
-  if (!report) return [];
-  const lines = [["Date", dayLabel(report.date, true)]];
-  if (report.timing) lines.push(["Time", report.timing]);
-  if (has(report.epsActual)) {
-    lines.push(["EPS", has(report.epsEstimate) ? `${Number(report.epsActual).toFixed(2)} vs ${Number(report.epsEstimate).toFixed(2)} expected` : Number(report.epsActual).toFixed(2)]);
-    if (has(report.surprisePct)) {
-      const surprise = Number(report.surprisePct);
-      lines.push(["Surprise", `${surprise >= 0 ? "+" : ""}${surprise.toFixed(1)}% (${surprise > 0 ? "beat" : surprise < 0 ? "miss" : "in line"})`]);
-    }
-  } else if (has(report.epsEstimate)) lines.push(["EPS expected", Number(report.epsEstimate).toFixed(2)]);
-  if (has(report.revenueActual)) {
-    lines.push(["Revenue", has(report.revenueEstimate) ? `${money(report.revenueActual)} vs ${money(report.revenueEstimate)} expected` : money(report.revenueActual)]);
-  } else if (has(report.revenueEstimate)) lines.push(["Revenue expected", money(report.revenueEstimate)]);
-  return lines;
-}
+// The earnings card's rows are in chartFinancials.js (earningsCard) since 2026-11-29: the card is laid out like
+// TradingView's "Earnings & Revenue" now.
 
 // One line for an icon's tooltip and screen-reader label.
 export function markerLabel(marker, ticker = "") {

@@ -54,7 +54,13 @@ NEWS_PER_SYMBOL = NEWS_RECENT_DAYS * NEWS_PER_RECENT_DAY + NEWS_LOOKBACK_DAYS * 
 # Two providers often name the same report a day apart (one dates an
 # after-close report on the day, the other on the next morning).
 SAME_REPORT_DAYS = 3
+# A report still to come is dated by guesswork until the company confirms it,
+# and the two providers' guesses can sit a week or more apart (UNH: 20 and 25
+# January; AAPL: 27 January and 4 February). No company reports twice in three
+# weeks, so two dates to come this close are one report.
+SAME_UPCOMING_REPORT_DAYS = 20
 
+EARNINGS_DAYS_AHEAD = 250
 EARNINGS_TTL_SECONDS = 12 * 3600.0
 EARNINGS_ERROR_TTL_SECONDS = 300.0
 EARNINGS_WAIT_SECONDS = 1.5
@@ -97,6 +103,17 @@ def _report_date(row: object) -> date | None:
         return None
 
 
+def _whole(row: dict, key: str) -> int | None:
+    """A fiscal quarter or year as a whole number, else None."""
+    value = row.get(key)
+    if isinstance(value, bool) or value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _for_symbol(row: dict, symbol: str) -> bool:
     named = clean_symbol(row.get("symbol") or row.get("ticker"))
     return not symbol or not named or named == symbol
@@ -108,7 +125,9 @@ def merge_earnings(fmp_rows: object, finnhub_rows: object, *, today: date, symbo
     FMP has the history (four past reports) but no time of day; Finnhub has the
     time of day but only the latest reports. A report both name within
     SAME_REPORT_DAYS is one report: Finnhub's date and time, FMP's numbers
-    where Finnhub has none.
+    where Finnhub has none. A report still to come (no results in either row)
+    is one report up to SAME_UPCOMING_REPORT_DAYS apart: Finnhub's date, time
+    and fiscal quarter, and the numbers either has.
     """
     ticker = clean_symbol(symbol)
     reports: list[dict] = []
@@ -123,7 +142,25 @@ def merge_earnings(fmp_rows: object, finnhub_rows: object, *, today: date, symbo
             "epsActual": _number(raw, "epsActual", "eps"),
             "revenueEstimate": _number(raw, "revenueEstimated", "revenueEstimate"),
             "revenueActual": _number(raw, "revenueActual", "revenue"),
+            "fiscalQuarter": None,
+            "fiscalYear": None,
         })
+    finnhub_days = [
+        day for day in (_report_date(raw) for raw in (finnhub_rows if isinstance(finnhub_rows, list) else [])) if day is not None
+    ]
+
+    def to_come(item: dict) -> bool:
+        return item["day"] >= today and item["epsActual"] is None and item["revenueActual"] is None
+
+    def same_report(item: dict, fresh: dict) -> bool:
+        gap = abs((item["day"] - fresh["day"]).days)
+        if gap <= SAME_REPORT_DAYS:
+            return True
+        if gap > SAME_UPCOMING_REPORT_DAYS or item.get("joined") or not (to_come(item) and to_come(fresh)):
+            return False
+        # Only the second provider's date nearest to it: its next two quarters are never both joined to one row.
+        return gap == min(abs((item["day"] - other).days) for other in finnhub_days)
+
     for raw in finnhub_rows if isinstance(finnhub_rows, list) else []:
         day = _report_date(raw)
         if day is None or not _for_symbol(raw, ticker):
@@ -137,14 +174,21 @@ def merge_earnings(fmp_rows: object, finnhub_rows: object, *, today: date, symbo
             "epsActual": _number(raw, "epsActual", "eps"),
             "revenueEstimate": _number(raw, "revenueEstimate", "revenueEstimated"),
             "revenueActual": _number(raw, "revenueActual", "revenue"),
+            # Finnhub names the company's own fiscal quarter (NVDA's October quarter is Q3 of fiscal 2027).
+            "fiscalQuarter": _whole(raw, "quarter"),
+            "fiscalYear": _whole(raw, "year"),
         }
-        match = next((item for item in reports if abs((item["day"] - day).days) <= SAME_REPORT_DAYS), None)
+        near = [item for item in reports if same_report(item, fresh)]
+        match = min(near, key=lambda item: abs((item["day"] - day).days)) if near else None
         if match is None:
+            fresh["joined"] = True
             reports.append(fresh)
             continue
+        if abs((match["day"] - day).days) > SAME_REPORT_DAYS:
+            match["joined"] = True
         match["day"] = day
         match["timingCode"] = code if code != "tbd" else match["timingCode"]
-        for key in ("epsEstimate", "epsActual", "revenueEstimate", "revenueActual"):
+        for key in ("epsEstimate", "epsActual", "revenueEstimate", "revenueActual", "fiscalQuarter", "fiscalYear"):
             if match[key] is None:
                 match[key] = fresh[key]
 
@@ -154,6 +198,10 @@ def merge_earnings(fmp_rows: object, finnhub_rows: object, *, today: date, symbo
         surprise = None
         if actual is not None and estimate not in (None, 0):
             surprise = round((actual - estimate) / abs(estimate) * 100.0, 1)
+        revenue, revenue_estimate = item["revenueActual"], item["revenueEstimate"]
+        revenue_surprise = None
+        if revenue is not None and revenue_estimate not in (None, 0):
+            revenue_surprise = round((revenue - revenue_estimate) / abs(revenue_estimate) * 100.0, 1)
         out.append({
             "date": item["day"].isoformat(),
             "timingCode": item["timingCode"],
@@ -163,6 +211,9 @@ def merge_earnings(fmp_rows: object, finnhub_rows: object, *, today: date, symbo
             "revenueEstimate": item["revenueEstimate"],
             "revenueActual": item["revenueActual"],
             "surprisePct": surprise,
+            "fiscalQuarter": item["fiscalQuarter"],
+            "fiscalYear": item["fiscalYear"],
+            "revenueSurprisePct": revenue_surprise,
             # A report dated today or later with no result yet is still to come.
             "upcoming": item["day"] >= today and actual is None,
         })
@@ -200,7 +251,8 @@ def fetch_earnings(
         try:
             window = {
                 "from": (today - timedelta(days=400)).isoformat(),
-                "to": (today + timedelta(days=120)).isoformat(),
+                # 250 days: far enough for the next TWO reports (120 only reached the next one).
+                "to": (today + timedelta(days=EARNINGS_DAYS_AHEAD)).isoformat(),
                 "symbol": ticker,
                 "token": finnhub_key,
             }

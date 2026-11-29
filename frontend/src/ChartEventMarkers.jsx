@@ -7,7 +7,7 @@
 //  - Tap the bolt: "Headlines for NVDA", three AI bullets on the stored headlines, then the headlines. Every
 //    bullet and headline is tagged Positive or Negative where the news reader could tell, and the bolt itself is
 //    green or red when its day's headlines lean one way.
-//  - Tap the E: the earnings card.
+//  - Tap the E: the earnings card (EarningsBoard.jsx), and from it "See all": the earnings and financials board.
 //  - One button turns the icons on and off, for every chart, remembered on this device: in the chart toolbar on
 //    a desktop; on a phone, where the toolbar row has no room left, a small bolt chip at the left of the icons.
 //
@@ -15,12 +15,13 @@
 // and panning moves the icons by writing their position straight to the page, not through React.
 
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
 import { Zap } from "lucide-react";
 import {
-  chartEventMarkers, earningsCardLines, eventsSignature, eventsUrl, headlineList, iconSpot, headlineStamp, headlinesUrl, logoUrl, markerLabel, moodLine,
+  chartEventMarkers, eventsSignature, eventsUrl, headlineList, iconSpot, headlineStamp, headlinesUrl, logoUrl, markerLabel, moodLine,
   nextLoadDelay, toneLabel, uncrowded,
 } from "./chartEvents.js";
+import { Popup } from "./chartEventsPopup.jsx";
+import { EarningsBoard, EarningsCard } from "./EarningsBoard.jsx";
 import "./chartEvents.css";
 
 // ---- on / off, shared by every chart on the page -----------------------------------------------------------
@@ -137,24 +138,6 @@ function useHeadlineBullets(ticker, open) {
 }
 
 // ---- popups ----------------------------------------------------------------------------------------------------
-function Popup({ label, testId, anchor, onClose, children }) {
-  useEffect(() => {
-    const onKey = (event) => { if (event.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  // Desktop: a card just above the icon that was tapped. Phone: the stylesheet turns it into a bottom sheet.
-  const style = anchor ? { "--chart-events-left": `${anchor.left}px`, "--chart-events-bottom": `${anchor.bottom}px` } : undefined;
-  return createPortal(
-    <div className="chart-events-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <section className="chart-events-popup" role="dialog" aria-modal="true" aria-label={label} data-testid={testId} style={style}>
-        {children}
-      </section>
-    </div>,
-    document.fullscreenElement || document.body,
-  );
-}
-
 function ToneTag({ tone }) {
   const label = toneLabel(tone);
   return label ? <em className={`chart-events-tone is-${tone}`} data-tone={tone}>{tone === "positive" ? "▲" : "▼"} {label}</em> : null;
@@ -210,21 +193,6 @@ function NewsPopup({ ticker, payload, days, stamps, anchor, onClose }) {
           Hide the news and earnings icons on the chart
         </button>
       </div>
-    </Popup>
-  );
-}
-
-function EarningsPopup({ ticker, report, anchor, onClose }) {
-  const lines = earningsCardLines(report);
-  return (
-    <Popup label={`Earnings for ${ticker}`} testId="chart-events-earnings" anchor={anchor} onClose={onClose}>
-      <header>
-        <b><i className="chart-events-e" aria-hidden="true">E</i> {ticker} earnings{report?.upcoming ? " (expected)" : ""}</b>
-        <button type="button" className="chart-events-close" aria-label="Close earnings" onClick={onClose}>×</button>
-      </header>
-      <dl className="chart-events-earnings">
-        {lines.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-      </dl>
     </Popup>
   );
 }
@@ -401,7 +369,12 @@ export default function ChartEventMarkers({ symbol = "", chartApiRef, chartVersi
         ><Zap size={12} aria-hidden="true" /></button>))}
       </div>
       {enabled && open?.type === "news" ? <NewsPopup ticker={ticker} payload={payload} days={open.days} stamps={open.stamps} anchor={open.anchor} onClose={() => setOpen(null)} /> : null}
-      {enabled && open?.type === "earnings" ? <EarningsPopup ticker={ticker} report={open.report} anchor={open.anchor} onClose={() => setOpen(null)} /> : null}
+      {enabled && open?.type === "earnings" ? <EarningsCard
+        ticker={ticker} report={open.report} earnings={payload?.earnings} anchor={open.anchor}
+        onClose={() => setOpen(null)} onSeeAll={() => setOpen({ type: "board" })}
+      /> : null}
+      {/* "See all" on the card: the board takes the card's place, and closing it goes back to the chart. */}
+      {enabled && open?.type === "board" ? <EarningsBoard ticker={ticker} onClose={() => setOpen(null)} /> : null}
     </>
   );
 }

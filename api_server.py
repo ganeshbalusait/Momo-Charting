@@ -11089,6 +11089,148 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             self.__dict__["_chart_earnings_book"] = book
         return chart_events.build_payload(ticker, news, book.get(ticker), news_error=news_error)
 
+    # ---- Chart financials and the earnings summary (chart_financials.py, 2026-11-29) ----
+    # The SEC is read through these few functions, one request at a time, so a
+    # test can stand in for them and two charts never race the SEC's rate limit.
+
+    def _sec_call(self, action):
+        guard = self.__dict__.setdefault("_chart_sec_guard", threading.Lock())
+        with guard:
+            client = self.__dict__.get("_chart_sec_client")
+            if client is None:
+                from long_term.edgar import EdgarClient
+
+                client = EdgarClient()
+                self.__dict__["_chart_sec_client"] = client
+            return action(client)
+
+    def _sec_cik(self, symbol: str) -> int | None:
+        """The SEC's company number for a ticker, or None when it has none."""
+        from long_term.edgar import _canon_ticker
+
+        return self._sec_call(lambda client: client.cik_map()).get(_canon_ticker(symbol))
+
+    def _sec_fetch(self, url: str) -> bytes:
+        return self._sec_call(lambda client: client.fetch(url))
+
+    def _sec_company_facts(self, symbol: str) -> dict | None:
+        """Every figure the company has filed, or None when the SEC has no such record (a fund)."""
+        cik = self._sec_cik(symbol)
+        if cik is None:
+            return None
+        try:
+            return self._sec_call(lambda client: client.company_facts(cik))
+        except Exception as exc:  # noqa: BLE001
+            if getattr(exc, "code", None) == 404:
+                return None
+            raise
+
+    def _sec_submissions(self, symbol: str) -> dict | None:
+        """The company's list of filings, or None when the SEC has no such company."""
+        cik = self._sec_cik(symbol)
+        if cik is None:
+            return None
+        from long_term.edgar import SUBMISSIONS_URL
+
+        record = json.loads(self._sec_fetch(SUBMISSIONS_URL.format(cik=int(cik))))
+        if isinstance(record, dict):
+            record.setdefault("cik", str(cik))
+        return record
+
+    def chart_earnings_rows(self, symbol: str) -> dict:
+        """The chart's earnings rows for one ticker: {"rows", "pending", "error"} (the same book the icons use)."""
+        import chart_events
+
+        book = self.__dict__.get("_chart_earnings_book")
+        if book is None:
+            book = chart_events.EarningsBook(lambda name: self._chart_earnings_fetch(name))
+            self.__dict__["_chart_earnings_book"] = book
+        return book.get(chart_events.clean_symbol(symbol))
+
+    def _chart_financials_fetch(self, symbol: str) -> list[dict]:
+        import chart_financials
+
+        def earnings_rows(ticker: str) -> list[dict]:
+            answer = {"rows": [], "pending": True}
+            for _ in range(20):  # a slow provider: wait for the read the icons already started
+                answer = self.chart_earnings_rows(ticker)
+                if not answer.get("pending"):
+                    break
+            # An outage is not "this company has no reports": raising makes the financials
+            # book keep the failure for its short wait (5 minutes) instead of keeping a table
+            # with no report dates and no quarters to come for 12 hours (2026-11-29 review).
+            if answer.get("error"):
+                raise OSError(f"the earnings rows could not be read: {answer['error']}")
+            if answer.get("pending"):
+                raise OSError("the earnings rows are still being read")
+            return list(answer.get("rows") or [])
+
+        return [chart_financials.fetch_financials(
+            symbol,
+            company_facts=self._sec_company_facts,
+            earnings_rows=earnings_rows,
+            request=self._earnings_calendar_request,
+            fmp_key=str(os.getenv("FMP_API_KEY", "")).strip(),
+            finnhub_key=str(os.getenv("FINNHUB_API_KEY", "")).strip(),
+            today=pd.Timestamp.now(tz=EASTERN_TZ).date(),
+        )]
+
+    def chart_financials_payload(self, symbol: str) -> dict:
+        """Revenue, profit, EPS and estimates by fiscal year and quarter for the
+        chart's earnings popup. Read on a background thread and kept for half a
+        day; the first call may answer ``pending``. Informational only."""
+        import chart_events
+        import chart_financials
+
+        ticker = chart_events.clean_symbol(symbol)
+        reason = chart_financials.not_a_company(ticker)
+        if reason:
+            return chart_financials.unavailable(ticker, reason)
+        book = self.__dict__.get("_chart_financials_book")
+        if book is None:
+            book = chart_events.EarningsBook(lambda name: self._chart_financials_fetch(name))
+            self.__dict__["_chart_financials_book"] = book
+        answer = book.get(ticker)
+        if answer["rows"] and isinstance(answer["rows"][0], dict):
+            return answer["rows"][0]
+        if answer["pending"]:
+            return chart_financials.unavailable(
+                ticker, "Reading the company's filings. This takes a few seconds.", pending=True,
+            )
+        return chart_financials.unavailable(
+            ticker, "The company's filings could not be read just now. It is tried again in a few minutes.",
+        )
+
+    def chart_earnings_release(self, symbol: str, report: dict) -> dict:
+        """The press release of one earnings report, from the 8-K the company
+        filed with the SEC that day: {"text", "filingUrl", "form"}, or {} when
+        the SEC has no such filing ({"reason": ...} when the report is older
+        than the SEC's list of recent filings reaches)."""
+        from agents import earnings_digest
+
+        record = self._sec_submissions(symbol)
+        day = (report or {}).get("date")
+        filing = earnings_digest.pick_earnings_filing(record, day)
+        if not filing:
+            if earnings_digest.older_than_recent_filings(record, day):
+                return {"reason": earnings_digest.OLDER_THAN_RECENT_REASON}
+            return {}
+        folder = earnings_digest.filing_folder(record.get("cik"), filing["accessionNumber"])
+        names = earnings_digest.exhibit_candidates(json.loads(self._sec_fetch(folder + "index.json")), filing["primaryDocument"])
+        if not names:
+            return {"text": "", "filingUrl": folder, "form": filing["form"]}
+        # Each exhibit page starts with its SEC type. The first pick is checked, and when it
+        # is another exhibit (Goldman's slide deck, "EX-99.2") the next pages are tried.
+        first = None
+        for name in names[:4]:
+            text = earnings_digest.html_to_text(self._sec_fetch(folder + name))
+            if first is None:
+                first = (name, text)
+            if earnings_digest.is_release_exhibit(text):
+                first = (name, text)
+                break
+        return {"text": first[1], "filingUrl": folder + first[0], "form": filing["form"]}
+
     def forex_factory_us_news_payload(self, force: bool = False) -> dict:
         """Return today's and this week's medium/high impact USD events in ET.
 
@@ -23793,6 +23935,19 @@ class ApiHandler(BaseHTTPRequestHandler):
                         ),
                     )
                     return
+                if parsed.path == "/api/ai/earnings-summary":
+                    # The chart's earnings popup: a headline and bullets on one past report,
+                    # written from the company's press release at the SEC.
+                    self._send_json(
+                        HTTPStatus.OK,
+                        _ai.earnings_summary(
+                            str(_ai_query.get("symbol", [""])[0]).strip().upper(),
+                            str(_ai_query.get("date", [""])[0]).strip(),
+                            reports_loader=lambda name: STATE.chart_earnings_rows(name),
+                            release_loader=lambda name, report: STATE.chart_earnings_release(name, report),
+                        ),
+                    )
+                    return
                 self._send_json(
                     HTTPStatus.NOT_FOUND, {"error": f"no AI route {parsed.path}"}
                 )
@@ -24276,6 +24431,11 @@ class ApiHandler(BaseHTTPRequestHandler):
                 # News and earnings icons under the chart's candles (chart_events.py).
                 query = parse_qs(parsed.query)
                 self._send_json(HTTPStatus.OK, STATE.chart_events_payload(query.get("symbol", [""])[0]))
+                return
+            if parsed.path == "/api/chart-financials":
+                # Revenue, profit, EPS and estimates by fiscal year and quarter (chart_financials.py).
+                query = parse_qs(parsed.query)
+                self._send_json(HTTPStatus.OK, STATE.chart_financials_payload(query.get("symbol", [""])[0]))
                 return
             if parsed.path == "/api/accounts":
                 self._send_json(HTTPStatus.OK, {"accounts": STATE.available_accounts()})

@@ -2,9 +2,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  businessDaysAfter, chartEventMarkers, easternDay, iconSpot, earningsCardLines, eventsSignature, eventsUrl, headlineGroups, headlineList, headlineStamp, logoUrl, markerLabel, moodLine,
+  businessDaysAfter, chartEventMarkers, easternDay, iconSpot, eventsSignature, eventsUrl, headlineGroups, headlineList, headlineStamp, logoUrl, markerLabel, moodLine,
   netTone, nextEarnings, nextLoadDelay, toneCounts, toneLabel, uncrowded,
 } from "./chartEvents.js";
+import { earningsCard } from "./chartFinancials.js";
 
 // A clock time in New York as epoch seconds (November: UTC-5; July: UTC-4).
 const et = (text) => Math.floor(new Date(`${text}${text.slice(5, 7) === "07" ? "-04:00" : "-05:00"}`).getTime() / 1000);
@@ -187,19 +188,22 @@ test("the next earnings report is the first one still to come", () => {
   assert.equal(nextEarnings([{ date: "2026-11-17", upcoming: false }]), null);
 });
 
+// 2026-11-29: the card was replaced by TradingView's "Earnings & Revenue" layout (chartFinancials.earningsCard,
+// tested in full in chartFinancials.test.js). The same three reports as before, pinned to what the card says now.
 test("the earnings card says what was reported against what was expected", () => {
-  const lines = earningsCardLines({
+  const card = earningsCard({
     date: "2026-11-17", timing: "After market close", upcoming: false,
     epsActual: 2.68, epsEstimate: 2.49, surprisePct: 7.6, revenueActual: 115844000000, revenueEstimate: 109280400000,
   });
-  assert.deepEqual(lines, [
-    ["Date", "Tue, Nov 17, 2026"], ["Time", "After market close"],
-    ["EPS", "2.68 vs 2.49 expected"], ["Surprise", "+7.6% (beat)"], ["Revenue", "$115.84B vs $109.28B expected"],
+  assert.deepEqual(card.rows, [{ label: "Date", value: "Tue 17 Nov '26", note: "After market close", icon: "" }]);
+  assert.deepEqual(card.sections.map((section) => [section.title, ...section.rows.map((row) => `${row.label} ${row.value}`)]), [
+    ["EARNINGS", "Reported 2.68", "Estimate 2.49", "Surprise 0.19 (7.63%)"],
+    ["REVENUE", "Reported 115.84B", "Estimate 109.28B", "Surprise 6.56B (6.01%)"],
   ]);
-  assert.deepEqual(earningsCardLines({ date: "2027-02-23", timing: "Time not confirmed", upcoming: true, epsEstimate: 2.9375 }), [
-    ["Date", "Tue, Feb 23, 2027"], ["Time", "Time not confirmed"], ["EPS expected", "2.94"],
-  ]);
-  assert.equal(earningsCardLines({ date: "2026-11-17", epsActual: 1, epsEstimate: 2, surprisePct: -50 })[2][1], "-50.0% (miss)");
+  const ahead = earningsCard({ date: "2027-02-23", timing: "Time not confirmed", upcoming: true, epsEstimate: 2.9375 });
+  assert.deepEqual(ahead.rows, [{ label: "Date", value: "Tue 23 Feb '27", note: "Time not confirmed", icon: "" }]);
+  assert.deepEqual(ahead.sections, [{ key: "earnings", title: "EARNINGS", rows: [{ label: "Estimate", value: "2.94" }] }]);
+  assert.deepEqual(earningsCard({ date: "2026-11-17", epsActual: 1, epsEstimate: 2, surprisePct: -50 }).sections[0].rows[2], { label: "Surprise", value: "-1.00 (-50.00%)", direction: "down" });
 });
 
 test("the request names the ticker safely", () => {

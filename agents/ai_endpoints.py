@@ -55,6 +55,7 @@ __all__ = [
     "catalyst",
     "default_board_loader",
     "default_headlines_loader",
+    "earnings_summary",
     "headlines",
     "invalidate",
     "journal_lessons",
@@ -369,3 +370,97 @@ def headlines(symbol: str, *, headlines_loader: Callable[[str], list]) -> dict:
     ):
         invalidate(key)
     return body
+
+
+# -------------------------------------------------------- earnings summary --
+
+# The chart's earnings popup: one headline and up to five bullets on one past
+# report, written from the company's own press release at the SEC. A report
+# that has happened does not change, so a good summary is kept for a day.
+EARNINGS_SUMMARY_TTL_SECONDS = 24 * 3600.0
+# A failed one (quota, timeout, the SEC not answering) is tried again after this.
+EARNINGS_SUMMARY_RETRY_SECONDS = 60.0
+
+
+def _earnings_summary_body(symbol: str, day: str, **extra: Any) -> dict:
+    body = {"symbol": symbol, "date": day, "pending": False, "headline": "", "bullets": [], "filingUrl": "", "form": ""}
+    body.update(extra)
+    return body
+
+
+def earnings_summary(
+    symbol: str,
+    report_date: str,
+    *,
+    reports_loader: Callable[[str], Any],
+    release_loader: Callable[[str, dict], Any],
+) -> dict:
+    """The AI summary of one PAST earnings report ("Q3 revenue surged ...").
+
+    ``reports_loader(ticker)`` gives the chart's earnings rows for the ticker:
+    a list, or {"rows": [...], "pending": bool} while they are still being
+    read. ``release_loader(ticker, report)`` reads the press release from the
+    SEC and gives {"text", "filingUrl", "form"} (or {"reason"} when it knows why
+    there is none); it runs on the build thread, never on the request thread.
+
+    A date that is not a past report of the ticker answers at once with
+    ``available: false``: no SEC request and no model call.
+    """
+    ticker = str(symbol or "").strip().upper()
+    day = str(report_date or "").strip()[:10]
+    if not ticker:
+        return _unavailable(
+            "Name a symbol and a report date, for example /api/ai/earnings-summary?symbol=NVDA&date=2026-11-17.",
+            **_earnings_summary_body("", day),
+        )
+    try:
+        wanted = datetime.strptime(day, "%Y-%m-%d").date()
+    except ValueError:
+        return _unavailable(
+            "Give the report date as YYYY-MM-DD, for example 2026-11-17.", **_earnings_summary_body(ticker, day),
+        )
+    try:
+        loaded = reports_loader(ticker)
+    except Exception as exc:  # noqa: BLE001
+        return _unavailable(
+            f"The earnings dates for {ticker} could not be read: {type(exc).__name__}.", **_earnings_summary_body(ticker, day),
+        )
+    rows = loaded.get("rows") if isinstance(loaded, dict) else loaded
+    if isinstance(loaded, dict) and loaded.get("pending") and not rows:
+        return _unavailable(PENDING_REASON, **_earnings_summary_body(ticker, day, pending=True))
+    # A report dated today or earlier, whatever its "upcoming" flag: the earnings rows are
+    # kept for 12 hours, so on report day they still say "to come" hours after the company
+    # has filed its release. Until the release is at the SEC the answer is "not found",
+    # tried again after a minute.
+    report = next((
+        row for row in (rows if isinstance(rows, (list, tuple)) else [])
+        if isinstance(row, dict) and str(row.get("date") or "")[:10] == day
+    ), None)
+    if report is None or wanted > datetime.now(timezone.utc).date():
+        return _unavailable(
+            f"{ticker} has no past earnings report dated {day}.", **_earnings_summary_body(ticker, day),
+        )
+
+    def build() -> dict:
+        from agents import earnings_digest
+
+        # With no key the answer is fixed, so the SEC is not asked for the release.
+        release = release_loader(ticker, report) if _provider_configured() else {}
+        release = release if isinstance(release, dict) else {}
+        body = earnings_digest.digest(ticker, report, release.get("text") or "")
+        if not release.get("text") and release.get("reason"):
+            # Why there is no release to read (a report older than the SEC's recent list reaches).
+            body["reason"] = str(release["reason"])
+        body.update({
+            "date": day, "pending": False,
+            "filingUrl": str(release.get("filingUrl") or ""), "form": str(release.get("form") or ""),
+        })
+        return body
+
+    key = f"earnings-summary:{ticker}:{day}"
+    body = cached(key, build, ttl=EARNINGS_SUMMARY_TTL_SECONDS)
+    if body.get("pending"):
+        return {**_earnings_summary_body(ticker, day, pending=True), **body}
+    if not body.get("available") and float(body.get("cacheAgeSeconds") or 0.0) >= EARNINGS_SUMMARY_RETRY_SECONDS:
+        invalidate(key)
+    return {**_earnings_summary_body(ticker, day), **body}

@@ -58,10 +58,16 @@ const AI_OFF = {
   json: { available: false, reason: "The AI summary is off (no AI key is set). The headlines are below.", provider: null, symbol: "AAPL", headlinesConsidered: 0, bullets: [], bulletTones: [] },
 };
 
+// The earnings card also reads the company's financials and the AI's summary of the earnings release
+// (2026-11-29). Both are answered here as "nothing to show": the card's own flow, with full fixtures, is
+// tests/e2e/chart-earnings-board.e2e.test.mjs.
+const NO_FINANCIALS = { json: { symbol: "AAPL", available: false, pending: false, reason: "Not part of this test.", annual: [], quarterly: [] } };
+const NO_EARNINGS_SUMMARY = { json: { available: false, pending: false, reason: "Not part of this test.", symbol: "AAPL" } };
+
 const dailyChart = (fakeReads, options = {}) => ({
   ...options,
   workspace: { symbols: ["AAPL"], timeframes: ["D"] },
-  fakeReads: { "GET /api/chart-events": events, ...fakeReads },
+  fakeReads: { "GET /api/chart-events": events, "GET /api/chart-financials": NO_FINANCIALS, "GET /api/ai/earnings-summary": NO_EARNINGS_SUMMARY, ...fakeReads },
 });
 
 // The strip once the chart has candles and the icons have been placed under them.
@@ -137,11 +143,14 @@ e2eTest("news and earnings icons sit under the daily candles; the bolt opens AI 
     await letter.click();
     const earnings = page.locator(EARNINGS);
     await earnings.waitFor({ state: "visible", timeout: 15_000 });
-    const text = await earnings.innerText();
-    assert.match(text, /AAPL earnings/);
+    // The card is laid out like TradingView's "Earnings & Revenue" since 2026-11-29 (before: "2.68 vs 2.49
+    // expected" and "+7.6% (beat)" on one line each).
+    const text = (await earnings.innerText()).replace(/\s+/g, " ");
+    assert.match(text, /Earnings & Revenue/);
     assert.match(text, /After market close/);
-    assert.match(text, /2\.68 vs 2\.49 expected/);
-    assert.match(text, /\+7\.6% \(beat\)/);
+    assert.match(text, /EARNINGS Reported 2\.68 Estimate 2\.49 Surprise 0\.19 \(7\.63%\)/);
+    assert.match(text, /REVENUE Reported 115\.84B Estimate 109\.28B Surprise 6\.56B \(6\.01%\)/);
+    assert.match(text, /See all AAPL earnings/);
     await earnings.locator("button.chart-events-close").click();
     await earnings.waitFor({ state: "detached", timeout: 10_000 });
 
