@@ -271,6 +271,7 @@ e2eTest("on a phone's 5-minute chart there is one news bolt, on the latest candl
     const chart = card(page, 0);
     const bolt = chart.locator(".chart-events-icon.is-news:visible");
     await bolt.first().waitFor({ timeout: 60_000 });
+    await chart.locator(`${STRIP}[data-loaded="yes"]`).waitFor({ state: "attached", timeout: 30_000 });
     // Fifteen headlines over three days: still one bolt (before: a bolt for each, "so many news").
     assert.equal(await chart.locator(".chart-events-icon.is-news").count(), 1);
     assert.equal(await bolt.getAttribute("aria-label"), `Latest AAPL headlines (${SESSION_NEWS.length})`);
@@ -296,9 +297,13 @@ e2eTest("when the first read of the news fails the chart asks again within secon
     const { page } = app;
     await waitForTape(page, { symbol: "AAPL", timeframe: "D", timeout: 120_000 });
     const chart = card(page, 0);
-    // Before: a wrong answer was never asked again, and the chart kept no icons until the ticker changed.
-    await chart.locator(".chart-events-icon.is-news:visible").first().waitFor({ timeout: 30_000 });
+    // The bolt is there with the candles, before any headlines have arrived.
+    const bolt = chart.locator(".chart-events-icon.is-news:visible");
+    await bolt.waitFor({ timeout: 30_000 });
+    // Before: a wrong answer was never asked again, and the chart kept no headlines until the ticker changed.
+    await chart.locator(`${STRIP}[data-loaded="yes"]`).waitFor({ state: "attached", timeout: 30_000 });
     assert.ok(asked >= 2, "the chart asked a second time");
+    await page.waitForFunction((node) => /\(4\)$/.test(node.getAttribute("aria-label")), await bolt.elementHandle(), { timeout: 15_000 });
     noPageErrors(app);
   });
 }, { timeout: 300_000 });

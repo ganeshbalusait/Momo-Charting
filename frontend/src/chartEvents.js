@@ -110,7 +110,7 @@ export function chartEventMarkers({ news = [], earnings = [], bars = [], timefra
   const byKey = new Map();
 
   const headlines = (Array.isArray(news) ? news : []).filter((item) => item?.headline && Number.isFinite(Date.parse(item.publishedAt)));
-  if (newsIcons === "latest" && headlines.length) {
+  if (newsIcons === "latest") {
     byKey.set("news:latest", { kind: "news", latest: true, time: lastTime, barsAhead: 0, count: headlines.length, days: [], stamps: [], positive: 0, negative: 0 });
   }
   for (const item of newsIcons === "latest" ? [] : headlines) {
@@ -326,7 +326,7 @@ export function earningsCardLines(report) {
 // One line for an icon's tooltip and screen-reader label.
 export function markerLabel(marker, ticker = "") {
   if (!marker) return "";
-  if (marker.latest) return `Latest ${ticker} headlines (${marker.count})`;
+  if (marker.latest) return marker.count ? `Latest ${ticker} headlines (${marker.count})` : `Latest ${ticker} headlines`;
   if (marker.kind === "earnings") {
     const when = dayLabel(marker.report?.date, true);
     return marker.upcoming ? `${ticker} earnings expected ${when}` : `${ticker} earnings ${when}`;

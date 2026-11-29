@@ -10974,6 +10974,37 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             entry = cache.get(ticker)
         if entry is not None and (time.monotonic() - entry[0]) < self.CHART_NEWS_TTL_SECONDS:
             return entry[1]
+        if entry is not None:
+            # An old list is answered at once and a fresh one is built behind
+            # it, one build per ticker (2026-11-29: NVDA's rebuild took seconds
+            # every minute, longer while a chart was loading, and the chart's
+            # news bolt waited on it).
+            with guard:
+                busy = self.__dict__.setdefault("_chart_news_building", set())
+                start = ticker not in busy
+                if start:
+                    busy.add(ticker)
+            if start:
+                def refresh() -> None:
+                    try:
+                        self._chart_news_build(ticker)
+                    except Exception:  # noqa: BLE001 - the old list stays
+                        pass
+                    finally:
+                        with guard:
+                            busy.discard(ticker)
+
+                threading.Thread(target=refresh, name=f"chart-news-{ticker}", daemon=True).start()
+            return entry[1]
+        return self._chart_news_build(ticker)
+
+    def _chart_news_build(self, ticker: str) -> list[dict]:
+        """Read and tag one ticker's stored headlines, and keep the result."""
+        import chart_events
+
+        guard = self.__dict__.setdefault("_chart_news_guard", threading.Lock())
+        with guard:
+            cache = self.__dict__.setdefault("_chart_news_cache", {})
         # Per hour, not per day: a day's icons sit on the candles the news came out in (2026-11-29).
         rows = self._momx_news().repository.get_catalyst_days_for_symbol(
             ticker, lookback_days=chart_events.NEWS_LOOKBACK_DAYS, per_hour=chart_events.NEWS_ROWS_PER_HOUR,

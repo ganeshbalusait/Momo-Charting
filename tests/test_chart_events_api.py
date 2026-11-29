@@ -31,14 +31,14 @@ class QuietReader:
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
     ai_endpoints.invalidate()
-    for name in ("_chart_news_cache", "_chart_earnings_book", "_chart_tone_book"):
+    for name in ("_chart_news_cache", "_chart_news_building", "_chart_earnings_book", "_chart_tone_book"):
         api_server.STATE.__dict__.pop(name, None)
     monkeypatch.setattr(api_server.STATE, "momx_jev_judge", QuietReader(), raising=False)
     monkeypatch.setenv("FMP_API_KEY", "test-only-not-a-key")
     monkeypatch.setenv("FINNHUB_API_KEY", "test-only-not-a-key")
     yield
     ai_endpoints.invalidate()
-    for name in ("_chart_news_cache", "_chart_earnings_book", "_chart_tone_book"):
+    for name in ("_chart_news_cache", "_chart_news_building", "_chart_earnings_book", "_chart_tone_book"):
         api_server.STATE.__dict__.pop(name, None)
 
 
@@ -334,3 +334,36 @@ def test_with_no_ai_key_the_popup_says_the_summary_is_off(stored_headlines, monk
         status, body = settled(api, f"/api/ai/headlines?symbol={SYMBOL}")
     assert status == 200
     assert body["available"] is False and body["bullets"] == [] and "off" in body["reason"]
+
+
+def test_a_stale_headline_list_is_answered_at_once_and_refreshed_behind(stored_headlines, earnings_sources, monkeypatch):
+    """2026-11-29 ("I don't see now"): rebuilding NVDA's list took seconds every minute, and the chart's news
+    bolt waited on it. An old list is now handed back straight away while a fresh one is built behind it."""
+    import threading
+
+    monkeypatch.setattr(api_server.DashboardState, "CHART_NEWS_TTL_SECONDS", 0.0)
+    state = api_server.STATE
+    first = state.chart_news_rows(SYMBOL)
+    assert [item["headline"] for item in first][:1] == ["Zevt CEO to testify before Congress"]
+
+    state._momx_news().repository.log_catalysts([
+        {"symbol": SYMBOL, "headline": "Zevt brand new headline", "source": "Benzinga", "url": "https://example.com/zevt-new", "published_at": stamp(0.01)},
+    ])
+    gate = threading.Event()
+    real = state._momx_news().repository.get_catalyst_days_for_symbol
+
+    def slow(*args, **kwargs):
+        gate.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(state._momx_news().repository, "get_catalyst_days_for_symbol", slow)
+    started = time.monotonic()
+    stale = state.chart_news_rows(SYMBOL)
+    assert time.monotonic() - started < 2, "the old list was not answered at once"
+    assert [item["headline"] for item in stale] == [item["headline"] for item in first]
+    gate.set()
+    for _ in range(80):
+        if state.chart_news_rows(SYMBOL)[0]["headline"] == "Zevt brand new headline":
+            break
+        time.sleep(0.1)
+    assert state.chart_news_rows(SYMBOL)[0]["headline"] == "Zevt brand new headline"

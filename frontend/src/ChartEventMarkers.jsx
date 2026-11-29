@@ -204,7 +204,7 @@ function NewsPopup({ ticker, payload, days, stamps, anchor, onClose }) {
             </small>
             {item.url ? <a href={item.url} target="_blank" rel="noreferrer noopener">{item.headline}</a> : <span>{item.headline}</span>}
           </li>)}</ul>
-        </> : <p className="chart-events-empty">No stored headlines for {ticker} in the last {payload?.newsLookbackDays || 45} days.</p>}
+        </> : <p className="chart-events-empty" data-testid="chart-events-empty">{payload ? `No stored headlines for ${ticker} in the last ${payload.newsLookbackDays || 45} days.` : "Loading the headlines…"}</p>}
         {/* Phone only: the way to switch the chart's icons off (a desktop has the toolbar button). */}
         <button type="button" className="chart-events-hide" data-testid="chart-events-hide" onClick={() => { onClose(); setEnabled(false); }}>
           Hide the news and earnings icons on the chart
@@ -245,7 +245,9 @@ export default function ChartEventMarkers({ symbol = "", chartApiRef, chartVersi
   barsRef.current = bars;
   const barsKey = `${bars.length}|${bars[0]?.time || 0}|${bars[bars.length - 1]?.time || 0}`;
   const markers = useMemo(
-    () => (enabled && payload ? chartEventMarkers({ news: payload.news, earnings: payload.earnings, bars: barsRef.current, timeframe, newsIcons: "latest" }) : []),
+    // The news bolt does not wait for the headlines: it is drawn with the candles, and the sheet it opens
+    // fills in when they arrive.
+    () => (enabled ? chartEventMarkers({ news: payload?.news, earnings: payload?.earnings, bars: barsRef.current, timeframe, newsIcons: "latest" }) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [enabled, payload, barsKey, timeframe],
   );

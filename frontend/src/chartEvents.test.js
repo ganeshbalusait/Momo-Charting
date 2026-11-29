@@ -270,9 +270,12 @@ test("with one bolt for the news, it sits on the latest candle and stands for ev
   assert.equal(markerLabel(markers[0], "NVDA"), "Latest NVDA headlines (3)");
   // Tapping it lists everything, newest first.
   assert.deepEqual(headlineList(stories, markers[0].days, markers[0].stamps).map((item) => item.headline), ["New", "Ordinary", "Old"]);
-  // No headlines, no bolt; the earnings icons are untouched.
+  // The bolt is there with the candles, before the headlines have arrived (2026-11-29, "I don't see now": it
+  // waited for the list, which takes seconds on a busy ticker while the chart is loading).
+  const early = chartEventMarkers({ news: undefined, earnings: undefined, bars, timeframe: "D", newsIcons: "latest" });
+  assert.deepEqual(early.map((marker) => [marker.kind, marker.time, marker.count]), [["news", utcDay("2026-11-27"), 0]]);
+  assert.equal(markerLabel(early[0], "NVDA"), "Latest NVDA headlines");
   const earnings = [{ date: "2026-11-17", timingCode: "amc", upcoming: false }];
-  assert.deepEqual(chartEventMarkers({ news: [], earnings, bars, timeframe: "D", newsIcons: "latest" }).map((marker) => marker.kind), ["earnings"]);
   assert.deepEqual(chartEventMarkers({ news: stories, earnings, bars, timeframe: "D", newsIcons: "latest" }).map((marker) => marker.kind), ["earnings", "news"]);
 });
 

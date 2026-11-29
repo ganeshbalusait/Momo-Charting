@@ -2,6 +2,14 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-11-29T09:11:54-05:00",
+      "heading": "Chart news bolt shows right away",
+      "items": [
+        "Fixed: on a busy stock like NVDA the news bolt could be missing for 10 seconds or more after the chart opened, because it waited for the whole headline list. The bolt is now drawn with the candles, on the latest one; the headlines fill in when they arrive.",
+        "The headline list itself answers much faster: the app hands back the list it already has and refreshes it in the background, instead of rebuilding it every minute."
+      ]
+    },
+    {
       "at": "2026-11-29T09:02:50-05:00",
       "heading": "Chart news bolt moves with the chart",
       "items": [
