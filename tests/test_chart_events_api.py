@@ -180,6 +180,27 @@ def test_headlines_older_than_the_readers_two_days_are_read_for_the_chart(earnin
     ]
 
 
+def test_a_stored_8k_reaches_the_chart_in_plain_words(earnings_sources):
+    filer = "ZFIL"
+    api_server.STATE._momx_news().repository.log_catalysts([
+        {"symbol": filer, "source": "SEC EDGAR", "via": "SEC EDGAR live", "published_at": stamp(1),
+         "headline": f"8-K filing: Zfil Corp - Current report ({stamp(1)[:10]}, AccNo 0001193125-26-480257)",
+         "url": "https://www.sec.gov/Archives/edgar/data/1/000119312526480257/0001193125-26-480257-index.htm",
+         "summary": "Filed: 2026-11-27 AccNo: 0001193125-26-480257 Size: 141 KB Item 4.02: Non-Reliance on Previously Issued "
+                    "Financial Statements Item 9.01: Financial Statements and Exhibits"},
+        {"symbol": filer, "source": "SEC EDGAR", "via": "SEC EDGAR live", "published_at": stamp(1.1),
+         "headline": f"424B2 filing: Zfil Corp - Prospectus ({stamp(1.1)[:10]}, AccNo 0001193125-26-480999)",
+         "url": "https://www.sec.gov/Archives/edgar/data/1/x-index.htm", "summary": "Filed"},
+    ])
+    with running_api() as api:
+        status, body = events(api, filer)
+    assert status == 200
+    assert [(item["headline"], item["tone"], item["toneBy"], item["source"]) for item in body["news"]] == [
+        ("8-K filing: past financial statements can no longer be relied on", "negative", "filing", "SEC EDGAR"),
+    ]
+    assert body["news"][0]["url"].startswith("https://www.sec.gov/Archives/")
+
+
 def test_a_broken_news_reader_still_gives_the_headlines(stored_headlines, earnings_sources, monkeypatch):
     class Broken:
         def annotate(self, payload):

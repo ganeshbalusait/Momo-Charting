@@ -14,6 +14,7 @@ own: the stored-headline rows and the earnings request are handed in.
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -384,6 +385,102 @@ def tone_of(reading: object, stored_sentiment: object = "") -> dict:
     return {"tone": "neutral", "toneBy": "", "toneP": None}
 
 
+# ---- SEC filings in plain words (2026-11-29) ---------------------------------
+# The app stores every filing as "8-K filing: Block, Inc. - Current report
+# (2026-11-27, AccNo 0001193125-26-480257)" - unique per filing, which the store
+# needs, but it tells a trader nothing. What an 8-K is ABOUT is in the stored
+# summary as SEC item codes ("Item 2.02: Results of Operations ..."). On the
+# chart each filing reads as what happened.
+
+FILING_RE = re.compile(r"^(?P<form>[A-Za-z0-9 /\-]+?) filing: (?P<company>.+?)(?: - (?P<description>.+?))? \((?P<day>\d{4}-\d{2}-\d{2})")
+ITEM_RE = re.compile(r"Item (\d{1,2}\.\d{2})")
+
+# 8-K item -> (what it means, tone). Tone only where the event itself is bad
+# news for shareholders whatever the details; everything else is neutral (an
+# earnings release can be good or bad, the code does not say which).
+EIGHT_K_ITEMS: dict[str, tuple[str, str]] = {
+    "1.01": ("signed a major agreement", "neutral"),
+    "1.02": ("a major agreement was ended", "neutral"),
+    "1.03": ("bankruptcy or receivership", "negative"),
+    "1.05": ("cybersecurity incident", "negative"),
+    "2.01": ("completed buying or selling a business", "neutral"),
+    "2.02": ("earnings results released", "neutral"),
+    "2.03": ("took on new debt", "neutral"),
+    "2.04": ("a debt came due early", "negative"),
+    "2.05": ("restructuring or layoff costs", "neutral"),
+    "2.06": ("wrote down the value of assets", "negative"),
+    "3.01": ("delisting notice or listing rule failure", "negative"),
+    "3.02": ("sold shares privately", "neutral"),
+    "3.03": ("changed shareholder rights", "neutral"),
+    "4.01": ("changed its auditor", "neutral"),
+    "4.02": ("past financial statements can no longer be relied on", "negative"),
+    "5.01": ("change of control", "neutral"),
+    "5.02": ("director or top officer change", "neutral"),
+    "5.03": ("changed its bylaws or fiscal year", "neutral"),
+    "5.07": ("shareholder vote results", "neutral"),
+    "7.01": ("public disclosure (Reg FD)", "neutral"),
+    "8.01": ("other event", "neutral"),
+}
+# The items that say least come last in the line, and exhibits (9.01) never show.
+_ITEM_ORDER = {code: rank for rank, code in enumerate(
+    ["1.03", "4.02", "3.01", "1.05", "2.04", "2.06", "2.02", "1.01", "1.02", "2.01", "5.01", "5.02", "2.05", "2.03",
+     "3.02", "3.03", "4.01", "5.03", "5.07", "7.01", "8.01"])}
+
+FORM_PLAIN = {
+    "10-Q": "Quarterly report filed (10-Q)",
+    "10-K": "Annual report filed (10-K)",
+    "6-K": "Foreign company report (6-K)",
+    "3": "New insider reported their holdings (Form 3)",
+    "4": "Insider bought or sold shares (Form 4)",
+    "S-1": "Registered to sell new shares (S-1)",
+    "S-3": "Shelf registration to sell securities (S-3)",
+    "424B5": "Prospectus for a share or debt sale (424B5)",
+    "DEF 14A": "Proxy statement for the shareholder meeting",
+    "SCHEDULE 13D": "Large holder with plans for the company reported a stake (13D)",
+    "SCHEDULE 13G": "Large passive holder reported a stake (13G)",
+}
+# Pricing supplements for a bank's structured notes: thousands a week on bank
+# tickers, never news about the bank.
+FORMS_DROPPED = ("424B2", "424B3")
+
+
+def filing_headline(headline: object, summary: object = "") -> dict | None:
+    """A stored SEC filing headline in plain words.
+
+    Returns None for a headline that is not a stored filing, else
+    {"headline", "tone", "day", "drop"}: ``drop`` is True for filings that are
+    never news about the company (structured-note pricing supplements).
+    """
+    match = FILING_RE.match(" ".join(str(headline or "").split()))
+    if not match:
+        return None
+    form = match.group("form").strip().upper()
+    amended = form.endswith("/A")
+    base = form[:-2] if amended else form
+    day = match.group("day")
+    if base in FORMS_DROPPED:
+        return {"headline": "", "tone": "neutral", "day": day, "drop": True}
+    tone = "neutral"
+    if base == "8-K":
+        codes = sorted({code for code in ITEM_RE.findall(str(summary or "")) if code in EIGHT_K_ITEMS},
+                       key=lambda code: _ITEM_ORDER.get(code, 99))
+        if codes:
+            labels = [EIGHT_K_ITEMS[code][0] for code in codes[:3]]
+            text = "8-K filing: " + "; ".join(labels)
+            if any(EIGHT_K_ITEMS[code][1] == "negative" for code in codes):
+                tone = "negative"
+        else:
+            text = "8-K filing: company announcement"
+    else:
+        text = FORM_PLAIN.get(base)
+        if not text:
+            description = " ".join(str(match.group("description") or "").split())
+            text = f"{base} filing" + (f": {description}" if description else "")
+    if amended:
+        text += " (amended)"
+    return {"headline": text, "tone": tone, "day": day, "drop": False}
+
+
 def off_topic(reading: object) -> bool:
     """The reader found the headline is not about this ticker at all."""
     return isinstance(reading, dict) and reading.get("offTopic") is True
@@ -404,10 +501,21 @@ def news_items(rows: object, limit: int = NEWS_PER_SYMBOL, per_day: int = NEWS_P
         if not headline or not _sort_key(stamp):
             continue
         reading = row.get("aiNews")
-        if off_topic(reading):
+        filing = filing_headline(headline, row.get("summary")) if str(row.get("source") or "").upper().startswith("SEC") else None
+        if row.get("filing") is True:
+            # Already rewritten (the server keeps the finished list and passes it through here again).
+            filing = {"headline": headline, "tone": row.get("tone") or "neutral", "drop": False}
+        if filing is not None:
+            if filing["drop"]:
+                continue
+            # The reader read the raw "8-K filing: ..." line, which says nothing: the item codes decide.
+            headline = filing["headline"]
+            row = {**row, "tone": filing["tone"], "toneBy": "filing" if filing["tone"] != "neutral" else "", "toneP": None}
+        elif off_topic(reading):
             continue
         items.append({
             "headline": headline,
+            "filing": filing is not None,
             "url": str(row.get("url") or ""),
             "source": str(row.get("source") or ""),
             "publishedAt": stamp,
@@ -422,11 +530,12 @@ def news_items(rows: object, limit: int = NEWS_PER_SYMBOL, per_day: int = NEWS_P
     days: dict[str, int] = {}
     out: list[dict] = []
     for item in items:
-        key = item["headline"].casefold()
+        day = datetime.fromtimestamp(_sort_key(item["publishedAt"]), EASTERN).date().isoformat()
+        # Filings read the same every time ("Insider bought or sold shares"): one a day is kept, not one ever.
+        key = item["headline"].casefold() + (f"|{day}" if item.get("filing") else "")
         if key in seen:
             continue
         seen.add(key)
-        day = datetime.fromtimestamp(_sort_key(item["publishedAt"]), EASTERN).date().isoformat()
         if days.get(day, 0) >= max(int(per_day), 1):
             continue
         days[day] = days.get(day, 0) + 1

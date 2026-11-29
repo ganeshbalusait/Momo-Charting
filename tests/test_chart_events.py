@@ -90,6 +90,61 @@ def test_a_late_evening_headline_counts_for_its_new_york_day():
     assert len(chart_events.news_items(rows, per_day=4)) == 4
 
 
+STORED_8K = "8-K filing: Block, Inc. - Current report (2026-11-27, AccNo 0001193125-26-480257)"
+
+
+def test_an_8k_reads_as_what_happened_not_as_an_accession_number():
+    read = chart_events.filing_headline(
+        STORED_8K, "Filed: 2026-11-27 AccNo: 0001193125-26-480257 Size: 141 KB Item 9.01: Financial Statements and Exhibits "
+                   "Item 7.01: Regulation FD Disclosure Item 2.02: Results of Operations and Financial Condition")
+    # Earnings first, the routine disclosure after it, exhibits never.
+    assert read == {"headline": "8-K filing: earnings results released; public disclosure (Reg FD)", "tone": "neutral", "day": "2026-11-27", "drop": False}
+
+
+def test_an_8k_about_a_delisting_notice_or_a_restatement_is_negative():
+    delisting = chart_events.filing_headline(STORED_8K, "Item 3.01: Notice of Delisting Item 8.01: Other Events")
+    assert delisting["headline"] == "8-K filing: delisting notice or listing rule failure; other event" and delisting["tone"] == "negative"
+    assert chart_events.filing_headline(STORED_8K, "Item 4.02: Non-Reliance on Previously Issued Financial Statements")["tone"] == "negative"
+    assert chart_events.filing_headline(STORED_8K, "Item 5.02: Departure of Directors or Certain Officers")["tone"] == "neutral"
+    assert chart_events.filing_headline(STORED_8K, "Filed: 2026-11-27 Size: 10 KB")["headline"] == "8-K filing: company announcement"
+    assert chart_events.filing_headline(STORED_8K.replace("8-K filing", "8-K/A filing"), "Item 2.02: x")["headline"].endswith("(amended)")
+
+
+def test_other_forms_read_in_plain_words_and_note_pricing_supplements_are_dropped():
+    form4 = "4 filing: NEONC TECHNOLOGIES HOLDINGS, INC. - Statement of changes in beneficial ownership of securities (2026-11-09, AccNo 0001213900-26-117660)"
+    assert chart_events.filing_headline(form4)["headline"] == "Insider bought or sold shares (Form 4)"
+    assert chart_events.filing_headline(form4.replace("4 filing", "SCHEDULE 13G/A filing"))["headline"] == "Large passive holder reported a stake (13G) (amended)"
+    assert chart_events.filing_headline(form4.replace("4 filing", "424B2 filing"))["drop"] is True
+    unknown = chart_events.filing_headline("N-CSR filing: Some Fund - Certified shareholder report (2026-11-09, AccNo 1)")
+    assert unknown["headline"] == "N-CSR filing: Certified shareholder report"
+    assert chart_events.filing_headline("Nvidia wins a contract") is None
+    assert chart_events.filing_headline(None) is None
+
+
+def test_filings_on_the_chart_one_of_a_kind_a_day_and_only_sec_rows_are_rewritten():
+    form4 = "4 filing: Zevt Inc - Statement of changes in beneficial ownership of securities ({day}, AccNo 0001-26-{n})"
+    rows = [
+        {"headline": form4.format(day="2026-11-27", n=1), "source": "SEC EDGAR", "published_at": "2026-11-27T21:00:00+00:00"},
+        {"headline": form4.format(day="2026-11-27", n=2), "source": "SEC EDGAR", "published_at": "2026-11-27T21:05:00+00:00"},
+        {"headline": form4.format(day="2026-11-24", n=3), "source": "SEC EDGAR", "published_at": "2026-11-24T21:00:00+00:00"},
+        {"headline": "424B2 filing: Zevt Inc - Prospectus (2026-11-27, AccNo 9)", "source": "SEC EDGAR", "published_at": "2026-11-27T20:00:00+00:00"},
+        {"headline": STORED_8K, "source": "SEC EDGAR", "published_at": "2026-11-27T19:00:00+00:00",
+         "summary": "Item 3.01: Notice of Delisting", "aiNews": {"label": "bullish", "p": 0.99}},
+        # A news story that merely looks like a filing line is left alone.
+        {"headline": "8-K filing: what it means for investors (2026-11-27 explainer)", "source": "Benzinga", "published_at": "2026-11-27T18:00:00+00:00"},
+    ]
+    items = chart_events.news_items(rows)
+    assert [(item["headline"], item["tone"], item["toneBy"]) for item in items] == [
+        ("Insider bought or sold shares (Form 4)", "neutral", ""),
+        ("8-K filing: delisting notice or listing rule failure", "negative", "filing"),
+        ("8-K filing: what it means for investors (2026-11-27 explainer)", "neutral", ""),
+        ("Insider bought or sold shares (Form 4)", "neutral", ""),
+    ]
+    assert [item["filing"] for item in items] == [True, True, False, True]
+    # The server passes the finished list through again: nothing changes, both days' Form 4 stay.
+    assert chart_events.news_items(items) == items
+
+
 def test_a_headline_names_the_tickers_it_is_tagged_with_at_most_three():
     rows = [{"headline": "Zevt and Meta sign a deal", "published_at": "2026-11-27T15:00:00+00:00", "tickers": ["zevt", "META", "", "AAPL", "MSFT"]},
             {"headline": "Zevt alone", "published_at": "2026-11-27T14:00:00+00:00"}]

@@ -11016,6 +11016,7 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
                 "published_at": item["publishedAt"], "sentiment": item["sentiment"],
                 "aiNews": item.get("aiNews") or item.get("jev"),
                 "tickers": [ticker] + [name for name in (item.get("relatedSymbols") or []) if name != ticker],
+                "summary": item.get("summary") or "",
             }
             for item in feed
         ])

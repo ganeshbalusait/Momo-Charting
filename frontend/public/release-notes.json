@@ -2,6 +2,17 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-11-29T02:33:16-05:00",
+      "heading": "Chart news: SEC filings in plain words",
+      "items": [
+        "In the chart's Headlines popup an SEC 8-K now says what it is about, for example \"8-K filing: earnings results released\", \"director or top officer change\" or \"signed a major agreement; took on new debt\". Before it read \"8-K filing: Block, Inc. - Current report (AccNo ...)\".",
+        "An 8-K about a bankruptcy, a delisting notice, a cybersecurity incident, an asset write-down or financial statements that can no longer be relied on is tagged Negative. Other 8-Ks carry no tag: the filing does not say whether earnings were good or bad.",
+        "Other filings read in plain words too: \"Insider bought or sold shares (Form 4)\", \"Quarterly report filed (10-Q)\", \"Large passive holder reported a stake (13G)\". One of each kind per day, and tapping it opens the filing on sec.gov.",
+        "The thousands of note-pricing filings that banks make (424B2, 424B3) no longer fill the news on bank charts like JPM.",
+        "Good to know: press releases (PR Newswire, GlobeNewswire) and live SEC filings were already being collected every minute, so no new feed was needed for these two."
+      ]
+    },
+    {
       "at": "2026-11-29T02:21:41-05:00",
       "heading": "Chart news popup now looks like TradingView's",
       "items": [

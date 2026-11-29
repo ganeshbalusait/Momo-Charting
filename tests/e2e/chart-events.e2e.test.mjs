@@ -37,6 +37,8 @@ const events = () => ({
       { headline: "Apple fixture headline one", url: "https://example.com/apple-1", source: "Benzinga", publishedAt: new Date(Date.now() - 0.5 * DAY).toISOString(), tone: "positive", toneBy: "ai", toneP: 0.93, tickers: ["AAPL", "META"] },
       { headline: "Apple fixture headline two", url: "https://example.com/apple-2", source: "Stocktwits", publishedAt: new Date(Date.now() - 0.6 * DAY).toISOString(), tone: "positive", toneBy: "ai", toneP: 0.88 },
       { headline: "Apple fixture headline from last week", url: "", source: "Alpaca", publishedAt: new Date(Date.now() - 6 * DAY).toISOString(), tone: "negative", toneBy: "keywords", toneP: null },
+      // An SEC 8-K as the server words it (plain words from the filing's item codes), 12 days back.
+      { headline: "8-K filing: delisting notice or listing rule failure", url: "https://www.sec.gov/Archives/edgar/data/1/x-index.htm", source: "SEC EDGAR", publishedAt: new Date(Date.now() - 12 * DAY).toISOString(), tone: "negative", toneBy: "filing", toneP: null, filing: true },
     ],
     newsLookbackDays: 45,
     newsError: "",
@@ -99,7 +101,7 @@ e2eTest("news and earnings icons sit under the daily candles; the bolt opens AI 
     assert.match(await bolt.getAttribute("aria-label"), /^2 AAPL headlines/);
     // Both of that candle's stories are good news: the bolt is the positive (green) one.
     assert.equal(await bolt.getAttribute("data-tone"), "positive");
-    assert.equal(await chart.locator('.chart-events-icon.is-news[data-tone="negative"]').count(), 1);
+    assert.equal(await chart.locator('.chart-events-icon.is-news[data-tone="negative"]').count(), 2);
     await bolt.click();
     const popup = page.locator(NEWS);
     await popup.waitFor({ state: "visible", timeout: 15_000 });
@@ -110,9 +112,9 @@ e2eTest("news and earnings icons sit under the daily candles; the bolt opens AI 
       ["positive", "Fixture bullet about the first story. ▲ Positive"], ["negative", "Fixture bullet about the second story. ▼ Negative"],
     ]);
     // The tapped day's mood in one line, and a tag on every headline that leans one way.
-    assert.match(await popup.locator('[data-testid="chart-events-mood"]').innerText(), /^AI summary, not advice · 2 positive · 1 negative$/);
+    assert.match(await popup.locator('[data-testid="chart-events-mood"]').innerText(), /^AI summary, not advice · 2 positive · 2 negative$/);
     assert.deepEqual(await popup.locator(".chart-events-list li").evaluateAll((nodes) => nodes.map((node) => [node.dataset.tone, node.querySelector(".chart-events-tone")?.innerText || ""])), [
-      ["positive", "▲ Positive"], ["positive", "▲ Positive"], ["negative", "▼ Negative"],
+      ["positive", "▲ Positive"], ["positive", "▲ Positive"], ["negative", "▼ Negative"], ["negative", "▼ Negative"],
     ]);
     // Time, date and source over the headline, as TradingView lays it out.
     assert.match(await popup.locator(".chart-events-list li .chart-events-stamp").first().innerText(), /^\d{2}:\d{2} · [A-Z][a-z]{2} \d{1,2} · Benzinga$/);
@@ -122,7 +124,11 @@ e2eTest("news and earnings icons sit under the daily candles; the bolt opens AI 
     // The tapped day's two stories first, then the older one.
     assert.deepEqual(await popup.locator(".chart-events-list li > a, .chart-events-list li > span").allInnerTexts(), [
       "Apple fixture headline one", "Apple fixture headline two", "Apple fixture headline from last week",
+      "8-K filing: delisting notice or listing rule failure",
     ]);
+    // The filing row names its source and opens the filing itself.
+    assert.match(await popup.locator(".chart-events-list li .chart-events-stamp").last().innerText(), /· SEC EDGAR$/);
+    assert.match(await popup.locator(".chart-events-list li a").last().getAttribute("href"), /^https:\/\/www\.sec\.gov\//);
     assert.equal(await popup.locator(".chart-events-list li a").first().getAttribute("href"), "https://example.com/apple-1");
     await page.keyboard.press("Escape");
     await popup.waitFor({ state: "detached", timeout: 10_000 });
@@ -190,7 +196,7 @@ e2eTest("on a phone the headlines open as a sheet from the bottom, the headlines
     await popup.waitFor({ state: "visible", timeout: 15_000 });
     await popup.locator('[data-testid="chart-events-ai"][data-status="off"]').waitFor({ timeout: 15_000 });
     assert.match(await popup.locator(".chart-events-ai-note").innerText(), /AI summary is off/);
-    assert.equal(await popup.locator(".chart-events-list li").count(), 3);
+    assert.equal(await popup.locator(".chart-events-list li").count(), 4);
     assert.equal(await popup.locator(".chart-events-grab").isVisible(), true, "the phone sheet has its grab bar");
     const box = await popup.boundingBox();
     const view = page.viewportSize();
