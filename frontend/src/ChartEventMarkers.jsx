@@ -17,7 +17,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { createPortal } from "react-dom";
 import { Zap } from "lucide-react";
 import {
-  chartEventMarkers, earningsCardLines, eventsUrl, headlineGroups, headlineStamp, headlinesUrl, markerLabel, moodLine, toneLabel, uncrowded,
+  chartEventMarkers, earningsCardLines, eventsUrl, headlineList, headlineStamp, headlinesUrl, logoUrl, markerLabel, moodLine, toneLabel, uncrowded,
 } from "./chartEvents.js";
 import "./chartEvents.css";
 
@@ -143,39 +143,51 @@ function ToneTag({ tone }) {
   return label ? <em className={`chart-events-tone is-${tone}`} data-tone={tone}>{tone === "positive" ? "▲" : "▼"} {label}</em> : null;
 }
 
-// Laid out like TradingView's "Headlines for NVDA": the title in the middle, the AI bullets in a tinted box, then
-// the headlines as time · date · source over a bold headline. Added: each bullet and headline says whether it is
-// positive or negative news for the stock.
+// A ticker's round logo; a ticker with no picture shows its first letters instead.
+function Logo({ symbol }) {
+  const [failed, setFailed] = useState(false);
+  const url = logoUrl(symbol);
+  if (!symbol) return null;
+  return url && !failed
+    ? <img className="chart-events-logo" src={url} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+    : <i className="chart-events-logo is-letters" aria-hidden="true">{String(symbol).slice(0, 2)}</i>;
+}
+
+// Laid out like TradingView's "Headlines for NVDA" sheet: a grab bar, the title in the middle, the AI points in a
+// tinted box, then one run of headlines, each with its tickers' logos and time · date · source over the bold
+// headline. Added to it: each point and headline says whether it is positive or negative news for the stock.
 function NewsPopup({ ticker, payload, days, anchor, onClose }) {
   const bullets = useHeadlineBullets(ticker, true);
-  const groups = useMemo(() => headlineGroups(payload?.news, days), [payload, days]);
-  const mood = groups.length ? moodLine(groups[0].items) : "";
+  const list = useMemo(() => headlineList(payload?.news, days), [payload, days]);
+  // Only the headlines that lean one way are counted: a 45-day list is mostly neutral.
+  const mood = moodLine(list).replace(/(^| · )\d+ neutral$/, "");
   const tones = bullets.body?.bulletTones || [];
+  const ready = bullets.body?.available && bullets.body.bullets?.length;
   return (
     <Popup label={`Headlines for ${ticker}`} testId="chart-events-news" anchor={anchor} onClose={onClose}>
+      <i className="chart-events-grab" aria-hidden="true" />
       <header className="is-centered">
         <b><i className="chart-events-bolt" aria-hidden="true"><Zap size={13} /></i> Headlines for {ticker}</b>
         <button type="button" className="chart-events-close" aria-label="Close headlines" onClick={onClose}>×</button>
       </header>
       <div className="chart-events-scroll">
-        <div className="chart-events-ai" data-testid="chart-events-ai" data-status={bullets.status === "loading" ? "loading" : bullets.body?.available && bullets.body.bullets?.length ? "ready" : "off"}>
+        <div className="chart-events-ai" data-testid="chart-events-ai" data-status={bullets.status === "loading" ? "loading" : ready ? "ready" : "off"}>
           {bullets.status === "loading" ? <p className="chart-events-ai-note">The AI is reading the headlines…</p>
-            : bullets.body?.available && bullets.body.bullets?.length ? <>
-              <ul>{bullets.body.bullets.map((text, index) => <li key={text} className={`is-${tones[index] || "neutral"}`} data-tone={tones[index] || "neutral"}>
-                {text} <ToneTag tone={tones[index]} />
-              </li>)}</ul>
-              <small>AI summary of the headlines below. Not advice.</small>
-            </> : <p className="chart-events-ai-note">{bullets.body?.reason || "No AI summary right now."}</p>}
+            : ready ? <ul>{bullets.body.bullets.map((text, index) => <li key={text} className={`is-${tones[index] || "neutral"}`} data-tone={tones[index] || "neutral"}>
+              {text} <ToneTag tone={tones[index]} />
+            </li>)}</ul> : <p className="chart-events-ai-note">{bullets.body?.reason || "No AI summary right now."}</p>}
         </div>
-        {groups.length ? groups.map((group, index) => <div key={group.title} className="chart-events-group">
-          {index === 0
-            ? <h4 data-testid="chart-events-mood"><span>{group.title}</span>{mood ? <span className="chart-events-mood">{mood}</span> : null}</h4>
-            : <h4>{group.title}</h4>}
-          <ul>{group.items.map((item) => <li key={`${item.publishedAt}|${item.headline}`} data-tone={item.tone || "neutral"}>
-            <small><span>{headlineStamp(item)}</span><ToneTag tone={item.tone} /></small>
+        {list.length ? <>
+          <p className="chart-events-mood" data-testid="chart-events-mood">{[ready ? "AI summary, not advice" : "", mood].filter(Boolean).join(" · ")}</p>
+          <ul className="chart-events-list">{list.map((item) => <li key={`${item.publishedAt}|${item.headline}`} data-tone={item.tone || "neutral"}>
+            <small>
+              <span className="chart-events-logos">{(item.tickers?.length ? item.tickers : [ticker]).slice(0, 2).map((name) => <Logo key={name} symbol={name} />)}</span>
+              <span className="chart-events-stamp">{headlineStamp(item)}</span>
+              <ToneTag tone={item.tone} />
+            </small>
             {item.url ? <a href={item.url} target="_blank" rel="noreferrer noopener">{item.headline}</a> : <span>{item.headline}</span>}
           </li>)}</ul>
-        </div>) : <p className="chart-events-empty">No stored headlines for {ticker} in the last {payload?.newsLookbackDays || 45} days.</p>}
+        </> : <p className="chart-events-empty">No stored headlines for {ticker} in the last {payload?.newsLookbackDays || 45} days.</p>}
       </div>
     </Popup>
   );

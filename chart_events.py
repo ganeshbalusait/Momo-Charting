@@ -411,6 +411,8 @@ def news_items(rows: object, limit: int = NEWS_PER_SYMBOL, per_day: int = NEWS_P
             "url": str(row.get("url") or ""),
             "source": str(row.get("source") or ""),
             "publishedAt": stamp,
+            # The tickers the story is tagged with, this chart's first (TradingView shows their logos).
+            "tickers": [str(name).strip().upper() for name in (row.get("tickers") or []) if str(name or "").strip()][:3],
             # A row that already went through here (the server keeps the finished list) keeps its tone.
             **({"tone": row["tone"], "toneBy": str(row.get("toneBy") or ""), "toneP": row.get("toneP")}
                if row.get("tone") in TONES else tone_of(reading, row.get("sentiment"))),

@@ -223,6 +223,19 @@ export function headlineGroups(news = [], days = []) {
   return rest.length ? [{ title, items: picked }, { title: "More headlines", items: rest }] : [{ title, items: picked }];
 }
 
+// The popup's list as TradingView shows it: one run of headlines with no section titles. The tapped icon's
+// day(s) come first, then everything else, newest first.
+export function headlineList(news = [], days = []) {
+  return headlineGroups(news, days).flatMap((group) => group.items);
+}
+
+// A company's logo for the small round picture beside a headline (TradingView shows the tickers a story is
+// about). A public image address by ticker; "" for anything that is not a plain stock symbol.
+export function logoUrl(symbol) {
+  const ticker = String(symbol || "").trim().toUpperCase();
+  return /^[A-Z][A-Z0-9.-]{0,9}$/.test(ticker) ? `https://financialmodelingprep.com/image-stock/${ticker}.png` : "";
+}
+
 // "23:15 · Nov 28 · Stocktwits", in New York time (the same line TradingView shows).
 const HEADLINE_STAMP = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23", month: "short", day: "numeric" });
 export function headlineStamp(item) {

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  businessDaysAfter, chartEventMarkers, easternDay, earningsCardLines, eventsUrl, headlineGroups, headlineStamp, moodLine,
+  businessDaysAfter, chartEventMarkers, easternDay, earningsCardLines, eventsUrl, headlineGroups, headlineList, headlineStamp, logoUrl, moodLine,
   netTone, nextEarnings, toneCounts, toneLabel, uncrowded,
 } from "./chartEvents.js";
 
@@ -135,6 +135,21 @@ test("headlines are counted by tone and the popup says the mood in one line", ()
   assert.equal(toneLabel("negative"), "Negative");
   assert.equal(toneLabel("neutral"), "");
   assert.equal(toneLabel(undefined), "");
+});
+
+test("the popup's list is one run of headlines: the tapped day's first, then the rest", () => {
+  const all = [news("Sat", "2026-11-28T11:00:00"), news("Fri", "2026-11-27T10:00:00"), news("Tue", "2026-11-24T08:00:00")];
+  assert.deepEqual(headlineList(all, ["2026-11-24"]).map((item) => item.headline), ["Tue", "Sat", "Fri"]);
+  assert.deepEqual(headlineList(all, []).map((item) => item.headline), ["Sat", "Fri", "Tue"]);
+  assert.deepEqual(headlineList([], ["2026-11-24"]), []);
+});
+
+test("a ticker's logo address is safe, and odd symbols get none", () => {
+  assert.equal(logoUrl("nvda"), "https://financialmodelingprep.com/image-stock/NVDA.png");
+  assert.equal(logoUrl("BRK.B"), "https://financialmodelingprep.com/image-stock/BRK.B.png");
+  assert.equal(logoUrl("$SPX"), "");
+  assert.equal(logoUrl("a/b"), "");
+  assert.equal(logoUrl(""), "");
 });
 
 test("a headline's line reads time, date, source, in New York time", () => {

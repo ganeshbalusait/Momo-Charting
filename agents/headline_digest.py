@@ -21,14 +21,16 @@ from agents.catalyst_explainer import (
 
 MAX_HEADLINES = 20
 MAX_BULLETS = 3
-MAX_BULLET_CHARS = 260
+MAX_BULLET_CHARS = 320
 
 SYSTEM_PROMPT = (
     "You write the news summary a trader reads before looking at a stock chart.\n"
     "\n"
     "You will be given a ticker and a numbered list of its recent headlines, newest first. "
     "Write up to three short bullet points that tell the trader what is going on with this company "
-    "right now. Each bullet is one plain sentence about one story.\n"
+    "right now. Each bullet is one full sentence about one story, 20 to 40 words: say who did what and "
+    "the detail the headline gives (names, numbers, countries, what happens next), the way a news wire "
+    "would, not a five-word label.\n"
     "\n"
     "Rules:\n"
     "- Use ONLY what the headlines say. Never add a fact, a number, a date or a cause that is not "
@@ -133,7 +135,7 @@ def digest(symbol: str, headlines: object, *, provider=None) -> dict:
         response = resolved.complete(
             system=SYSTEM_PROMPT,
             user=_user_prompt(ticker, rows),
-            max_tokens=600,
+            max_tokens=900,
             schema=RESPONSE_SCHEMA,
         )
     except Exception as exc:  # noqa: BLE001 - a provider is contracted not to raise; trust nothing

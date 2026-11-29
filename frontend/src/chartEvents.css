@@ -106,3 +106,35 @@
 .chart-events-group h4 .chart-events-mood { font-weight: 600; white-space: nowrap; }
 .chart-events-group small span { font-size: 11px; font-weight: 400; color: #8a8a97; }
 .chart-events-group li { padding: 12px 0; }
+
+/* Closer to TradingView's sheet (2026-11-29, Ganesh sent the screenshot again): a grab bar on the phone, bigger
+   type, the AI points as full sentences in a roomier tinted box, and one run of headlines with round logos. */
+.chart-events-grab { display: none; }
+.chart-events-ai { border-radius: 16px; padding: 16px 16px 16px 14px; }
+.chart-events-ai ul { gap: 16px; }
+.chart-events-ai li { padding-left: 26px; font-size: 15px; line-height: 1.38; }
+.chart-events-ai li::before { font-size: 15px; }
+p.chart-events-mood { margin: 10px 2px 0; color: #8a8a97; font-size: 11px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+.chart-events-list { margin: 6px 0 0; padding: 0; list-style: none; }
+.chart-events-list li { padding: 14px 0 16px; }
+.chart-events-list small { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; color: #8a8a97; font-size: 12.5px; }
+.chart-events-list .chart-events-stamp { flex: 1 1 auto; min-width: 0; }
+.chart-events-list li > a, .chart-events-list li > span {
+  display: block; color: #ececf1; font-size: 17px; font-weight: 700; line-height: 1.3; text-decoration: none; overflow-wrap: anywhere;
+}
+.chart-events-list li > a:hover { color: #c9a4ff; }
+.chart-events-logos { display: inline-flex; flex: 0 0 auto; }
+.chart-events-logo {
+  width: 20px; height: 20px; border-radius: 50%; object-fit: cover; background: #26262d; border: 1.5px solid #17171b; box-sizing: border-box;
+}
+.chart-events-logo + .chart-events-logo { margin-left: -6px; }
+.chart-events-logo.is-letters {
+  display: inline-flex; align-items: center; justify-content: center; color: #b9b9c6; font-style: normal; font-size: 8.5px; font-weight: 800;
+}
+.chart-events-popup > header.is-centered b { font-size: 18px; }
+.chart-events-popup > header.is-centered .chart-events-close { width: 36px; height: 36px; font-size: 22px; }
+@media (max-width: 720px) {
+  .chart-events-grab { display: block; flex: 0 0 auto; width: 44px; height: 5px; margin: 8px auto 0; border-radius: 3px; background: #4a4a56; }
+  .chart-events-popup > header.is-centered { padding-top: 10px; }
+  .chart-events-popup { max-height: 78vh; border-radius: 22px 22px 0 0; }
+}

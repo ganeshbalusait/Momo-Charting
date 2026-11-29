@@ -92,6 +92,7 @@ def test_the_chart_gets_stored_headlines_and_earnings_for_its_ticker(stored_head
         "Zevt CEO to testify before Congress", "Zevt pauses server shipments",
     ]
     assert body["news"][0]["url"] == "https://example.com/zevt-1" and body["news"][0]["source"] == "Benzinga"
+    assert body["news"][0]["tickers"] == [SYMBOL]
     assert body["earningsPending"] is False and body["earningsError"] == ""
     past, upcoming = body["earnings"]
     assert (past["date"], past["timingCode"], past["epsActual"], past["upcoming"]) == ("2026-11-17", "amc", 2.68, False)

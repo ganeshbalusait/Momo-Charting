@@ -90,6 +90,13 @@ def test_a_late_evening_headline_counts_for_its_new_york_day():
     assert len(chart_events.news_items(rows, per_day=4)) == 4
 
 
+def test_a_headline_names_the_tickers_it_is_tagged_with_at_most_three():
+    rows = [{"headline": "Zevt and Meta sign a deal", "published_at": "2026-11-27T15:00:00+00:00", "tickers": ["zevt", "META", "", "AAPL", "MSFT"]},
+            {"headline": "Zevt alone", "published_at": "2026-11-27T14:00:00+00:00"}]
+    items = chart_events.news_items(rows)
+    assert [item["tickers"] for item in items] == [["ZEVT", "META", "AAPL"], []]
+
+
 def test_tone_comes_from_the_news_reader_first_then_the_stored_keyword_score():
     assert chart_events.tone_of({"label": "bullish", "p": 0.93}) == {"tone": "positive", "toneBy": "ai", "toneP": 0.93}
     assert chart_events.tone_of({"label": "bearish", "p": 0.989}, "Positive")["tone"] == "negative"
