@@ -29,7 +29,7 @@ NEWS_LOOKBACK_DAYS = 45
 # The store is read per day (NEWS_ROWS_PER_DAY of each UTC day, a few spare for
 # repeats and the UTC / New York day edge) and NEWS_PER_DAY of each New York
 # day are kept.
-NEWS_ROWS_PER_DAY = 16
+NEWS_ROWS_PER_DAY = 24
 NEWS_PER_DAY = 8
 NEWS_PER_SYMBOL = 45 * NEWS_PER_DAY
 
@@ -259,6 +259,82 @@ class EarningsBook:
         return {"rows": list(entry[1]) if entry is not None else [], "pending": True, "error": ""}
 
 
+class ToneBook:
+    """Older headlines read for the chart, on one background thread.
+
+    The app's news reader only reads headlines from the last two days (it
+    exists for the live MomX News column), so on a 45-day chart almost every
+    headline came back untagged (measured 2026-11-29: about 3% tagged). This
+    reads the rest with the same local model: ``infer(text)`` returns
+    {"positive", "negative", "neutral"} probabilities. ``get`` never waits: a
+    headline not read yet answers None and is queued; it is there on a later
+    call. Kept in memory only (a restart re-reads, about 15 ms a headline).
+    """
+
+    def __init__(self, infer: Callable[[str], dict], *, limit: int = 50000, backlog: int = 4000) -> None:
+        self._infer = infer
+        self.limit = int(limit)
+        self.backlog = int(backlog)
+        self._lock = threading.Lock()
+        self._done: dict[str, dict | None] = {}
+        self._queue: list[tuple[str, str]] = []
+        self._queued: set[str] = set()
+        self._worker: threading.Thread | None = None
+        self.errors = 0
+
+    @staticmethod
+    def _key(text: str) -> str:
+        return " ".join(str(text or "").split()).casefold()
+
+    def _run(self) -> None:
+        while True:
+            with self._lock:
+                if not self._queue:
+                    self._worker = None
+                    return
+                key, text = self._queue.pop()  # newest request first
+            reading = None
+            try:
+                scores = self._infer(text)
+                best = max(("positive", "negative", "neutral"), key=lambda name: float(scores.get(name) or 0.0))
+                label = {"positive": "bullish", "negative": "bearish", "neutral": "not_important"}[best]
+                reading = {"label": label, "p": round(float(scores[best]), 3)}
+            except Exception:  # noqa: BLE001 - an unreadable headline stays untagged
+                self.errors += 1
+            with self._lock:
+                self._queued.discard(key)
+                self._done[key] = reading
+                if len(self._done) > self.limit:
+                    for stale in list(self._done)[: len(self._done) - self.limit]:
+                        self._done.pop(stale, None)
+
+    def get(self, text: str) -> dict | None:
+        """The raw reading {"label": bullish|bearish|not_important, "p"}, or None if not read yet."""
+        key = self._key(text)
+        if not key:
+            return None
+        with self._lock:
+            if key in self._done:
+                return self._done[key]
+            if key not in self._queued and len(self._queue) < self.backlog:
+                self._queued.add(key)
+                self._queue.append((key, str(text)))
+            if self._worker is None and self._queue:
+                self._worker = threading.Thread(target=self._run, name="chart-news-tone", daemon=True)
+                self._worker.start()
+        return None
+
+    def wait(self, timeout: float = 10.0) -> bool:
+        """Block until the backlog is read (tests)."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._lock:
+                if self._worker is None and not self._queue:
+                    return True
+            time.sleep(0.01)
+        return False
+
+
 def _published(row: dict) -> str:
     return str(row.get("published_at") or row.get("publishedAt") or row.get("created_at") or row.get("storedAt") or "")
 
@@ -273,9 +349,52 @@ def _sort_key(stamp: str) -> float:
     return parsed.timestamp()
 
 
+TONES = ("positive", "negative", "neutral")
+
+
+def tone_of(reading: object, stored_sentiment: object = "") -> dict:
+    """Is this headline good or bad news for the stock? (2026-11-29, Ganesh:
+    "news is bullish or bearish ... I mean news is positive or negative".)
+
+    ``reading`` is the app's news reader's verdict on the headline
+    (item["aiNews"] / item["jev"]: label bullish / bearish / not_important,
+    already demoted to not_important when it is unsure or the story is about
+    several companies). Where the reader has not read the headline (it only
+    reads the last two days), the headline's stored keyword score is used, and
+    only its clear cases.
+
+    Returns {"tone", "toneBy", "toneP"}: toneBy says who decided ("ai" the
+    reader, "keywords" the stored score, "" nobody: neutral by default).
+    """
+    if isinstance(reading, dict):
+        label = str(reading.get("label") or "").strip().lower()
+        if label in ("bullish", "bearish"):
+            try:
+                confidence = round(float(reading.get("p")), 3)
+            except (TypeError, ValueError):
+                confidence = None
+            return {"tone": "positive" if label == "bullish" else "negative", "toneBy": "ai", "toneP": confidence}
+        if label == "not_important":
+            return {"tone": "neutral", "toneBy": "ai", "toneP": None}
+    stored = str(stored_sentiment or "").strip().lower()
+    if stored == "negative":
+        return {"tone": "negative", "toneBy": "keywords", "toneP": None}
+    if stored in ("positive", "strong"):
+        return {"tone": "positive", "toneBy": "keywords", "toneP": None}
+    return {"tone": "neutral", "toneBy": "", "toneP": None}
+
+
+def off_topic(reading: object) -> bool:
+    """The reader found the headline is not about this ticker at all."""
+    return isinstance(reading, dict) and reading.get("offTopic") is True
+
+
 def news_items(rows: object, limit: int = NEWS_PER_SYMBOL, per_day: int = NEWS_PER_DAY) -> list[dict]:
     """Stored headline rows -> what the chart reads: newest first, one per story,
-    at most ``per_day`` for any one New York day."""
+    at most ``per_day`` for any one New York day. A row may carry the news
+    reader's verdict ("aiNews") and the stored keyword score ("sentiment"):
+    each headline comes out with its tone, and a headline the reader found is
+    not about the ticker is left out."""
     items: list[dict] = []
     for row in rows if isinstance(rows, (list, tuple)) else []:
         if not isinstance(row, dict):
@@ -284,11 +403,17 @@ def news_items(rows: object, limit: int = NEWS_PER_SYMBOL, per_day: int = NEWS_P
         stamp = _published(row)
         if not headline or not _sort_key(stamp):
             continue
+        reading = row.get("aiNews")
+        if off_topic(reading):
+            continue
         items.append({
             "headline": headline,
             "url": str(row.get("url") or ""),
             "source": str(row.get("source") or ""),
             "publishedAt": stamp,
+            # A row that already went through here (the server keeps the finished list) keeps its tone.
+            **({"tone": row["tone"], "toneBy": str(row.get("toneBy") or ""), "toneP": row.get("toneP")}
+               if row.get("tone") in TONES else tone_of(reading, row.get("sentiment"))),
         })
     items.sort(key=lambda item: _sort_key(item["publishedAt"]), reverse=True)
     seen: set[str] = set()

@@ -38,13 +38,27 @@ SYSTEM_PROMPT = (
     "- Combine headlines about the same story into one bullet.\n"
     "- No advice: never say buy, sell, bullish or bearish, and never predict the price.\n"
     "- Fewer than three real stories means fewer than three bullets.\n"
+    "- For each bullet also say its tone: is this story good or bad news for the company itself? "
+    "positive, negative, or neutral. Judge the news, not the stock price. Use neutral when it is "
+    "unclear, mixed, or only an opinion piece.\n"
     "\n"
-    "Answer as JSON only: {\"bullets\": [\"...\", \"...\", \"...\"]}"
+    "Answer as JSON only: {\"bullets\": [{\"text\": \"...\", \"tone\": \"positive\"}, ...]}"
 )
+
+TONES = ("positive", "negative", "neutral")
 
 RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "properties": {"bullets": {"type": "array", "items": {"type": "string"}, "maxItems": MAX_BULLETS}},
+    "properties": {"bullets": {
+        "type": "array",
+        "maxItems": MAX_BULLETS,
+        "items": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}, "tone": {"type": "string", "enum": list(TONES)}},
+            "required": ["text", "tone"],
+            "additionalProperties": False,
+        },
+    }},
     "required": ["bullets"],
     "additionalProperties": False,
 }
@@ -77,25 +91,35 @@ def _user_prompt(symbol: str, rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def _clean_bullets(value: object) -> list[str]:
+def _clean_bullets(value: object) -> tuple[list[str], list[str]]:
+    """The model's bullets as (texts, tones). A bullet may be an object
+    {text, tone} or, from a model that ignored the shape, a bare string
+    (tone neutral)."""
     bullets: list[str] = []
+    tones: list[str] = []
     for item in value if isinstance(value, list) else []:
+        tone = "neutral"
+        if isinstance(item, dict):
+            tone = str(item.get("tone") or "").strip().lower()
+            tone = tone if tone in TONES else "neutral"
+            item = item.get("text")
         text = " ".join(str(item or "").split()).lstrip("-•* ").strip()
         if not text:
             continue
         if len(text) > MAX_BULLET_CHARS:
             text = text[: MAX_BULLET_CHARS - 1].rstrip() + "…"
         bullets.append(text)
+        tones.append(tone)
         if len(bullets) >= MAX_BULLETS:
             break
-    return bullets
+    return bullets, tones
 
 
 def digest(symbol: str, headlines: object, *, provider=None) -> dict:
     """Up to three bullets on the headlines given. Never raises."""
     ticker = str(symbol or "").strip().upper()
     rows = _titles(headlines)
-    common = {"symbol": ticker, "bullets": [], "headlinesConsidered": len(rows)}
+    common = {"symbol": ticker, "bullets": [], "bulletTones": [], "headlinesConsidered": len(rows)}
 
     resolved = _resolve_provider(provider)
     if resolved is None or not _provider_available(resolved):
@@ -125,9 +149,9 @@ def digest(symbol: str, headlines: object, *, provider=None) -> dict:
         )
 
     data = _parse_model_payload(response)
-    bullets = _clean_bullets(data.get("bullets")) if isinstance(data, dict) else []
+    bullets, tones = _clean_bullets(data.get("bullets")) if isinstance(data, dict) else ([], [])
     if not bullets:
         return _result(False, "The AI gave no summary this time. The headlines are below.", provider=name, **common)
 
     answered_by = response.get("provider") if isinstance(response.get("provider"), str) else name
-    return _result(True, "Summarised from the stored headlines.", provider=answered_by, **{**common, "bullets": bullets})
+    return _result(True, "Summarised from the stored headlines.", provider=answered_by, **{**common, "bullets": bullets, "bulletTones": tones})

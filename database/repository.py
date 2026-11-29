@@ -1610,7 +1610,8 @@ class TradingRepository:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=max(int(lookback_days), 1))).isoformat()
         frame = self._read_only_frame(
             """
-            SELECT symbol, headline, source, url, published_at, created_at
+            SELECT symbol, headline, source, url, published_at, created_at,
+                   score, sentiment, tags, via, summary, related_symbols, article_id
             FROM (
                 SELECT catalyst_items.*,
                        ROW_NUMBER() OVER (

@@ -81,3 +81,28 @@
   .chart-events-popup > header { padding-top: 16px; }
   .chart-events-icon { width: 22px; height: 22px; }
 }
+
+/* Positive / negative news (2026-11-29). The bolt leans green or red with its day's headlines; purple = no lean. */
+.chart-events-icon.is-news.is-positive { border-color: #2fbf8f; background: #0f2a22; color: #46e0a8; }
+.chart-events-icon.is-news.is-negative { border-color: #ff5d6c; background: #2e1218; color: #ff8a95; }
+.chart-events-tone { display: inline-block; margin-left: 6px; font-style: normal; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.chart-events-tone.is-positive { color: #46e0a8; }
+.chart-events-tone.is-negative { color: #ff8a95; }
+.chart-events-ai li.is-positive::before { color: #46e0a8; }
+.chart-events-ai li.is-negative::before { color: #ff8a95; }
+.chart-events-group small { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.chart-events-group h4 { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.chart-events-mood { color: #b9b9c6; font-weight: 600; letter-spacing: 0; text-transform: none; }
+
+/* The TradingView look: the title in the middle with the bolt in a ring, the close button at the right. */
+.chart-events-popup > header.is-centered { position: relative; justify-content: center; padding: 14px 52px 12px; }
+.chart-events-popup > header.is-centered .chart-events-close { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); }
+.chart-events-popup > header.is-centered b { font-size: 16px; }
+.chart-events-bolt {
+  display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 1.5px solid #a970ff; border-radius: 50%;
+}
+.chart-events-group li > a, .chart-events-group li > span { font-size: 15px; line-height: 1.3; }
+.chart-events-group h4 span { font-size: 11px; font-weight: 700; }
+.chart-events-group h4 .chart-events-mood { font-weight: 600; white-space: nowrap; }
+.chart-events-group small span { font-size: 11px; font-weight: 400; color: #8a8a97; }
+.chart-events-group li { padding: 12px 0; }

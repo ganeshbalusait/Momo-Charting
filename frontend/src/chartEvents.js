@@ -67,7 +67,8 @@ function lastBarAtOrBefore(times, seconds) {
 }
 
 // The icons to draw: [{ kind, time, barsAhead, slot, ... }], oldest first.
-//  - kind "news": count, days (the New York days whose headlines it stands for).
+//  - kind "news": count, days (the New York days whose headlines it stands for), positive / negative (how many
+//    of those headlines are good or bad news) and tone (which way they lean).
 //  - kind "earnings": report (the earnings row), upcoming.
 //  - time: the candle the icon sits under. barsAhead > 0 puts it that many candles to the right of `time`
 //    (the next report on a daily chart, in the empty space ahead of the last candle).
@@ -95,8 +96,10 @@ export function chartEventMarkers({ news = [], earnings = [], bars = [], timefra
     if (index < 0) continue;
     const time = times[index];
     const key = `news:${time}`;
-    const marker = byKey.get(key) || { kind: "news", time, barsAhead: 0, count: 0, days: [] };
+    const marker = byKey.get(key) || { kind: "news", time, barsAhead: 0, count: 0, days: [], positive: 0, negative: 0 };
     marker.count += 1;
+    if (item.tone === "positive") marker.positive += 1;
+    else if (item.tone === "negative") marker.negative += 1;
     if (!marker.days.includes(day)) marker.days.push(day);
     byKey.set(key, marker);
   }
@@ -144,8 +147,36 @@ export function chartEventMarkers({ news = [], earnings = [], bars = [], timefra
     marker.slot = used.get(place) || 0;
     used.set(place, marker.slot + 1);
     if (marker.days) marker.days.sort();
+    if (marker.kind === "news") marker.tone = netTone(marker);
   }
   return markers;
+}
+
+// Positive / negative (2026-11-29, Ganesh: "news is bullish or bearish ... I mean news is positive or negative").
+// Each headline arrives with tone "positive" | "negative" | "neutral" from the server (chart_events.tone_of).
+export function toneCounts(items = []) {
+  const counts = { positive: 0, negative: 0, neutral: 0 };
+  for (const item of Array.isArray(items) ? items : []) {
+    counts[item?.tone === "positive" || item?.tone === "negative" ? item.tone : "neutral"] += 1;
+  }
+  return counts;
+}
+
+// Which way a set of headlines leans. A tie is neutral.
+export function netTone(counts) {
+  const positive = Number(counts?.positive || 0);
+  const negative = Number(counts?.negative || 0);
+  return positive > negative ? "positive" : negative > positive ? "negative" : "neutral";
+}
+
+export function toneLabel(tone) {
+  return tone === "positive" ? "Positive" : tone === "negative" ? "Negative" : "";
+}
+
+// "2 positive · 1 negative · 3 neutral" ("" for no headlines).
+export function moodLine(items = []) {
+  const counts = toneCounts(items);
+  return ["positive", "negative", "neutral"].filter((tone) => counts[tone] > 0).map((tone) => `${counts[tone]} ${tone}`).join(" · ");
 }
 
 // Which icons to draw when some would sit on top of each other (a 5-minute chart of a busy ticker has a headline
@@ -192,13 +223,13 @@ export function headlineGroups(news = [], days = []) {
   return rest.length ? [{ title, items: picked }, { title: "More headlines", items: rest }] : [{ title, items: picked }];
 }
 
-// "23:15 · Nov 28 · Stocktwits", in New York time.
+// "23:15 · Nov 28 · Stocktwits", in New York time (the same line TradingView shows).
 const HEADLINE_STAMP = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23", month: "short", day: "numeric" });
 export function headlineStamp(item) {
   const published = Date.parse(item?.publishedAt);
   if (!Number.isFinite(published)) return String(item?.source || "");
   const parts = Object.fromEntries(HEADLINE_STAMP.formatToParts(new Date(published)).map((part) => [part.type, part.value]));
-  return [`${parts.hour}:${parts.minute} ET`, `${parts.month} ${parts.day}`, item?.source].filter(Boolean).join(" · ");
+  return [`${parts.hour}:${parts.minute}`, `${parts.month} ${parts.day}`, item?.source].filter(Boolean).join(" · ");
 }
 
 export function nextEarnings(earnings = []) {

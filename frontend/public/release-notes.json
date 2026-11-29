@@ -2,6 +2,17 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-11-29T02:10:18-05:00",
+      "heading": "Chart news: positive or negative on every headline",
+      "items": [
+        "In the chart's \"Headlines\" popup, each AI bullet and each headline now says ▲ Positive (green) or ▼ Negative (red) when the news is clearly good or bad for that stock. No tag means neutral or unclear.",
+        "The bolt under a candle turns green when that day's headlines lean positive, red when they lean negative, and stays purple when there is no lean. The popup's first line counts them, for example \"3 positive · 1 negative · 12 neutral\".",
+        "The popup is laid out like TradingView's: the title in the middle, the AI points in a tinted box, then time · date · source over each headline.",
+        "Headlines that are not really about the ticker are left out. The popup reads every news feed the app collects (Yahoo, Google News, Benzinga, Finnhub, SEC filings, Nasdaq, Finviz, Seeking Alpha and more).",
+        "Good to know: the tags come from the app's own free news reader on this PC. It only tags when it is at least 70% sure and it skips stories about several companies, so most headlines stay untagged, and it can misread a headline. A tag describes the news, not where the price goes next."
+      ]
+    },
+    {
       "at": "2026-11-29T00:40:46-05:00",
       "heading": "Charts: news and earnings icons under the candles, with AI headlines",
       "items": [

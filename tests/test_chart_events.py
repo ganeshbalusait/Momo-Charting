@@ -90,6 +90,59 @@ def test_a_late_evening_headline_counts_for_its_new_york_day():
     assert len(chart_events.news_items(rows, per_day=4)) == 4
 
 
+def test_tone_comes_from_the_news_reader_first_then_the_stored_keyword_score():
+    assert chart_events.tone_of({"label": "bullish", "p": 0.93}) == {"tone": "positive", "toneBy": "ai", "toneP": 0.93}
+    assert chart_events.tone_of({"label": "bearish", "p": 0.989}, "Positive")["tone"] == "negative"
+    # The reader read it and found nothing clear: neutral, whatever the keywords said.
+    assert chart_events.tone_of({"label": "not_important", "p": None}, "Negative") == {"tone": "neutral", "toneBy": "ai", "toneP": None}
+    # Not read (older than the reader's two days): the stored score, clear cases only.
+    assert chart_events.tone_of(None, "Negative") == {"tone": "negative", "toneBy": "keywords", "toneP": None}
+    assert chart_events.tone_of(None, "Strong")["tone"] == "positive"
+    assert chart_events.tone_of(None, "Neutral") == {"tone": "neutral", "toneBy": "", "toneP": None}
+    assert chart_events.tone_of("junk", None)["tone"] == "neutral"
+
+
+def test_each_headline_carries_its_tone_and_off_topic_ones_are_left_out():
+    rows = [
+        {"headline": "Zevt wins a contract", "published_at": "2026-11-27T15:00:00+00:00", "aiNews": {"label": "bullish", "p": 0.9}},
+        {"headline": "Zevt sued", "published_at": "2026-11-27T14:00:00+00:00", "sentiment": "Negative"},
+        {"headline": "Tax-savvy ways to give", "published_at": "2026-11-27T13:00:00+00:00",
+         "aiNews": {"label": "not_important", "offTopic": True, "why": "not about ZEVT"}},
+        {"headline": "Zevt holds its annual meeting", "published_at": "2026-11-27T12:00:00+00:00"},
+    ]
+    items = chart_events.news_items(rows)
+    assert [(item["headline"], item["tone"], item["toneBy"]) for item in items] == [
+        ("Zevt wins a contract", "positive", "ai"), ("Zevt sued", "negative", "keywords"), ("Zevt holds its annual meeting", "neutral", ""),
+    ]
+
+
+def test_older_headlines_are_read_in_the_background_and_never_hold_the_chart():
+    release = threading.Event()
+    seen = []
+
+    def infer(text):
+        release.wait(5)
+        seen.append(text)
+        if "sued" in text:
+            return {"positive": 0.02, "negative": 0.95, "neutral": 0.03}
+        if "broken" in text:
+            raise ValueError("bad text")
+        return {"positive": 0.2, "negative": 0.1, "neutral": 0.7}
+
+    book = chart_events.ToneBook(infer)
+    assert book.get("Zevt sued over patents") is None      # not read yet: the caller goes on without it
+    assert book.get("Zevt  SUED over patents ") is None     # the same headline is not queued twice
+    assert book.get("Zevt holds a meeting") is None
+    assert book.get("Zevt broken headline") is None
+    assert book.get("") is None
+    release.set()
+    assert book.wait(5)
+    assert book.get("Zevt sued over patents") == {"label": "bearish", "p": 0.95}
+    assert book.get("Zevt holds a meeting") == {"label": "not_important", "p": 0.7}
+    assert book.get("Zevt broken headline") is None and book.errors == 1
+    assert sorted(seen) == ["Zevt broken headline", "Zevt holds a meeting", "Zevt sued over patents"]
+
+
 def test_an_index_or_a_future_has_no_earnings_to_ask_for():
     assert chart_events.has_earnings("NVDA") is True
     assert chart_events.has_earnings("$SPX") is False
@@ -191,14 +244,17 @@ HEADLINES = [
 
 def test_digest_gives_up_to_three_short_bullets():
     provider = FakeProvider({"ok": True, "data": {"bullets": [
-        "CEO will testify to Congress on chip exports.", "  Server shipments to four countries are paused. ",
-        "Third point.", "Fourth point is dropped.",
+        {"text": "CEO will testify to Congress on chip exports.", "tone": "negative"},
+        {"text": "  Server shipments to four countries are paused. ", "tone": "NEGATIVE"},
+        "Third point.", {"text": "Fourth point is dropped.", "tone": "positive"},
     ]}})
     result = headline_digest.digest("nvda", HEADLINES, provider=provider)
     assert result["available"] is True and result["symbol"] == "NVDA"
     assert result["bullets"] == [
         "CEO will testify to Congress on chip exports.", "Server shipments to four countries are paused.", "Third point.",
     ]
+    # A tone the model shouted is read; a bare string from a model that ignored the shape is neutral.
+    assert result["bulletTones"] == ["negative", "negative", "neutral"]
     assert result["headlinesConsidered"] == 2
     assert "Nvidia CEO to testify" in provider.calls[0]["user"]
 

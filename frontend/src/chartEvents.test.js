@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  businessDaysAfter, chartEventMarkers, easternDay, earningsCardLines, eventsUrl, headlineGroups, nextEarnings, uncrowded,
+  businessDaysAfter, chartEventMarkers, easternDay, earningsCardLines, eventsUrl, headlineGroups, headlineStamp, moodLine,
+  netTone, nextEarnings, toneCounts, toneLabel, uncrowded,
 } from "./chartEvents.js";
 
 // A clock time in New York as epoch seconds (November: UTC-5; July: UTC-4).
@@ -103,6 +104,42 @@ test("icons that would sit on top of each other give way: earnings stay, then th
   assert.deepEqual(uncrowded(spots, 24), [true, false, false, true, true, true, false]);
   // Zoomed in (icons far apart) nothing is hidden.
   assert.deepEqual(uncrowded(spots.slice(0, 3).map((spot, index) => ({ ...spot, x: index * 40 })), 24), [true, true, true]);
+});
+
+// 2026-11-29 (Ganesh: "news is bullish or bearish ... I mean news is positive or negative").
+test("a news icon knows whether its day's headlines lean positive or negative", () => {
+  const tagged = (headline, at, tone) => ({ ...news(headline, at), tone });
+  const markers = chartEventMarkers({
+    news: [
+      tagged("Good 1", "2026-11-24T08:00:00", "positive"), tagged("Good 2", "2026-11-24T09:00:00", "positive"), tagged("Bad", "2026-11-24T10:00:00", "negative"),
+      tagged("Bad only", "2026-11-20T10:00:00", "negative"), tagged("Flat", "2026-11-20T11:00:00", "neutral"),
+      tagged("One each a", "2026-11-19T10:00:00", "positive"), tagged("One each b", "2026-11-19T11:00:00", "negative"),
+      news("Untagged", "2026-11-18T10:00:00"),
+    ],
+    bars: dailyBars, timeframe: "D",
+  });
+  assert.deepEqual(markers.map((m) => [m.days[0], m.positive, m.negative, m.tone]), [
+    ["2026-11-18", 0, 0, "neutral"], ["2026-11-19", 1, 1, "neutral"], ["2026-11-20", 0, 1, "negative"], ["2026-11-24", 2, 1, "positive"],
+  ]);
+});
+
+test("headlines are counted by tone and the popup says the mood in one line", () => {
+  const items = [{ tone: "positive" }, { tone: "positive" }, { tone: "negative" }, { tone: "neutral" }, {}, { tone: "junk" }];
+  assert.deepEqual(toneCounts(items), { positive: 2, negative: 1, neutral: 3 });
+  assert.equal(netTone({ positive: 2, negative: 1 }), "positive");
+  assert.equal(netTone({ positive: 1, negative: 1 }), "neutral");
+  assert.equal(moodLine(items), "2 positive · 1 negative · 3 neutral");
+  assert.equal(moodLine([{ tone: "neutral" }]), "1 neutral");
+  assert.equal(moodLine([]), "");
+  assert.equal(toneLabel("positive"), "Positive");
+  assert.equal(toneLabel("negative"), "Negative");
+  assert.equal(toneLabel("neutral"), "");
+  assert.equal(toneLabel(undefined), "");
+});
+
+test("a headline's line reads time, date, source, in New York time", () => {
+  assert.equal(headlineStamp(news("A", "2026-11-28T23:15:00", "Stocktwits")), "23:15 · Nov 28 · Stocktwits");
+  assert.equal(headlineStamp({ headline: "A", source: "Benzinga" }), "Benzinga");
 });
 
 test("no candles, no icons", () => {

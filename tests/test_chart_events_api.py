@@ -21,16 +21,24 @@ def stamp(days_ago: float) -> str:
     return (datetime.now(timezone.utc) - timedelta(days=days_ago)).replace(microsecond=0).isoformat()
 
 
+class QuietReader:
+    """Stands in for the news reader, which loads a model in the live app."""
+
+    def annotate(self, payload):
+        return payload
+
+
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
     ai_endpoints.invalidate()
-    for name in ("_chart_news_cache", "_chart_earnings_book"):
+    for name in ("_chart_news_cache", "_chart_earnings_book", "_chart_tone_book"):
         api_server.STATE.__dict__.pop(name, None)
+    monkeypatch.setattr(api_server.STATE, "momx_jev_judge", QuietReader(), raising=False)
     monkeypatch.setenv("FMP_API_KEY", "test-only-not-a-key")
     monkeypatch.setenv("FINNHUB_API_KEY", "test-only-not-a-key")
     yield
     ai_endpoints.invalidate()
-    for name in ("_chart_news_cache", "_chart_earnings_book"):
+    for name in ("_chart_news_cache", "_chart_earnings_book", "_chart_tone_book"):
         api_server.STATE.__dict__.pop(name, None)
 
 
@@ -112,6 +120,77 @@ def test_a_busy_day_of_headlines_does_not_hide_last_weeks(earnings_sources):
     assert headlines[0] == "Zevt busy-day story 0"
 
 
+class FakeReader:
+    """The news reader (on this PC in the live app): tags what it is given."""
+
+    def annotate(self, payload):
+        for item in payload["feed"]:
+            if "testify" in item["headline"]:
+                item["aiNews"] = {"label": "bearish", "p": 0.97, "provider": "fake"}
+            elif "pauses" in item["headline"]:
+                item["aiNews"] = {"label": "not_important", "p": None, "offTopic": True, "why": "not about ZEVT"}
+        return payload
+
+
+def test_headlines_come_tagged_positive_or_negative_and_off_topic_ones_are_dropped(stored_headlines, earnings_sources, monkeypatch):
+    monkeypatch.setattr(api_server.STATE, "momx_jev_judge", FakeReader(), raising=False)
+    with running_api() as api:
+        status, body = events(api, SYMBOL)
+    assert status == 200
+    assert [(item["headline"], item["tone"], item["toneBy"], item["toneP"]) for item in body["news"]] == [
+        ("Zevt CEO to testify before Congress", "negative", "ai", 0.97),
+    ]
+
+
+def test_headlines_older_than_the_readers_two_days_are_read_for_the_chart(earnings_sources, monkeypatch):
+    """Measured on the live app: the reader alone tagged about 3% of a 45-day chart's headlines."""
+    old = "ZOLD"
+    api_server.STATE._momx_news().repository.log_catalysts([
+        {"symbol": old, "headline": "Zold Corp wins a five-year supply contract", "source": "Benzinga",
+         "url": "https://example.com/zold-1", "published_at": stamp(9)},
+        {"symbol": old, "headline": "Zold Corp names a new office manager", "source": "Benzinga",
+         "url": "https://example.com/zold-2", "published_at": stamp(11)},
+    ])
+
+    class TwoDayReader:
+        enabled = True
+
+        def annotate(self, payload):
+            return payload  # nothing here is from the last two days
+
+        @staticmethod
+        def inference(text):
+            good = "wins" in text
+            return {"positive": 0.96 if good else 0.1, "negative": 0.01, "neutral": 0.03 if good else 0.89}
+
+    monkeypatch.setattr(api_server.STATE, "momx_jev_judge", TwoDayReader(), raising=False)
+    api_server.STATE.__dict__.pop("_chart_tone_book", None)
+    with running_api() as api:
+        status, first = events(api, old)
+        assert api_server.STATE.__dict__["_chart_tone_book"].wait(10)
+        api_server.STATE.__dict__.pop("_chart_news_cache", None)  # the chart re-reads after a minute
+        status, body = events(api, old)
+    assert status == 200
+    # The first answer never waited for the model.
+    assert {item["tone"] for item in first["news"]} <= {"neutral", "positive"}
+    assert [(item["headline"], item["tone"], item["toneBy"]) for item in body["news"]] == [
+        ("Zold Corp wins a five-year supply contract", "positive", "ai"),
+        ("Zold Corp names a new office manager", "neutral", "ai"),
+    ]
+
+
+def test_a_broken_news_reader_still_gives_the_headlines(stored_headlines, earnings_sources, monkeypatch):
+    class Broken:
+        def annotate(self, payload):
+            raise RuntimeError("model missing")
+
+    monkeypatch.setattr(api_server.STATE, "momx_jev_judge", Broken(), raising=False)
+    with running_api() as api:
+        status, body = events(api, SYMBOL)
+    assert status == 200 and len(body["news"]) == 2
+    assert {item["tone"] for item in body["news"]} == {"neutral"}
+
+
 def test_an_index_gets_news_but_no_earnings_request(earnings_sources):
     with running_api() as api:
         status, body = api.get("/api/chart-events?symbol=%24SPX")
@@ -143,7 +222,10 @@ class FakeProvider:
 
     def complete(self, *, system, user, max_tokens=2000, schema=None):
         self.calls.append(user)
-        return {"ok": True, "data": {"bullets": ["The CEO will testify to Congress.", "Server shipments are paused."]}}
+        return {"ok": True, "data": {"bullets": [
+            {"text": "The CEO will testify to Congress.", "tone": "negative"},
+            {"text": "Server shipments are paused.", "tone": "neutral"},
+        ]}}
 
 
 def settled(api, path):
@@ -163,6 +245,7 @@ def test_the_popup_bullets_are_written_from_the_stored_headlines(stored_headline
         settled(api, f"/api/ai/headlines?symbol={SYMBOL}")
     assert status == 200 and body["available"] is True
     assert body["bullets"] == ["The CEO will testify to Congress.", "Server shipments are paused."]
+    assert body["bulletTones"] == ["negative", "neutral"]
     assert body["headlinesConsidered"] == 2
     # One model call for the two reads, and it was shown the stored headlines.
     assert len(provider.calls) == 1

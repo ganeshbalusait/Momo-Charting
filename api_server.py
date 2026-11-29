@@ -10977,7 +10977,47 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
         rows = self._momx_news().repository.get_catalyst_days_for_symbol(
             ticker, per_day=chart_events.NEWS_ROWS_PER_DAY, lookback_days=chart_events.NEWS_LOOKBACK_DAYS,
         )
-        items = chart_events.news_items(rows)
+        # Positive / negative: the same news reader the MomX News column uses
+        # (free, on this PC). It attaches what it has already read and queues
+        # the last two days' unread headlines on its own background thread.
+        from news_feed_store import item_from_row
+
+        feed = [item_from_row(row) for row in rows]
+        try:
+            judge = getattr(self, "momx_jev_judge", None)
+            if judge is None:
+                from news_neural import get_news_judge
+                judge = get_news_judge(ARTIFACTS_DIR)
+                self.momx_jev_judge = judge
+            judge.annotate({"feed": feed, "latest": {}})
+            # The reader only reads the last two days. Older headlines it left
+            # untagged (on-topic, one company) are read by the same local model
+            # on the chart's own background thread, and shown under the same
+            # rules (under 70% sure, a question, routine news = not important).
+            infer = getattr(judge, "inference", None)
+            if callable(infer) and getattr(judge, "enabled", False):
+                book = self.__dict__.get("_chart_tone_book")
+                if book is None:
+                    book = chart_events.ToneBook(infer)
+                    self.__dict__["_chart_tone_book"] = book
+                from news_jev import shown_reading
+
+                for item in feed:
+                    if item.get("aiNews") or item.get("jev"):
+                        continue
+                    raw = book.get(str(item.get("headline") or "") + ". " + str(item.get("summary") or "")[:1200])
+                    if raw:
+                        item["aiNews"] = shown_reading(raw, item)
+        except Exception:  # noqa: BLE001 - the reader never breaks the headline list
+            pass
+        items = chart_events.news_items([
+            {
+                "headline": item["headline"], "url": item["url"], "source": item["source"],
+                "published_at": item["publishedAt"], "sentiment": item["sentiment"],
+                "aiNews": item.get("aiNews") or item.get("jev"),
+            }
+            for item in feed
+        ])
         with guard:
             cache[ticker] = (time.monotonic(), items)
             if len(cache) > 256:

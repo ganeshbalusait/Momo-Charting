@@ -34,9 +34,9 @@ const events = () => ({
   json: {
     symbol: "AAPL",
     news: [
-      { headline: "Apple fixture headline one", url: "https://example.com/apple-1", source: "Benzinga", publishedAt: new Date(Date.now() - 0.5 * DAY).toISOString() },
-      { headline: "Apple fixture headline two", url: "https://example.com/apple-2", source: "Stocktwits", publishedAt: new Date(Date.now() - 0.6 * DAY).toISOString() },
-      { headline: "Apple fixture headline from last week", url: "", source: "Alpaca", publishedAt: new Date(Date.now() - 6 * DAY).toISOString() },
+      { headline: "Apple fixture headline one", url: "https://example.com/apple-1", source: "Benzinga", publishedAt: new Date(Date.now() - 0.5 * DAY).toISOString(), tone: "positive", toneBy: "ai", toneP: 0.93 },
+      { headline: "Apple fixture headline two", url: "https://example.com/apple-2", source: "Stocktwits", publishedAt: new Date(Date.now() - 0.6 * DAY).toISOString(), tone: "positive", toneBy: "ai", toneP: 0.88 },
+      { headline: "Apple fixture headline from last week", url: "", source: "Alpaca", publishedAt: new Date(Date.now() - 6 * DAY).toISOString(), tone: "negative", toneBy: "keywords", toneP: null },
     ],
     newsLookbackDays: 45,
     newsError: "",
@@ -50,10 +50,10 @@ const events = () => ({
 });
 
 const BULLETS = {
-  json: { available: true, reason: "", provider: "fake", symbol: "AAPL", headlinesConsidered: 3, bullets: ["Fixture bullet about the first story.", "Fixture bullet about the second story."] },
+  json: { available: true, reason: "", provider: "fake", symbol: "AAPL", headlinesConsidered: 3, bullets: ["Fixture bullet about the first story.", "Fixture bullet about the second story."], bulletTones: ["positive", "negative"] },
 };
 const AI_OFF = {
-  json: { available: false, reason: "The AI summary is off (no AI key is set). The headlines are below.", provider: null, symbol: "AAPL", headlinesConsidered: 0, bullets: [] },
+  json: { available: false, reason: "The AI summary is off (no AI key is set). The headlines are below.", provider: null, symbol: "AAPL", headlinesConsidered: 0, bullets: [], bulletTones: [] },
 };
 
 const dailyChart = (fakeReads, options = {}) => ({
@@ -97,15 +97,27 @@ e2eTest("news and earnings icons sit under the daily candles; the bolt opens AI 
     // The newest headlines' icon: two stories under one candle.
     const bolt = chart.locator(".chart-events-icon.is-news:visible").last();
     assert.match(await bolt.getAttribute("aria-label"), /^2 AAPL headlines/);
+    // Both of that candle's stories are good news: the bolt is the positive (green) one.
+    assert.equal(await bolt.getAttribute("data-tone"), "positive");
+    assert.equal(await chart.locator('.chart-events-icon.is-news[data-tone="negative"]').count(), 1);
     await bolt.click();
     const popup = page.locator(NEWS);
     await popup.waitFor({ state: "visible", timeout: 15_000 });
     assert.match(await popup.locator("header b").innerText(), /Headlines for AAPL/);
     await popup.locator('[data-testid="chart-events-ai"][data-status="ready"]').waitFor({ timeout: 15_000 });
-    assert.deepEqual(await popup.locator(".chart-events-ai li").allInnerTexts(), ["Fixture bullet about the first story.", "Fixture bullet about the second story."]);
-    assert.match(await popup.locator('[data-testid="chart-events-next"]').innerText(), /^Next earnings: .*After market close$/);
+    // Each AI bullet says whether it is good or bad news.
+    assert.deepEqual(await popup.locator(".chart-events-ai li").evaluateAll((nodes) => nodes.map((node) => [node.dataset.tone, node.innerText.replace(/\s+/g, " ").trim()])), [
+      ["positive", "Fixture bullet about the first story. ▲ Positive"], ["negative", "Fixture bullet about the second story. ▼ Negative"],
+    ]);
+    // The tapped day's mood in one line, and a tag on every headline that leans one way.
+    assert.match(await popup.locator('[data-testid="chart-events-mood"]').innerText(), /2 positive$/i);
+    assert.deepEqual(await popup.locator(".chart-events-group li").evaluateAll((nodes) => nodes.map((node) => [node.dataset.tone, node.querySelector(".chart-events-tone")?.innerText || ""])), [
+      ["positive", "▲ Positive"], ["positive", "▲ Positive"], ["negative", "▼ Negative"],
+    ]);
+    // Time, date and source over the headline, as TradingView lays it out.
+    assert.match(await popup.locator(".chart-events-group li small span").first().innerText(), /^\d{2}:\d{2} · [A-Z][a-z]{2} \d{1,2} · Benzinga$/);
     // The tapped day's two stories first, then the older one.
-    assert.deepEqual(await popup.locator(".chart-events-group li a, .chart-events-group li span").allInnerTexts(), [
+    assert.deepEqual(await popup.locator(".chart-events-group li > a, .chart-events-group li > span").allInnerTexts(), [
       "Apple fixture headline one", "Apple fixture headline two", "Apple fixture headline from last week",
     ]);
     assert.equal(await popup.locator(".chart-events-group li a").first().getAttribute("href"), "https://example.com/apple-1");
