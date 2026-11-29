@@ -27,12 +27,29 @@ EASTERN = ZoneInfo("America/New_York")
 NEWS_LOOKBACK_DAYS = 45
 # A busy ticker stores 200-700 headlines a day (NVDA, measured 2026-11-28), so
 # "the newest N" only reaches back a few days and no older candle gets an icon.
-# The store is read per day (NEWS_ROWS_PER_DAY of each UTC day, a few spare for
-# repeats and the UTC / New York day edge) and NEWS_PER_DAY of each New York
-# day are kept.
-NEWS_ROWS_PER_DAY = 24
+# So the store is read per hour and NEWS_PER_DAY of each New York day are kept.
+#
+# 2026-11-29 (Ganesh, on a 5-minute chart: "in TradingView news icon ... when
+# the news come with that time icon will come"): the kept headlines used to be
+# each day's NEWEST eight, which on a busy ticker are all from the evening, so
+# an intraday chart had no icon before the late afternoon. Now a day's
+# headlines are picked across its hours, and the last NEWS_RECENT_DAYS days
+# (the ones an intraday chart shows) keep NEWS_PER_RECENT_DAY each.
+#
+# Later the same day, on the result ("so many news" -> "Too many icons"): a
+# bolt is drawn only for news that matters (``is_important``): clearly
+# positive or negative, a company press release, an 8-K. The other headlines
+# still reach the popup's list. A day's important headlines are always kept,
+# the rest fill the day up to its cap.
 NEWS_PER_DAY = 8
-NEWS_PER_SYMBOL = 45 * NEWS_PER_DAY
+NEWS_RECENT_DAYS = 7
+NEWS_PER_RECENT_DAY = 48
+# What is read from the store: one row per hour for older days, one per ten
+# minutes for the recent ones, plus every press release and 8-K.
+NEWS_ROWS_PER_HOUR = 1
+NEWS_ROWS_PER_RECENT_SLOT = 1
+PRESS_RELEASE_SOURCES = ("pr newswire", "prnewswire", "globenewswire", "globe newswire", "business wire", "businesswire", "access newswire", "accesswire")
+NEWS_PER_SYMBOL = NEWS_RECENT_DAYS * NEWS_PER_RECENT_DAY + NEWS_LOOKBACK_DAYS * NEWS_PER_DAY
 
 # Two providers often name the same report a day apart (one dates an
 # after-close report on the day, the other on the next morning).
@@ -486,12 +503,77 @@ def off_topic(reading: object) -> bool:
     return isinstance(reading, dict) and reading.get("offTopic") is True
 
 
-def news_items(rows: object, limit: int = NEWS_PER_SYMBOL, per_day: int = NEWS_PER_DAY) -> list[dict]:
+LAW_FIRM_ADVERT = re.compile(
+    r"investigat|class action|shareholder|investor alert|investors? (?:who|with|to)|deadline|lawsuit|law (?:firm|offices)|LLP|LLC is|fair deal|securities fraud|lead plaintiff",
+    re.IGNORECASE,
+)
+
+
+def is_press_release(source: object) -> bool:
+    name = str(source or "").strip().lower()
+    return any(name.startswith(wire) for wire in PRESS_RELEASE_SOURCES)
+
+
+def is_important(item: dict) -> bool:
+    """Does this headline get a bolt on the chart? (2026-11-29, Ganesh: "Too
+    many icons".) Yes for clearly positive or negative news, a company press
+    release and an 8-K; no for the rest, which the popup still lists."""
+    if item.get("tone") in ("positive", "negative"):
+        return True
+    headline = str(item.get("headline") or "")
+    if item.get("filing"):
+        return headline.startswith("8-K")
+    # A press release counts when it is the company's own: tagged with this
+    # ticker alone (a release that only mentions the company carries the
+    # issuer's ticker too), and not a law firm's advert for a lawsuit.
+    return (
+        is_press_release(item.get("source"))
+        and len(item.get("tickers") or []) <= 1
+        and not LAW_FIRM_ADVERT.search(headline)
+    )
+
+
+def _across_the_day(items: list[dict], cap: int) -> list[dict]:
+    """``cap`` of one day's headlines (newest first in, newest first out), taken
+    in turns from each hour so every part of the day keeps some. When a turn
+    has more hours left than room, the hours taken are spread evenly over the
+    day (not the newest ones: that left a busy older day with evening news
+    only)."""
+    if cap <= 0:
+        return []
+    if len(items) <= cap:
+        return items
+    hours: dict[int, list[dict]] = {}
+    for item in items:
+        hours.setdefault(int(_sort_key(item["publishedAt"]) // 3600), []).append(item)
+    queues = [hours[hour] for hour in sorted(hours, reverse=True)]
+    kept: list[dict] = []
+    turn = 0
+    while len(kept) < cap:
+        waiting = [queue for queue in queues if turn < len(queue)]
+        if not waiting:
+            break
+        room = cap - len(kept)
+        if len(waiting) > room:
+            step = len(waiting) / room
+            waiting = [waiting[int(index * step)] for index in range(room)]
+        kept.extend(queue[turn] for queue in waiting)
+        turn += 1
+    kept.sort(key=lambda item: _sort_key(item["publishedAt"]), reverse=True)
+    return kept
+
+
+def news_items(
+    rows: object, limit: int = NEWS_PER_SYMBOL, per_day: int = NEWS_PER_DAY, *,
+    recent_per_day: int = 0, recent_days: int = NEWS_RECENT_DAYS, now: datetime | None = None,
+) -> list[dict]:
     """Stored headline rows -> what the chart reads: newest first, one per story,
-    at most ``per_day`` for any one New York day. A row may carry the news
-    reader's verdict ("aiNews") and the stored keyword score ("sentiment"):
-    each headline comes out with its tone, and a headline the reader found is
-    not about the ticker is left out."""
+    at most ``per_day`` for any one New York day, picked across that day's
+    hours. With ``recent_per_day``, each of the last ``recent_days`` New York
+    days keeps that many instead. A row may carry the news reader's verdict
+    ("aiNews") and the stored keyword score ("sentiment"): each headline comes
+    out with its tone, and a headline the reader found is not about the ticker
+    is left out."""
     items: list[dict] = []
     for row in rows if isinstance(rows, (list, tuple)) else []:
         if not isinstance(row, dict):
@@ -514,6 +596,7 @@ def news_items(rows: object, limit: int = NEWS_PER_SYMBOL, per_day: int = NEWS_P
         elif off_topic(reading):
             continue
         items.append({
+            "important": False,
             "headline": headline,
             "filing": filing is not None,
             "url": str(row.get("url") or ""),
@@ -527,8 +610,7 @@ def news_items(rows: object, limit: int = NEWS_PER_SYMBOL, per_day: int = NEWS_P
         })
     items.sort(key=lambda item: _sort_key(item["publishedAt"]), reverse=True)
     seen: set[str] = set()
-    days: dict[str, int] = {}
-    out: list[dict] = []
+    by_day: dict[str, list[dict]] = {}
     for item in items:
         day = datetime.fromtimestamp(_sort_key(item["publishedAt"]), EASTERN).date().isoformat()
         # Filings read the same every time ("Insider bought or sold shares"): one a day is kept, not one ever.
@@ -536,20 +618,28 @@ def news_items(rows: object, limit: int = NEWS_PER_SYMBOL, per_day: int = NEWS_P
         if key in seen:
             continue
         seen.add(key)
-        if days.get(day, 0) >= max(int(per_day), 1):
-            continue
-        days[day] = days.get(day, 0) + 1
-        out.append(item)
+        item["important"] = is_important(item)
+        by_day.setdefault(day, []).append(item)
+    today = (now or datetime.now(timezone.utc)).astimezone(EASTERN).date()
+    first_recent = (today - timedelta(days=max(int(recent_days), 1) - 1)).isoformat()
+    out: list[dict] = []
+    for day in sorted(by_day, reverse=True):
+        cap = int(recent_per_day) if int(recent_per_day) > 0 and day >= first_recent else int(per_day)
+        cap = max(cap, 1)
+        marked = _across_the_day([item for item in by_day[day] if item["important"]], cap)
+        plain = _across_the_day([item for item in by_day[day] if not item["important"]], cap - len(marked))
+        out.extend(sorted(marked + plain, key=lambda item: _sort_key(item["publishedAt"]), reverse=True))
         if len(out) >= max(int(limit), 1):
             break
-    return out
+    return out[:max(int(limit), 1)]
 
 
 def build_payload(symbol: object, news_rows: object, earnings: dict, *, news_error: str = "") -> dict:
     ticker = clean_symbol(symbol)
     return {
         "symbol": ticker,
-        "news": news_items(news_rows),
+        # The server hands in its finished list: this pass only cleans a raw one, it never cuts a day again.
+        "news": news_items(news_rows, recent_per_day=NEWS_PER_RECENT_DAY),
         "newsLookbackDays": NEWS_LOOKBACK_DAYS,
         "newsError": news_error,
         "earnings": list(earnings.get("rows") or []),

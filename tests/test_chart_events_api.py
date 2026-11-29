@@ -117,8 +117,62 @@ def test_a_busy_day_of_headlines_does_not_hide_last_weeks(earnings_sources):
     assert status == 200
     headlines = [item["headline"] for item in body["news"]]
     assert "Zevt story from ten days ago" in headlines
-    assert 1 <= sum("busy-day" in text for text in headlines) <= 8
+    # A day in the last week keeps up to 48 (2026-11-29); an older day keeps 8.
+    assert 1 <= sum("busy-day" in text for text in headlines) <= 48
     assert headlines[0] == "Zevt busy-day story 0"
+
+
+def test_a_days_headlines_come_from_all_of_its_hours(earnings_sources):
+    """2026-11-29: the chart kept each day's newest eight, all from the evening on a busy ticker, so a
+    5-minute chart had no icon on the candles the earlier news came out in."""
+    def day(days_ago, label):
+        start = (datetime.now(timezone.utc) - timedelta(days=days_ago)).replace(hour=12, minute=0, second=0, microsecond=0)
+        return [
+            {"symbol": "ZHRS", "headline": f"Zhrs {label} story {hour}h {n}", "source": "Benzinga",
+             "url": f"https://example.com/zhrs-{label}-{hour}-{n}",
+             "published_at": (start + timedelta(hours=hour, minutes=5 + n)).isoformat()}
+            for hour in range(8) for n in range(10)
+        ]
+
+    api_server.STATE._momx_news().repository.log_catalysts(day(2, "recent") + day(20, "older"))
+    with running_api() as api:
+        status, body = events(api, "ZHRS")
+    assert status == 200
+
+    def hours(label):
+        return {item["publishedAt"][11:13] for item in body["news"] if f" {label} " in item["headline"]}
+
+    assert len(hours("recent")) == 8, "a recent day lost some of its hours"
+    assert len(hours("older")) == 8, "an older day lost some of its hours"
+    # 80 stored for each day: the recent one keeps one for every ten minutes that had news (two an hour here),
+    # the older one 8 (one an hour).
+    assert sum(" recent " in item["headline"] for item in body["news"]) == 16
+    assert sum(" older " in item["headline"] for item in body["news"]) == 8
+
+
+def test_a_press_release_and_an_8k_always_reach_the_chart_and_are_marked_for_a_bolt(earnings_sources):
+    """2026-11-29 ("Too many icons"): a bolt only for news that matters. A press release or an 8-K buried
+    under a busy ten minutes of ordinary stories, or under a bank's note-pricing filings, must still arrive."""
+    start = (datetime.now(timezone.utc) - timedelta(days=3)).replace(hour=15, minute=0, second=0, microsecond=0)
+    at = lambda seconds: (start + timedelta(seconds=seconds)).isoformat()
+    rows = [{"symbol": "ZKEY", "headline": "Zkey Announces New Chip", "source": "PR Newswire", "url": "https://example.com/zkey-pr", "published_at": at(5)},
+            {"symbol": "ZKEY", "headline": "8-K filing: Zkey Corp - Current report (2026-11-26, AccNo 0001193125-26-000001)", "source": "SEC EDGAR",
+             "url": "https://www.sec.gov/zkey-8k", "summary": "Item 2.02", "published_at": at(10)}]
+    rows += [{"symbol": "ZKEY", "headline": f"Zkey ordinary story {n}", "source": "Motley Fool", "url": f"https://example.com/zkey-{n}", "published_at": at(60 + n)}
+             for n in range(30)]
+    rows += [{"symbol": "ZKEY", "headline": f"424B2 filing: Zkey Corp - Prospectus ({n}, AccNo 0001193125-26-1{n:05d})", "source": "SEC EDGAR",
+              "url": f"https://www.sec.gov/zkey-424-{n}", "published_at": at(400 + n)} for n in range(30)]
+    api_server.STATE._momx_news().repository.log_catalysts(rows)
+    with running_api() as api:
+        status, body = events(api, "ZKEY")
+    assert status == 200
+    marked = {item["headline"]: item["important"] for item in body["news"]}
+    assert marked.get("Zkey Announces New Chip") is True
+    assert marked.get("8-K filing: earnings results released") is True
+    # The ordinary story of that ten minutes arrives for the popup's list, with no bolt; the note filings do not arrive.
+    plain = [name for name in marked if "ordinary story" in name]
+    assert len(plain) == 1 and marked[plain[0]] is False
+    assert not any("424B2" in name or "rospectus" in name for name in marked)
 
 
 class FakeReader:

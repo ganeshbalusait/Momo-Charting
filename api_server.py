@@ -10974,8 +10974,10 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             entry = cache.get(ticker)
         if entry is not None and (time.monotonic() - entry[0]) < self.CHART_NEWS_TTL_SECONDS:
             return entry[1]
+        # Per hour, not per day: a day's icons sit on the candles the news came out in (2026-11-29).
         rows = self._momx_news().repository.get_catalyst_days_for_symbol(
-            ticker, per_day=chart_events.NEWS_ROWS_PER_DAY, lookback_days=chart_events.NEWS_LOOKBACK_DAYS,
+            ticker, lookback_days=chart_events.NEWS_LOOKBACK_DAYS, per_hour=chart_events.NEWS_ROWS_PER_HOUR,
+            recent_per_slot=chart_events.NEWS_ROWS_PER_RECENT_SLOT, recent_days=chart_events.NEWS_RECENT_DAYS,
         )
         # Positive / negative: the same news reader the MomX News column uses
         # (free, on this PC). It attaches what it has already read and queues
@@ -11019,7 +11021,7 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
                 "summary": item.get("summary") or "",
             }
             for item in feed
-        ])
+        ], recent_per_day=chart_events.NEWS_PER_RECENT_DAY)
         with guard:
             cache[ticker] = (time.monotonic(), items)
             if len(cache) > 256:

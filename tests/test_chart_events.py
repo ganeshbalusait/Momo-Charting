@@ -339,3 +339,100 @@ def test_digest_with_no_ai_key_is_a_normal_answer(monkeypatch):
     monkeypatch.setattr(headline_digest, "_resolve_provider", lambda provider: None)
     result = headline_digest.digest("NVDA", HEADLINES)
     assert result["available"] is False and result["bullets"] == [] and result["reason"]
+
+
+# ---- icons at the time the news came out (2026-11-29, Ganesh: "in TradingView news icon ... when the news
+# come with that time icon will come") -------------------------------------------------------------------
+
+def _hourly(day: str, hours: range, each: int, label: str = "Story") -> list[dict]:
+    return [
+        {"headline": f"{label} {hour:02d}h #{n}", "published_at": f"{day}T{hour:02d}:{10 + n:02d}:00+00:00"}
+        for hour in hours for n in range(each)
+    ]
+
+
+def test_a_day_keeps_headlines_from_across_its_hours_not_only_its_last_ones():
+    # 5 stories an hour from 13:00 to 22:00 UTC. The eight kept used to be the last two hours' only,
+    # so a 5-minute chart had no icon before the late afternoon.
+    items = chart_events.news_items(_hourly("2026-10-14", range(13, 23), 5), per_day=8)
+    hours = {item["publishedAt"][11:13] for item in items}
+    assert len(items) == 8
+    assert len(hours) == 8
+    # Still newest first.
+    assert [item["publishedAt"] for item in items] == sorted((item["publishedAt"] for item in items), reverse=True)
+
+
+def test_the_last_week_keeps_many_more_headlines_a_day_than_older_days():
+    now = chart_events.datetime(2026, 11, 28, 2, 0, tzinfo=chart_events.timezone.utc)   # 9 PM on the 27th in New York
+    rows = _hourly("2026-11-27", range(8, 24), 5, "Recent") + _hourly("2026-10-14", range(8, 24), 5, "Old")
+    items = chart_events.news_items(rows, per_day=8, recent_per_day=48, now=now)
+    recent = [item for item in items if item["headline"].startswith("Recent")]
+    old = [item for item in items if item["headline"].startswith("Old")]
+    assert len(recent) == 48 and len(old) == 8
+    # Every hour of the recent day has an icon to give.
+    assert {item["publishedAt"][11:13] for item in recent} == {f"{hour:02d}" for hour in range(8, 24)}
+
+
+def test_the_finished_list_is_not_cut_again_when_the_reply_is_built():
+    now = chart_events.datetime.now(chart_events.timezone.utc)
+    day = (now - chart_events.timedelta(days=1)).strftime("%Y-%m-%d")
+    finished = chart_events.news_items(_hourly(day, range(13, 21), 5), recent_per_day=48)
+    assert len(finished) == 40
+    reply = chart_events.build_payload("NVDA", finished, {"rows": [], "pending": False, "error": ""})
+    assert len(reply["news"]) == 40
+
+
+# ---- a bolt only for news that matters (2026-11-29, Ganesh: "so many news" -> "Too many icons") -------------
+
+def test_a_busy_older_day_keeps_morning_news_too_not_only_its_evening():
+    # One story in each hour from 05:00 to 23:00 UTC, eight kept: they used to be the eight latest hours.
+    items = chart_events.news_items(_hourly("2026-10-14", range(5, 24), 1), per_day=8)
+    hours = sorted(int(item["publishedAt"][11:13]) for item in items)
+    assert len(items) == 8
+    assert hours[0] <= 7 and hours[-1] >= 20
+
+
+def test_only_news_that_matters_is_marked_for_a_bolt():
+    rows = [
+        {"headline": "Plain story", "source": "Motley Fool", "published_at": "2026-10-14T13:00:00+00:00"},
+        {"headline": "Good story", "source": "Benzinga", "published_at": "2026-10-14T14:00:00+00:00",
+         "aiNews": {"label": "bullish", "p": 0.95}},
+        {"headline": "Bad story", "source": "Benzinga", "published_at": "2026-10-14T15:00:00+00:00",
+         "aiNews": {"label": "bearish", "p": 0.91}},
+        {"headline": "Zevt Announces New Product", "source": "PR Newswire", "published_at": "2026-10-14T16:00:00+00:00"},
+        {"headline": "Zevt Reports Results", "source": "GlobeNewswire", "published_at": "2026-10-14T16:30:00+00:00"},
+        {"headline": STORED_8K, "source": "SEC EDGAR", "summary": "Item 2.02", "published_at": "2026-10-14T17:00:00+00:00"},
+        {"headline": "4 filing: Block, Inc. - Statement of changes (2026-10-14, AccNo 0001193125-26-480258)", "source": "SEC EDGAR",
+         "published_at": "2026-10-14T18:00:00+00:00"},
+    ]
+    marked = {item["headline"]: item["important"] for item in chart_events.news_items(rows)}
+    assert marked.pop("Plain story") is False
+    insider = [name for name in marked if "Form 4" in name or "Insider" in name]
+    assert len(insider) == 1 and marked.pop(insider[0]) is False
+    assert len(marked) == 5 and all(marked.values())
+
+
+def test_a_days_important_news_is_kept_ahead_of_the_rest():
+    rows = _hourly("2026-10-14", range(12, 24), 5) + [
+        {"headline": f"Early good story {n}", "source": "Benzinga", "published_at": f"2026-10-14T0{n}:05:00+00:00",
+         "aiNews": {"label": "bullish", "p": 0.95}} for n in range(5, 8)
+    ]
+    items = chart_events.news_items(rows, per_day=8)
+    assert len(items) == 8
+    assert sum(item["important"] for item in items) == 3
+    # And the reply keeps the mark when the finished list is passed through again.
+    reply = chart_events.build_payload("ZEVT", items, {"rows": [], "pending": False, "error": ""})
+    assert sum(item["important"] for item in reply["news"]) == 3
+
+
+def test_a_press_release_gets_a_bolt_only_when_it_is_the_companys_own():
+    # Measured on NVDA 2026-11-29: 98 "press release" bolts, nearly all other companies' releases that
+    # mention Nvidia (tagged with two or three tickers), plus law-firm adverts.
+    rows = [
+        {"headline": "NVIDIA Board Reinstates Jensen Huang as President", "source": "GlobeNewswire", "tickers": ["NVDA"], "published_at": "2026-10-14T13:00:00+00:00"},
+        {"headline": "YYForce (NASDAQ: YFOR) Launches Trained Humanoid Robot", "source": "GlobeNewswire", "tickers": ["NVDA", "YFOR"], "published_at": "2026-10-14T14:00:00+00:00"},
+        {"headline": "Halper Sadeh LLC is Investigating Whether LITE, RRC, SGRY are Obtaining Fair Deals", "source": "PR Newswire", "tickers": ["NVDA"], "published_at": "2026-10-14T15:00:00+00:00"},
+        {"headline": "SHAREHOLDER ALERT: class action deadline for NVDA investors", "source": "PR Newswire", "tickers": ["NVDA"], "published_at": "2026-10-14T16:00:00+00:00"},
+    ]
+    marked = {item["headline"][:6]: item["important"] for item in chart_events.news_items(rows)}
+    assert marked == {"NVIDIA": True, "YYForc": False, "Halper": False, "SHAREH": False}

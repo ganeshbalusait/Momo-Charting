@@ -22,6 +22,24 @@ export function headlinesUrl(symbol) {
   return ticker ? `/api/ai/headlines?symbol=${encodeURIComponent(ticker)}` : "";
 }
 
+// When to ask the server again (2026-11-29). A load that failed used to be given up on (a wrong answer) or
+// left for five minutes (no answer), so one bad moment (the server restarting, a weak phone signal) left a
+// chart with its on/off chip and no icons. Now a failure is retried in 4 s, 8 s, 16 s ... up to a minute, and a
+// good load is refreshed every minute, so a new headline's icon shows up about a minute after the news does.
+export const EVENTS_REFRESH_MS = 60000;
+const EVENTS_PENDING_MS = 2500;
+const EVENTS_PENDING_TRIES = 6;
+export function nextLoadDelay({ ok = false, failures = 0, pending = false, pendingTries = 0 } = {}) {
+  if (!ok) return Math.min(EVENTS_REFRESH_MS, 4000 * 2 ** Math.max(Math.min(Number(failures) || 1, 10) - 1, 0));
+  return pending && pendingTries < EVENTS_PENDING_TRIES ? EVENTS_PENDING_MS : EVENTS_REFRESH_MS;
+}
+
+// What the icons are drawn from, as one string: a refresh that brings the same thing changes nothing on screen.
+export function eventsSignature(body) {
+  const news = (Array.isArray(body?.news) ? body.news : []).map((item) => `${item?.publishedAt}|${item?.tone || ""}|${item?.headline}`).join("\n");
+  return `${news}\n#${JSON.stringify(body?.earnings || [])}#${body?.earningsPending ? 1 : 0}`;
+}
+
 // The New York calendar day of a moment, as YYYY-MM-DD ("" when it is not a date).
 export function easternDay(value) {
   const date = value instanceof Date ? value : new Date(value);
@@ -67,8 +85,9 @@ function lastBarAtOrBefore(times, seconds) {
 }
 
 // The icons to draw: [{ kind, time, barsAhead, slot, ... }], oldest first.
-//  - kind "news": count, days (the New York days whose headlines it stands for), positive / negative (how many
-//    of those headlines are good or bad news) and tone (which way they lean).
+//  - kind "news": count, days (the New York days whose headlines it stands for), stamps (those headlines'
+//    publishedAt, oldest first), positive / negative (how many of them are good or bad news) and tone (which
+//    way they lean).
 //  - kind "earnings": report (the earnings row), upcoming.
 //  - time: the candle the icon sits under. barsAhead > 0 puts it that many candles to the right of `time`
 //    (the next report on a daily chart, in the empty space ahead of the last candle).
@@ -87,7 +106,10 @@ export function chartEventMarkers({ news = [], earnings = [], bars = [], timefra
 
   for (const item of Array.isArray(news) ? news : []) {
     const published = Date.parse(item?.publishedAt);
-    if (!Number.isFinite(published) || !item?.headline) continue;
+    // Only the news that matters gets a bolt (2026-11-29, Ganesh: "Too many icons"): clearly positive or
+    // negative, a company press release, an 8-K. The server decides (chart_events.is_important); the other
+    // headlines are in the popup's list.
+    if (!Number.isFinite(published) || !item?.headline || item.important !== true) continue;
     const day = easternDay(published);
     // Daily and longer candles carry their date at midnight UTC, so the headline's New York day is matched as a
     // UTC date (to the end of that day, in case a feed stamps its daily candles a few hours in).
@@ -96,8 +118,9 @@ export function chartEventMarkers({ news = [], earnings = [], bars = [], timefra
     if (index < 0) continue;
     const time = times[index];
     const key = `news:${time}`;
-    const marker = byKey.get(key) || { kind: "news", time, barsAhead: 0, count: 0, days: [], positive: 0, negative: 0 };
+    const marker = byKey.get(key) || { kind: "news", time, barsAhead: 0, count: 0, days: [], stamps: [], positive: 0, negative: 0 };
     marker.count += 1;
+    marker.stamps.push(item.publishedAt);
     if (item.tone === "positive") marker.positive += 1;
     else if (item.tone === "negative") marker.negative += 1;
     if (!marker.days.includes(day)) marker.days.push(day);
@@ -147,6 +170,7 @@ export function chartEventMarkers({ news = [], earnings = [], bars = [], timefra
     marker.slot = used.get(place) || 0;
     used.set(place, marker.slot + 1);
     if (marker.days) marker.days.sort();
+    if (marker.stamps) marker.stamps.sort((a, b) => Date.parse(a) - Date.parse(b));
     if (marker.kind === "news") marker.tone = netTone(marker);
   }
   return markers;
@@ -224,9 +248,13 @@ export function headlineGroups(news = [], days = []) {
 }
 
 // The popup's list as TradingView shows it: one run of headlines with no section titles. The tapped icon's
-// day(s) come first, then everything else, newest first.
-export function headlineList(news = [], days = []) {
-  return headlineGroups(news, days).flatMap((group) => group.items);
+// own headlines come first (`stamps`: on a 5-minute chart, the stories of that candle), then the rest of its
+// day(s), then everything else, newest first inside each.
+export function headlineList(news = [], days = [], stamps = []) {
+  const list = headlineGroups(news, days).flatMap((group) => group.items);
+  const tapped = new Set(Array.isArray(stamps) ? stamps : []);
+  if (!tapped.size) return list;
+  return [...list.filter((item) => tapped.has(item.publishedAt)), ...list.filter((item) => !tapped.has(item.publishedAt))];
 }
 
 // A company's logo for the small round picture beside a headline (TradingView shows the tickers a story is

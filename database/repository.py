@@ -1596,18 +1596,65 @@ class TradingRepository:
                 out.extend(frame.to_dict("records"))
         return out
 
-    def get_catalyst_days_for_symbol(self, symbol: str, per_day: int = 12, lookback_days: int = 45) -> list[dict]:
+    def get_catalyst_days_for_symbol(
+        self, symbol: str, per_day: int = 12, lookback_days: int = 45, *,
+        per_hour: int = 0, recent_per_slot: int = 0, recent_days: int = 0,
+    ) -> list[dict]:
         """One ticker's stored headlines, newest first, at most ``per_day`` for
         each (UTC) day of the last ``lookback_days``.
 
         For the chart's news icons (2026-11-28): a busy ticker stores 200-700
         headlines a day, so "the newest N" only ever reaches back a few days.
         Read-only and DB-only, off the process-wide connection lock.
+
+        With ``per_hour`` (2026-11-29) the cap is per (UTC) hour instead, so a
+        day's rows come from all of its hours and not only its last ones; the
+        last ``recent_days`` days keep ``recent_per_slot`` for every ten
+        minutes (an intraday chart shows those days, and the newest rows of a
+        busy hour are all from its last minutes). Press releases and 8-K
+        filings are always returned. Structured-note pricing supplements
+        (424B2 / 424B3, never shown) are left out before the cap, so they
+        cannot use up an hour.
         """
         ticker = str(symbol or "").strip().upper()
         if not ticker:
             return []
         cutoff = (datetime.now(timezone.utc) - timedelta(days=max(int(lookback_days), 1))).isoformat()
+        if int(per_hour) > 0:
+            recent_cutoff = (datetime.now(timezone.utc) - timedelta(days=max(int(recent_days), 0))).isoformat()
+            frame = self._read_only_frame(
+                """
+                SELECT symbol, headline, source, url, published_at, created_at,
+                       score, sentiment, tags, via, summary, related_symbols, article_id
+                FROM (
+                    SELECT catalyst_items.*,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY SUBSTR(published_at, 1, 13)
+                               ORDER BY published_at DESC, created_at DESC, id DESC
+                           ) AS hour_rank,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY SUBSTR(published_at, 1, 15)
+                               ORDER BY published_at DESC, created_at DESC, id DESC
+                           ) AS slot_rank,
+                           CASE WHEN LOWER(source) LIKE 'pr newswire%' OR LOWER(source) LIKE 'prnewswire%'
+                                  OR LOWER(source) LIKE 'globenewswire%' OR LOWER(source) LIKE 'globe newswire%'
+                                  OR LOWER(source) LIKE 'business wire%' OR LOWER(source) LIKE 'businesswire%'
+                                  OR LOWER(source) LIKE 'access newswire%' OR LOWER(source) LIKE 'accesswire%'
+                                  OR (UPPER(source) LIKE 'SEC%' AND headline LIKE '8-K%')
+                                THEN 1 ELSE 0 END AS always_kept
+                    FROM catalyst_items
+                    WHERE UPPER(symbol) = ?
+                      AND published_at >= ?
+                      AND NOT (UPPER(source) LIKE 'SEC%' AND (headline LIKE '424B2%' OR headline LIKE '424B3%'))
+                )
+                WHERE always_kept = 1
+                   OR hour_rank <= ?
+                   OR (published_at >= ? AND slot_rank <= ?)
+                ORDER BY published_at DESC, created_at DESC
+                """,
+                (ticker, cutoff, int(per_hour), recent_cutoff, int(recent_per_slot)),
+            )
+            return [] if frame.empty else frame.to_dict("records")
         frame = self._read_only_frame(
             """
             SELECT symbol, headline, source, url, published_at, created_at,

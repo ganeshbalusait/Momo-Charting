@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  businessDaysAfter, chartEventMarkers, easternDay, earningsCardLines, eventsUrl, headlineGroups, headlineList, headlineStamp, logoUrl, moodLine,
-  netTone, nextEarnings, toneCounts, toneLabel, uncrowded,
+  businessDaysAfter, chartEventMarkers, easternDay, earningsCardLines, eventsSignature, eventsUrl, headlineGroups, headlineList, headlineStamp, logoUrl, moodLine,
+  netTone, nextEarnings, nextLoadDelay, toneCounts, toneLabel, uncrowded,
 } from "./chartEvents.js";
 
 // A clock time in New York as epoch seconds (November: UTC-5; July: UTC-4).
@@ -11,7 +11,9 @@ const et = (text) => Math.floor(new Date(`${text}${text.slice(5, 7) === "07" ? "
 const utcDay = (day) => Math.floor(Date.parse(`${day}T00:00:00Z`) / 1000);
 const dailyBars = ["2026-11-16", "2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20", "2026-11-23", "2026-11-24", "2026-11-25", "2026-11-27"]
   .map((day) => ({ time: utcDay(day), open: 1 }));
-const news = (headline, at, source = "Benzinga") => ({ headline, url: `https://x/${headline}`, source, publishedAt: new Date(et(at) * 1000).toISOString() });
+// A headline that gets a bolt (the server marks the news that matters as important).
+const news = (headline, at, source = "Benzinga") => ({ headline, url: `https://x/${headline}`, source, publishedAt: new Date(et(at) * 1000).toISOString(), important: true });
+const plain = (headline, at) => ({ ...news(headline, at), important: false });
 
 test("the day of a headline is read in New York time", () => {
   assert.equal(easternDay("2026-11-28T02:30:00Z"), "2026-11-27", "9:30 PM ET on the 27th");
@@ -203,4 +205,56 @@ test("the earnings card says what was reported against what was expected", () =>
 test("the request names the ticker safely", () => {
   assert.equal(eventsUrl("$SPX"), "/api/chart-events?symbol=%24SPX");
   assert.equal(eventsUrl(""), "");
+});
+
+// ---- icons at the time the news came out (2026-11-29) -------------------------------------------------------
+test("on a 5-minute chart each headline's icon is on the candle of its own time, and knows which headlines it stands for", () => {
+  const bars = [];
+  for (let at = et("2026-11-27T09:30:00"); at < et("2026-11-27T16:00:00"); at += 300) bars.push({ time: at });
+  const stories = [news("Morning story", "2026-11-27T10:02:00"), news("Lunch story", "2026-11-27T12:31:00"), news("Lunch story two", "2026-11-27T12:33:00"), news("Late story", "2026-11-27T15:48:00")];
+  const markers = chartEventMarkers({ news: stories, bars, timeframe: "5m" });
+  assert.deepEqual(markers.map((marker) => [marker.time, marker.count]), [
+    [et("2026-11-27T10:00:00"), 1], [et("2026-11-27T12:30:00"), 2], [et("2026-11-27T15:45:00"), 1],
+  ]);
+  assert.deepEqual(markers[1].stamps, [stories[1].publishedAt, stories[2].publishedAt]);
+});
+
+test("the popup opens on the tapped candle's own headlines, then the rest of that day, then the other days", () => {
+  const stories = [
+    news("Other day", "2026-11-25T11:00:00"), news("Morning story", "2026-11-27T10:02:00"),
+    news("Lunch story", "2026-11-27T12:31:00"), news("Late story", "2026-11-27T15:48:00"),
+  ];
+  const list = headlineList(stories, ["2026-11-27"], [stories[2].publishedAt]);
+  assert.deepEqual(list.map((item) => item.headline), ["Lunch story", "Late story", "Morning story", "Other day"]);
+  // With no candle named it is the day's list as before.
+  assert.deepEqual(headlineList(stories, ["2026-11-27"]).map((item) => item.headline), ["Late story", "Lunch story", "Morning story", "Other day"]);
+});
+
+test("a failed load is tried again within seconds, backing off to a minute; a good one is refreshed every minute", () => {
+  assert.equal(nextLoadDelay({ ok: false, failures: 1 }), 4000);
+  assert.equal(nextLoadDelay({ ok: false, failures: 2 }), 8000);
+  assert.equal(nextLoadDelay({ ok: false, failures: 3 }), 16000);
+  assert.equal(nextLoadDelay({ ok: false, failures: 9 }), 60000);
+  assert.equal(nextLoadDelay({ ok: true }), 60000);
+  // The earnings read is still running on the server: ask again shortly, a few times.
+  assert.equal(nextLoadDelay({ ok: true, pending: true, pendingTries: 0 }), 2500);
+  assert.equal(nextLoadDelay({ ok: true, pending: true, pendingTries: 6 }), 60000);
+});
+
+test("a refresh that brings nothing new is recognised, so the icons are not rebuilt every minute", () => {
+  const body = { news: [news("A", "2026-11-27T10:02:00")], earnings: [{ date: "2026-11-17", epsActual: 2.68 }], earningsPending: false };
+  assert.equal(eventsSignature(body), eventsSignature(JSON.parse(JSON.stringify(body))));
+  assert.notEqual(eventsSignature(body), eventsSignature({ ...body, news: [news("B", "2026-11-27T10:07:00"), ...body.news] }));
+  assert.notEqual(eventsSignature(body), eventsSignature({ ...body, news: [{ ...body.news[0], tone: "negative" }] }));
+});
+
+test("only news that matters gets a bolt; the other headlines are still in the popup's list", () => {
+  const bars = [];
+  for (let at = et("2026-11-27T09:30:00"); at < et("2026-11-27T16:00:00"); at += 300) bars.push({ time: at });
+  const stories = [plain("Opinion piece", "2026-11-27T10:02:00"), news("Company press release", "2026-11-27T12:31:00"), plain("Another opinion", "2026-11-27T12:33:00")];
+  const markers = chartEventMarkers({ news: stories, bars, timeframe: "5m" });
+  assert.deepEqual(markers.map((marker) => [marker.time, marker.count, marker.stamps]), [[et("2026-11-27T12:30:00"), 1, [stories[1].publishedAt]]]);
+  assert.deepEqual(headlineList(stories, markers[0].days, markers[0].stamps).map((item) => item.headline), ["Company press release", "Another opinion", "Opinion piece"]);
+  // A day of ordinary headlines only: no bolt, on any timeframe.
+  assert.deepEqual(chartEventMarkers({ news: [stories[0], stories[2]], bars: [{ time: utcDay("2026-11-27") }], timeframe: "D" }), []);
 });

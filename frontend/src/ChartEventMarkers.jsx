@@ -17,7 +17,8 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { createPortal } from "react-dom";
 import { Zap } from "lucide-react";
 import {
-  chartEventMarkers, earningsCardLines, eventsUrl, headlineList, headlineStamp, headlinesUrl, logoUrl, markerLabel, moodLine, toneLabel, uncrowded,
+  chartEventMarkers, earningsCardLines, eventsSignature, eventsUrl, headlineList, headlineStamp, headlinesUrl, logoUrl, markerLabel, moodLine,
+  nextLoadDelay, toneLabel, uncrowded,
 } from "./chartEvents.js";
 import "./chartEvents.css";
 
@@ -55,35 +56,50 @@ export function ChartEventsToggle() {
 }
 
 // ---- data ----------------------------------------------------------------------------------------------------
-const NEWS_REFRESH_MS = 5 * 60 * 1000;
 const PENDING_RETRY_MS = 2500;
-const PENDING_RETRIES = 6;
 
+// Asks again every minute, so a new headline's icon appears about a minute after the news (2026-11-29). A load
+// that fails is retried within seconds (chartEvents.nextLoadDelay): before, one wrong answer was never asked
+// again and the chart kept its on/off chip with no icons.
 function useChartEvents(ticker, enabled) {
-  const [state, setState] = useState({ ticker: "", payload: null });
+  const [state, setState] = useState({ ticker: "", payload: null, signature: "" });
   useEffect(() => {
     const url = enabled ? eventsUrl(ticker) : "";
     if (!url) return undefined;
     const controller = new AbortController();
     let timer = 0;
-    let retries = 0;
-    const load = () => {
+    let failures = 0;
+    let pendingTries = 0;
+    const again = (outcome) => {
+      if (controller.signal.aborted) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(load, nextLoadDelay(outcome));
+    };
+    function load() {
       fetch(url, { signal: controller.signal })
         .then((response) => (response.ok ? response.json() : null))
         .then((body) => {
-          if (controller.signal.aborted || !body) return;
-          setState({ ticker, payload: body });
+          if (controller.signal.aborted) return;
+          if (!body || !Array.isArray(body.news)) { failures += 1; again({ ok: false, failures }); return; }
+          failures = 0;
+          const signature = eventsSignature(body);
+          // The same answer as last time keeps the same object, so nothing is redrawn.
+          setState((prev) => (prev.ticker === ticker && prev.signature === signature ? prev : { ticker, payload: body, signature }));
           // The earnings read runs in the background on the server: ask again shortly while it does.
-          const again = body.earningsPending && retries < PENDING_RETRIES;
-          if (again) retries += 1;
-          timer = window.setTimeout(load, again ? PENDING_RETRY_MS : NEWS_REFRESH_MS);
+          again({ ok: true, pending: body.earningsPending === true, pendingTries });
+          if (body.earningsPending) pendingTries += 1;
         })
-        .catch(() => {
-          if (!controller.signal.aborted) timer = window.setTimeout(load, NEWS_REFRESH_MS);
-        });
-    };
+        .catch(() => { failures += 1; again({ ok: false, failures }); });
+    }
     load();
-    return () => { controller.abort(); window.clearTimeout(timer); };
+    // Back on the app after it sat in the background (a phone pauses its timers): ask now.
+    const wake = () => {
+      if (document.visibilityState !== "visible" || controller.signal.aborted) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(load, 300);
+    };
+    document.addEventListener("visibilitychange", wake);
+    return () => { controller.abort(); window.clearTimeout(timer); document.removeEventListener("visibilitychange", wake); };
   }, [ticker, enabled]);
   return state.ticker === ticker ? state.payload : null;
 }
@@ -156,9 +172,9 @@ function Logo({ symbol }) {
 // Laid out like TradingView's "Headlines for NVDA" sheet: a grab bar, the title in the middle, the AI points in a
 // tinted box, then one run of headlines, each with its tickers' logos and time · date · source over the bold
 // headline. Added to it: each point and headline says whether it is positive or negative news for the stock.
-function NewsPopup({ ticker, payload, days, anchor, onClose }) {
+function NewsPopup({ ticker, payload, days, stamps, anchor, onClose }) {
   const bullets = useHeadlineBullets(ticker, true);
-  const list = useMemo(() => headlineList(payload?.news, days), [payload, days]);
+  const list = useMemo(() => headlineList(payload?.news, days, stamps), [payload, days, stamps]);
   // Only the headlines that lean one way are counted: a 45-day list is mostly neutral.
   const mood = moodLine(list).replace(/(^| · )\d+ neutral$/, "");
   const tones = bullets.body?.bulletTones || [];
@@ -358,14 +374,15 @@ export default function ChartEventMarkers({ symbol = "", chartApiRef, chartVersi
           data-kind="news"
           data-tone={marker.tone || "neutral"}
           data-days={marker.days.join(",")}
+          data-stamps={marker.stamps.join(",")}
           style={{ display: "none" }}
           title={markerLabel(marker, ticker)}
           aria-label={markerLabel(marker, ticker)}
           onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => openFrom(event, { type: "news", days: marker.days })}
+          onClick={(event) => openFrom(event, { type: "news", days: marker.days, stamps: marker.stamps })}
         ><Zap size={12} aria-hidden="true" /></button>))}
       </div>
-      {enabled && open?.type === "news" ? <NewsPopup ticker={ticker} payload={payload} days={open.days} anchor={open.anchor} onClose={() => setOpen(null)} /> : null}
+      {enabled && open?.type === "news" ? <NewsPopup ticker={ticker} payload={payload} days={open.days} stamps={open.stamps} anchor={open.anchor} onClose={() => setOpen(null)} /> : null}
       {enabled && open?.type === "earnings" ? <EarningsPopup ticker={ticker} report={open.report} anchor={open.anchor} onClose={() => setOpen(null)} /> : null}
     </>
   );

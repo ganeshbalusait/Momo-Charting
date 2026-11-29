@@ -2,6 +2,18 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-11-29T08:40:01-05:00",
+      "heading": "Chart news: fewer bolts, only news that matters, at the time it came out",
+      "items": [
+        "A bolt under a candle now means news that matters: a headline that is clearly positive (green) or negative (red) for the stock, the company's own press release, or an SEC 8-K. Ordinary articles and opinion pieces no longer get a bolt. On NVDA's last session that is 4 bolts for the whole day instead of a row of them.",
+        "Each bolt sits on the candle of the time the news came out, on every timeframe. Before, a busy stock only kept its latest evening headlines, so a 5-minute chart had bolts bunched after the close and none during the day.",
+        "Tap a bolt: that candle's headlines are first in the list, then the rest of that day, then everything else. The ordinary headlines are all still in the list.",
+        "A new headline's bolt appears about a minute after the news (it was up to five minutes).",
+        "Fixed: a chart could show the small on/off bolt chip and no bolts at all. If the first read of the news failed (a weak phone signal, the server restarting) it was never tried again. It is now retried within seconds, and again when you come back to the app.",
+        "Good to know: other companies' press releases that only mention the stock, and law-firm lawsuit adverts, do not get a bolt. Positive / negative still comes from the app's own free news reader, which can misread a headline, and it describes the news, not where the price goes next."
+      ]
+    },
+    {
       "at": "2026-11-29T02:33:16-05:00",
       "heading": "Chart news: SEC filings in plain words",
       "items": [
