@@ -355,6 +355,27 @@ def test_no_earnings_because_a_provider_failed_is_an_error_not_an_answer():
         chart_events.fetch_earnings("GOOG", request, fmp_key="k1", finnhub_key="k2", today=date(2026, 11, 28))
 
 
+def test_an_answer_from_one_provider_is_shown_but_asked_again_soon():
+    """2026-11-29: FMP was out of calls (429) for the evening. Finnhub's rows were shown, but kept as the full
+    answer for 12 hours, so the next morning's charts missed FMP's past reports until midday."""
+    def request(url):
+        if "financialmodelingprep" in url:
+            raise OSError("429")
+        return {"earningsCalendar": [{"symbol": "NVDA", "date": "2027-02-23", "hour": "amc", "epsEstimate": 2.9}]}
+
+    calls = []
+
+    def fetch(symbol):
+        calls.append(symbol)
+        return chart_events.fetch_earnings(symbol, request, fmp_key="k1", finnhub_key="k2", today=date(2026, 11, 29))
+
+    book = chart_events.EarningsBook(fetch, ttl=3600, wait=2.0, error_ttl=0.0)
+    first = book.get("NVDA")
+    assert [row["date"] for row in first["rows"]] == ["2027-02-23"] and "FMP" in first["error"]
+    book.get("NVDA")
+    assert len(calls) == 2  # asked again after the short error wait, not 12 hours
+
+
 def test_fetch_earnings_reads_both_sources_and_survives_one_failing():
     asked = []
 

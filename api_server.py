@@ -11262,11 +11262,7 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
         """The chart's earnings rows for one ticker: {"rows", "pending", "error"} (the same book the icons use)."""
         import chart_events
 
-        book = self.__dict__.get("_chart_earnings_book")
-        if book is None:
-            book = chart_events.EarningsBook(lambda name: self._chart_earnings_fetch(name))
-            self.__dict__["_chart_earnings_book"] = book
-        return book.get(chart_events.clean_symbol(symbol))
+        return self._earnings_book_for_chart().get(chart_events.clean_symbol(symbol))
 
     def _chart_financials_fetch(self, symbol: str) -> list[dict]:
         import chart_financials
@@ -11280,7 +11276,8 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             # An outage is not "this company has no reports": raising makes the financials
             # book keep the failure for its short wait (5 minutes) instead of keeping a table
             # with no report dates and no quarters to come for 12 hours (2026-11-29 review).
-            if answer.get("error"):
+            # One provider's rows (the other failed) are shown as before.
+            if answer.get("error") and not answer.get("rows"):
                 raise OSError(f"the earnings rows could not be read: {answer['error']}")
             if answer.get("pending"):
                 raise OSError("the earnings rows are still being read")

@@ -226,6 +226,14 @@ def merge_earnings(fmp_rows: object, finnhub_rows: object, *, today: date, symbo
     return out
 
 
+class EarningsRows(list):
+    """Earnings rows from only one of the two providers: ``error`` names the one that failed."""
+
+    def __init__(self, rows: list, *, error: str = "") -> None:
+        super().__init__(rows)
+        self.error = error
+
+
 def fetch_earnings(
     symbol: str,
     request: Callable[[str], Any],
@@ -275,6 +283,9 @@ def fetch_earnings(
     if errors and not rows:
         # One provider failed and the other had nothing: that is not "no earnings" (it was kept 12 hours).
         raise OSError("; ".join(errors))
+    if errors:
+        # One provider's answer: shown, but asked again soon rather than kept for 12 hours.
+        return EarningsRows(rows, error="; ".join(errors))
     return rows
 
 
@@ -313,13 +324,15 @@ class EarningsBook:
         error = ""
         try:
             answer = (fetch or self._fetch)(ticker)
-            rows = answer if isinstance(answer, list) else []
+            rows = list(answer) if isinstance(answer, list) else []
+            error = str(getattr(answer, "error", "") or "")
         except Exception as exc:  # noqa: BLE001 - the chart shows no icons, never an error page
             error = f"{type(exc).__name__}: {exc}"
         with self._lock:
             before = self._entries.get(ticker)
-            if error and before is not None and before[1]:
-                # A rate limit or an outage must not wipe the earnings already on the chart.
+            if error and before is not None and before[1] and len(rows) < len(before[1]):
+                # A rate limit or an outage must not wipe the earnings already on the chart (one provider's
+                # rows replace them only when they are at least as many).
                 rows, partial = list(before[1]), before[3]
             self._entries[ticker] = (time.monotonic(), rows, error, partial)
             self._building.pop(ticker, None)
