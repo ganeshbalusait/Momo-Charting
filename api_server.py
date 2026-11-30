@@ -10998,6 +10998,17 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             return entry[1]
         return self._chart_news_build(ticker)
 
+    def _chart_news_warm(self, delay: float = 45.0) -> None:
+        """One headline read shortly after a restart. The first read loads the
+        news reader (up to 40 s); without this it was the trader's first tap
+        that waited, with the popup on "Loading the headlines"."""
+        try:
+            if delay > 0:
+                time.sleep(delay)
+            self.chart_news_rows("SPY")
+        except Exception:  # noqa: BLE001 - a warm-up must never break anything
+            pass
+
     def _chart_news_build(self, ticker: str) -> list[dict]:
         """Read and tag one ticker's stored headlines, and keep the result."""
         import chart_events
@@ -11846,6 +11857,8 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             name="momx-board-prewarm",
             daemon=True,
         ).start()
+        # The chart's news popup: load the news reader now, not on the trader's first tap.
+        threading.Thread(target=self._chart_news_warm, name="chart-news-warm", daemon=True).start()
 
     def _morning_briefing_loop(self) -> None:
         """Rebuild the morning briefing every 5 minutes, 05:30-09:35 ET.

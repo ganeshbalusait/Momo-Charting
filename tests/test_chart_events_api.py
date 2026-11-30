@@ -428,3 +428,15 @@ def test_one_report_to_come_dated_by_two_providers_days_apart_is_one_icon(monkey
     assert [(row["date"], row["timingCode"], row["fiscalQuarter"], row["epsEstimate"], row["upcoming"]) for row in body["earnings"]] == [
         ("2026-10-13", "tbd", None, 4.14, False), ("2099-01-25", "amc", 4, 2.28, True), ("2099-04-19", "tbd", 1, 8.2565, True),
     ]
+
+
+def test_the_news_reader_is_warmed_after_a_restart_so_the_first_tap_is_not_the_slow_one(monkeypatch):
+    # 2026-11-29, Ganesh: "I don't see news" - the popup sat on "Loading the headlines" because his
+    # tap was the first headline read since the restart (the reader takes up to 40 s to load).
+    asked = []
+    monkeypatch.setattr(api_server.DashboardState, "chart_news_rows", lambda self, symbol: asked.append(symbol) or [])
+    api_server.STATE._chart_news_warm(delay=0)
+    assert asked == ["SPY"]
+    # A failing read must never take the warm-up thread's caller down.
+    monkeypatch.setattr(api_server.DashboardState, "chart_news_rows", lambda self, symbol: 1 / 0)
+    api_server.STATE._chart_news_warm(delay=0)
