@@ -59,6 +59,32 @@ def test_new_headline_is_judged_once_and_attached(tmp_path):
     assert third["feed"][0]["jev"]["label"] == "bullish"
 
 
+def test_slow_per_headline_checks_run_outside_the_shared_lock(tmp_path, monkeypatch):
+    # 2026-11-30, Ganesh's FDX headlines sheet said "Loading the headlines..." for over a minute: every chart,
+    # the MomX news column and the watchlist warm-up queued on this one lock while each of them ran the
+    # "is it about this ticker" check on hundreds of headlines inside it.
+    import news_jev
+
+    j = judge(tmp_path, FakeApi())
+    held = []
+    real_off_topic, real_shown = news_jev.off_topic, news_jev.shown_reading
+
+    def off_topic(it):
+        held.append(("off_topic", j._lock.locked()))
+        return real_off_topic(it)
+
+    def shown_reading(reading, it):
+        held.append(("shown", j._lock.locked()))
+        return real_shown(reading, it)
+
+    monkeypatch.setattr(news_jev, "off_topic", off_topic)
+    monkeypatch.setattr(news_jev, "shown_reading", shown_reading)
+    j.annotate({"feed": [item()]})                     # judged, then read back below
+    j.annotate({"feed": [item(), item(url="https://x/2", headline="Innodata wins contract")]})
+    assert {kind for kind, _ in held} == {"off_topic", "shown"}
+    assert not any(locked for _, locked in held), held
+
+
 def test_old_headlines_and_no_key_send_nothing(tmp_path):
     api = FakeApi()
     j = judge(tmp_path, api)

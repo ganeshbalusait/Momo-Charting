@@ -273,6 +273,48 @@ def test_the_chart_is_told_the_news_reader_is_still_reading_and_gets_the_bolts_s
     ]
 
 
+def test_one_tickers_slow_headline_checks_do_not_hold_up_another_chart(earnings_sources, monkeypatch, tmp_path):
+    """2026-11-30, Ganesh's FDX sheet said "Loading the headlines..." for over a minute: the real news reader
+    ran its per-headline checks inside the lock every chart shares, so charts waited on each other."""
+    import threading
+
+    import news_jev
+    from http_client import ApiClient
+
+    slow, quick = "ZSLW", "ZQCK"  # tickers of their own: the scratch database is shared by the tests
+    api_server.STATE._momx_news().repository.log_catalysts([
+        {"symbol": slow, "headline": f"Zslw story {n}", "source": "Benzinga",
+         "url": f"https://example.com/zslw-{n}", "published_at": stamp(0.1 + n / 100)} for n in range(4)
+    ] + [{"symbol": quick, "headline": "Zqck quick story", "source": "Benzinga",
+          "url": "https://example.com/zqck-quick", "published_at": stamp(0.1)}])
+    monkeypatch.setenv("AGX_JEV_NEWS", "1")
+    reader = news_jev.JevNewsJudge(tmp_path / "jev.json", key="test-only-not-a-key", post=lambda body, key: {},
+                                   background=True, clock=time.time)
+    reader._start = lambda: None  # nothing is sent to the AI service; the headlines just stay queued
+    monkeypatch.setattr(api_server.STATE, "momx_jev_judge", reader, raising=False)
+    real = news_jev.off_topic
+    entered = threading.Event()
+
+    def off_topic(item):
+        if item.get("symbol") == slow:
+            entered.set()
+            time.sleep(0.5)  # a slow check on each of this ticker's headlines: 2 s in all
+        return real(item)
+
+    monkeypatch.setattr(news_jev, "off_topic", off_topic)
+    with running_api() as api:
+        other = ApiClient(api.base_url)
+        busy = threading.Thread(target=lambda: other.get(f"/api/chart-events?symbol={slow}"))
+        busy.start()
+        assert entered.wait(10)
+        started = time.monotonic()
+        status, body = api.get(f"/api/chart-events?symbol={quick}")
+        took = time.monotonic() - started
+        busy.join(15)
+    assert status == 200 and [item["headline"] for item in body["news"]] == ["Zqck quick story"]
+    assert took < 1.0, f"the chart waited {took:.1f} s on another ticker's headlines"
+
+
 def test_a_ticker_finnhub_files_under_another_listing_gets_its_e_icon(monkeypatch):
     """2026-11-29 sweep: GOOG came back as GOOGL's rows, and FMP was out of calls (429): no E icon for 12 h."""
     def request(url):

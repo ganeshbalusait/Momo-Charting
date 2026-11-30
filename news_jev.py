@@ -191,27 +191,38 @@ class JevNewsJudge:
             items += [x for x in (payload.get("latest") or {}).values() if isinstance(x, dict)]
             now = datetime.fromtimestamp(self._clock(), timezone.utc)
             fresh = []
+            # The lock covers only the look-ups. The per-headline checks (shown_reading, off_topic: a few regex
+            # searches each, hundreds of headlines per chart) run outside it: every chart, the MomX news column
+            # and the watchlist warm-up share this reader, and they queued on the lock for over a minute
+            # (2026-11-30, FDX's headlines sheet stuck on "Loading the headlines...").
+            keys = [self._cache_key(it) for it in items]
             with self._lock:
-                for it in items:
-                    k = self._cache_key(it)
-                    got = self._cache.get(k)
-                    if got and got.get("qv") != QUESTION_VERSION:
-                        recent = _published(it)
-                        if recent is not None and now - recent <= timedelta(hours=JUDGE_WINDOW_HOURS) and self.enabled:
-                            got = None          # an older wording: ask again (below)
-                    if got:
-                        it["jev"] = shown_reading(got, it)
-                        continue
-                    why = off_topic(it)
-                    if why:
-                        # Not about this ticker: no Jev call, no ▲ / ▼ (2026-10-10).
-                        it["jev"] = {"label": "not_important", "p": None, "why": why, "offTopic": True}
-                        continue
-                    pub = _published(it)
-                    if (self._can_queue() and k not in self._queued and k not in self._failed and pub is not None
-                            and now - pub <= timedelta(hours=JUDGE_WINDOW_HOURS)):
-                        self._queued.add(k)
-                        fresh.append((k, it))
+                found = [self._cache.get(k) for k in keys]
+            unread = []
+            for k, it, got in zip(keys, items, found):
+                if got and got.get("qv") != QUESTION_VERSION:
+                    recent = _published(it)
+                    if recent is not None and now - recent <= timedelta(hours=JUDGE_WINDOW_HOURS) and self.enabled:
+                        got = None          # an older wording: ask again (below)
+                if got:
+                    it["jev"] = shown_reading(got, it)
+                    continue
+                why = off_topic(it)
+                if why:
+                    # Not about this ticker: no Jev call, no ▲ / ▼ (2026-10-10).
+                    it["jev"] = {"label": "not_important", "p": None, "why": why, "offTopic": True}
+                    continue
+                pub = _published(it)
+                if pub is not None and now - pub <= timedelta(hours=JUDGE_WINDOW_HOURS):
+                    unread.append((k, it))
+            if unread:
+                with self._lock:
+                    for k, it in unread:
+                        if not self._can_queue():   # checked per headline: the local reader caps its queue
+                            break
+                        if k not in self._queued and k not in self._failed:
+                            self._queued.add(k)
+                            fresh.append((k, it))
             for k, it in fresh:
                 self._queue.put((k, {"ticker": str(it.get("symbol") or "").upper(),
                                      "headline": str(it.get("headline") or ""),
