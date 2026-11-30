@@ -411,6 +411,18 @@ def test_fetch_earnings_adds_the_sec_reports_fmp_did_not_give():
     assert [(r["date"], r["timingCode"], r["epsActual"], r["upcoming"]) for r in rows] == [
         ("2026-10-28", "amc", 2.87, False), ("2027-02-02", "amc", None, True),
     ]
+    # Finnhub's calendar often names the latest report too (LITE that evening): the earlier ones still come from the SEC.
+    def with_latest(url):
+        answer = request(url)
+        if isinstance(answer, dict):
+            answer["earningsCalendar"].append({"symbol": "GOOGL", "date": "2026-10-28", "hour": "amc", "epsActual": 2.87})
+        return answer
+
+    older = past + [{"symbol": "GOOGL", "date": "2026-07-22", "hour": "amc", "quarter": 2, "year": 2026, "epsActual": 2.31}]
+    rows = chart_events.fetch_earnings(
+        "GOOGL", with_latest, fmp_key="k1", finnhub_key="k2", today=date(2026, 11, 29), past_reports=lambda: older,
+    )
+    assert [r["date"] for r in rows] == ["2026-07-22", "2026-10-28", "2027-02-02"]
     # A failing SEC read never costs the rest.
     def broken():
         raise OSError("SEC down")

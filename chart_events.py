@@ -353,7 +353,9 @@ def fetch_earnings(
         raise OSError("; ".join(errors))
     rows = merge_earnings(fmp_rows, finnhub_rows, today=today, symbol=ticker)
     # Only for a company with a report to come: a fund or an index never reports, so no SEC call for it.
-    if past_reports is not None and rows and not any(not row.get("upcoming") for row in rows):
+    # FMP gave nothing (out of calls, or a company its free plan does not cover): Finnhub's calendar alone names
+    # the latest report at most (LITE that evening), so the earlier ones come from the SEC.
+    if past_reports is not None and rows and (not fmp_rows or not any(not row.get("upcoming") for row in rows)):
         try:
             past = past_reports()
         except Exception:  # noqa: BLE001 - the SEC being slow never costs the providers' rows

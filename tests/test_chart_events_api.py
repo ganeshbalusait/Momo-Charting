@@ -34,6 +34,8 @@ def clean(monkeypatch):
     for name in ("_chart_news_cache", "_chart_news_building", "_chart_earnings_book", "_chart_tone_book"):
         api_server.STATE.__dict__.pop(name, None)
     monkeypatch.setattr(api_server.STATE, "momx_jev_judge", QuietReader(), raising=False)
+    # The SEC leaves the PC: no filings unless a test gives some.
+    monkeypatch.setattr(api_server.DashboardState, "_sec_submissions", lambda self, symbol: None)
     monkeypatch.setenv("FMP_API_KEY", "test-only-not-a-key")
     monkeypatch.setenv("FINNHUB_API_KEY", "test-only-not-a-key")
     yield
