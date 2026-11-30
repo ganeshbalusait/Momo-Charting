@@ -186,8 +186,9 @@ async function openRoiCard(chart) {
   const roiButton = chart.locator("button.oi-finder-chart-roi");
   const roi = chart.locator('[data-testid="chart-project-roi"]');
   if (!(await roi.isVisible())) {
-    if ((await roiButton.getAttribute("aria-pressed")) === "true") await chart.locator('button.oi-finder-chart-roi-side[aria-pressed="true"]').click();
-    else await roiButton.click();
+    // ROI is a plain on/off switch (2026-11-30): the lit side (desktop) or C (phone) opens the card.
+    if ((await roiButton.getAttribute("aria-pressed")) !== "true") await roiButton.click();
+    await chart.locator('button.oi-finder-chart-roi-side[aria-pressed="true"]:visible, button.oi-finder-chart-roi-cycle:visible').first().click();
   }
   await roi.waitFor({ state: "visible", timeout: 30_000 });
   await roi.locator(".chart-project-roi-title").waitFor({ state: "visible", timeout: 120_000 });
