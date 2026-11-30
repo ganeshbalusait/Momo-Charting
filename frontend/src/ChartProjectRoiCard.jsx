@@ -24,6 +24,7 @@ import ChartTimeMachine, { CHART_SHOW_OPTIONS, chartShowOf, useTimeMachine } fro
 import { chartPlanLines } from "./chartTimeMachine.js";
 import { roiAutoNote, roiAutoSide, roiNextView, roiViewOf } from "./chartRoiAutoSide.js";
 import { freshRoiPlan, readRoiCarry, roiCarryFrom, roiCarryFromPlans, roiPlanOnArrival, writeRoiCarry } from "./chartRoiCarry.js";
+import TradeCheck from "./TradeCheck.jsx";
 
 // One copy of the saved plans for the whole page. Every chart panel showing
 // the same ticker (multi-chart, big screen, the maximized chart) reads and
@@ -96,6 +97,8 @@ export default function ChartProjectRoiCard({
   // The phone's Odds button opens this card itself (2026-11-15: "I don't see
   // in phone" - the phone toolbar has no way to open the card once ROI is on).
   const [selfOpen, setSelfOpen] = useState(false);
+  // Size & check (2026-11-30): how many contracts fit his own limits, and the check list.
+  const [checkOpen, setCheckOpen] = useState(false);
   const shown = open || selfOpen;
   const closeCard = () => { setSelfOpen(false); onClose?.(); };
 
@@ -450,9 +453,21 @@ export default function ChartProjectRoiCard({
           scrolls the card on a phone, taking the top × out of view. */}
       <footer className="chart-project-roi-foot">
         <button type="button" className="chart-project-roi-delete" onClick={deletePlan}>Delete</button>
+        {result.ready && result.contract ? <button type="button" className="tc-open" data-testid="chart-roi-size-check" onClick={() => setCheckOpen(true)}>Size &amp; check</button> : null}
         <button type="button" className="chart-project-roi-done" aria-label="Close the ROI card (lines stay on the chart)" onClick={closeCard}>Close</button>
       </footer>
-    </aside></>
+    </aside>
+    <TradeCheck
+      open={checkOpen}
+      onClose={() => setCheckOpen(false)}
+      spot={Number(spot) > 0 ? Number(spot) : null}
+      contract={result.ready && result.contract ? {
+        symbol: ticker, label: contractName, side: result.side, expiry: result.expiry,
+        bid: Number(result.contract.bid) > 0 ? Number(result.contract.bid) : null,
+        ask: Number(result.contract.ask) > 0 ? Number(result.contract.ask) : null,
+        entry: result.entry, stop: result.stopPremium, stopStock: result.stopStock || null,
+      } : null}
+    /></>
   );
 }
 

@@ -1,0 +1,91 @@
+/* Size & check (2026-11-30). A sheet over the page: full screen on a phone, a 440 px panel on the
+   right on a wide screen. Dark only, phone first, buttons at least 44 px, no text under 12 px.
+   Every class starts with tc- and every rule sits under .tc-backdrop, so nothing here touches
+   another page; it is rendered into document.body, outside the app shell's restyle rules. */
+.tc-backdrop { position: fixed; inset: 0; z-index: 4000; background: rgba(3, 6, 14, 0.62); display: flex; justify-content: flex-end;
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
+.tc-backdrop .tc { --tc-bg: #070c18; --tc-card: #121a2a; --tc-well: #0b1322; --tc-line: #1f2a40; --tc-edge: #33415c; --tc-fg: #eef2f8;
+  --tc-mute: #a9b4c8; --tc-up: #5eead4; --tc-down: #f9a8d4; --tc-warn: #fbbf24; --tc-accent: #7dd3fc; --tc-pick: #24324d;
+  box-sizing: border-box; width: 440px; max-width: 100%; height: 100%; overflow-y: auto; overscroll-behavior: contain;
+  background: var(--tc-bg); color: var(--tc-fg); font-size: 15px; line-height: 1.45; text-align: left;
+  padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(24px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+  display: flex; flex-direction: column; gap: 14px; box-shadow: -12px 0 40px rgba(0, 0, 0, 0.45); }
+.tc-backdrop .tc *, .tc-backdrop .tc *::before, .tc-backdrop .tc *::after { box-sizing: border-box; }
+.tc-backdrop .tc h2, .tc-backdrop .tc p, .tc-backdrop .tc ul, .tc-backdrop .tc li, .tc-backdrop .tc fieldset, .tc-backdrop .tc legend { margin: 0; padding: 0; }
+.tc-backdrop .tc ul { list-style: none; }
+.tc-backdrop .tc button { font: inherit; color: inherit; cursor: pointer; margin: 0; text-transform: none; letter-spacing: normal; box-shadow: none; }
+.tc-backdrop .tc button:disabled { cursor: default; opacity: 0.55; }
+.tc-backdrop .tc button:focus-visible, .tc-backdrop .tc input:focus-visible { outline: 2px solid var(--tc-accent); outline-offset: 2px; }
+.tc-backdrop .tc b { font-weight: 700; }
+.tc-backdrop .tc .tc-mute { color: var(--tc-mute); font-size: 13px; }
+.tc-backdrop .tc .tc-center { text-align: center; }
+.tc-backdrop .tc .is-down { color: var(--tc-down); }
+.tc-backdrop .tc .is-up { color: var(--tc-up); }
+
+.tc-backdrop .tc-top { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.tc-backdrop .tc-top h2 { flex: 1 1 auto; font-size: 18px; font-weight: 700; }
+.tc-backdrop .tc-icon { width: 44px; height: 44px; flex: 0 0 44px; border: 0; border-radius: 12px; background: var(--tc-card); display: flex; align-items: center; justify-content: center; }
+
+.tc-backdrop .tc-seg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px; background: var(--tc-card); border-radius: 14px; }
+.tc-backdrop .tc-seg button { min-height: 44px; padding: 0 4px; border: 0; border-radius: 10px; background: transparent; color: var(--tc-mute); font-weight: 600; font-size: 14px; line-height: 1.2; }
+.tc-backdrop .tc-seg button[aria-pressed="true"] { background: var(--tc-pick); color: var(--tc-fg); }
+
+.tc-backdrop .tc-body, .tc-backdrop .tc-limits { display: flex; flex-direction: column; gap: 14px; }
+.tc-backdrop .tc-card { background: var(--tc-card); border: 0; border-radius: 18px; padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.tc-backdrop .tc-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.tc-backdrop .tc-contract { font-size: 20px; }
+.tc-backdrop .tc-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.tc-backdrop .tc-field, .tc-backdrop .tc-fields label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--tc-mute); min-width: 0; }
+.tc-backdrop .tc input { min-height: 44px; width: 100%; border: 1px solid var(--tc-edge); border-radius: 12px; background: var(--tc-well); color: var(--tc-fg);
+  font: inherit; font-size: 16px; padding: 0 12px; font-variant-numeric: tabular-nums; }
+.tc-backdrop .tc-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.tc-backdrop .tc legend { font-size: 15px; font-weight: 600; padding-bottom: 4px; }
+
+.tc-backdrop .tc-big { display: flex; align-items: baseline; gap: 10px; }
+.tc-backdrop .tc-big b { font-size: 48px; letter-spacing: -0.02em; line-height: 1; font-variant-numeric: tabular-nums; }
+.tc-backdrop .tc-big span { font-size: 20px; font-weight: 600; }
+.tc-backdrop .tc-well { background: var(--tc-well); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
+.tc-backdrop .tc-well span { font-size: 12px; color: var(--tc-mute); }
+.tc-backdrop .tc-well b { font-size: 17px; font-variant-numeric: tabular-nums; }
+
+.tc-backdrop .tc-limits-list { padding: 6px 18px; gap: 0; }
+.tc-backdrop .tc-limits-list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 56px; border-bottom: 1px solid var(--tc-line); }
+.tc-backdrop .tc-limits-list li:last-child { border-bottom: 0; }
+.tc-backdrop .tc-limits-list li > span:first-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tc-backdrop .tc-limits-list li > span:first-child b { font-size: 14px; font-weight: 600; }
+.tc-backdrop .tc-limits-list li > span:first-child .tc-mute { font-size: 12px; }
+.tc-backdrop .tc-count { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--tc-mute); white-space: nowrap; }
+.tc-backdrop li[data-decides="yes"] .tc-count { color: var(--tc-fg); }
+.tc-backdrop .tc-count em { font-style: normal; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; color: #06121f; background: var(--tc-accent); border-radius: 999px; padding: 3px 8px; }
+
+.tc-backdrop .tc-btn { min-height: 46px; border: 1px solid var(--tc-edge); border-radius: 999px; background: transparent; font-weight: 600; font-size: 15px; padding: 0 14px; }
+.tc-backdrop .tc-btn.is-main { border: 0; background: var(--tc-accent); color: #06121f; font-weight: 700; }
+
+.tc-backdrop .tc-headline { font-size: 24px; line-height: 1.2; }
+.tc-backdrop .tc-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.tc-backdrop .tc-badge { display: inline-block; flex-shrink: 0; text-align: center; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; border-radius: 999px; padding: 4px 10px; white-space: nowrap; }
+.tc-backdrop .tc-badge.is-ok, .tc-backdrop .tc-check.is-ok .tc-badge { color: #06121f; background: var(--tc-up); }
+.tc-backdrop .tc-badge.is-read, .tc-backdrop .tc-check.is-read .tc-badge { color: #1a1203; background: var(--tc-warn); }
+.tc-backdrop .tc-badge.is-stop, .tc-backdrop .tc-check.is-stop .tc-badge { color: #2a0716; background: var(--tc-down); }
+.tc-backdrop .tc-checks { padding: 4px 18px; gap: 0; }
+.tc-backdrop .tc-check { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-bottom: 1px solid var(--tc-line); }
+.tc-backdrop .tc-check:last-child { border-bottom: 0; }
+.tc-backdrop .tc-check .tc-badge { width: 52px; padding: 4px 0; }
+.tc-backdrop .tc-check-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.tc-backdrop .tc-check-body b { font-size: 14px; font-weight: 600; }
+.tc-backdrop .tc-check-body span { font-size: 13px; color: var(--tc-mute); }
+
+.tc-backdrop .tc-stopcard { background: #2a1222; border: 1px solid #7a2a55; border-radius: 18px; padding: 16px 18px; display: flex; flex-direction: column; gap: 8px; color: #f5d0e3; font-size: 14px; }
+.tc-backdrop .tc-stopcard > b { font-size: 20px; color: var(--tc-fg); line-height: 1.2; }
+.tc-backdrop .tc-stopcard .tc-badge { align-self: flex-start; }
+.tc-backdrop .tc-today li { display: flex; justify-content: space-between; gap: 8px; min-height: 36px; align-items: center; border-top: 1px solid #5a2444; color: var(--tc-fg); }
+
+.tc-backdrop .tc-error { color: var(--tc-down); font-size: 14px; }
+
+/* The ROI card and My Trading buttons that open the sheet. */
+.tc-open { min-height: 36px; padding: 0 12px; border: 1px solid #33415c; border-radius: 999px; background: transparent; color: #eef2f8; font: 600 13px/1 Inter, system-ui, sans-serif; cursor: pointer; }
+
+@media (max-width: 520px) {
+  .tc-backdrop .tc { width: 100%; box-shadow: none; }
+  .tc-backdrop .tc-open { min-height: 44px; }
+}

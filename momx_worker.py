@@ -488,6 +488,18 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._json(HTTPStatus.OK, _ba.snapshot())
                 return
+            if path == "/api/momx-scanner/trade-check":
+                # Size & check (2026-11-30): his limits, today's closed P&L from the saved Schwab fills,
+                # earnings, IV rank, market day and today's plans. Saved files only - admin only.
+                if not viewer_is_admin(self.headers.get("X-AGX-User")):
+                    self._json(HTTPStatus.FORBIDDEN, {"error": "admin only"})
+                    return
+                from momx import trade_check
+                try:
+                    self._json(HTTPStatus.OK, trade_check.build(query.get("symbol", [""])[0]))
+                except trade_check.CheckError as exc:
+                    self._json(HTTPStatus(exc.status), {"ok": False, "error": exc.message})
+                return
             if path == "/api/momx-scanner/paper-mirror":
                 # Alpaca PAPER fills of the Jev BOT trades (2026-10-16) - admin only.
                 if not viewer_is_admin(self.headers.get("X-AGX-User")):
@@ -829,6 +841,26 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self._json(HTTPStatus.OK, {"ok": True, "account": _ba_account})
                 return
+            if path in ("/api/momx-scanner/trade-check/limits", "/api/momx-scanner/trade-check/limits/reset",
+                        "/api/momx-scanner/trade-check/plan"):
+                # Size & check (2026-11-30): save his limits, reset them, or save a plan. Bookkeeping
+                # only: no order is placed, changed or cancelled. Admin only, re-checked here.
+                if not viewer_is_admin(self.headers.get("X-AGX-User")):
+                    self._json(HTTPStatus.FORBIDDEN, {"error": "admin only"})
+                    return
+                from momx import trade_check
+                if not isinstance(body, dict):
+                    body = {}                     # a list or a bare string: the 400 below explains
+                try:
+                    if path.endswith("/reset"):
+                        self._json(HTTPStatus.OK, {"ok": True, "limits": trade_check.reset_limits()})
+                    elif path.endswith("/limits"):
+                        self._json(HTTPStatus.OK, {"ok": True, "limits": trade_check.save_limits(body.get("limits"))})
+                    else:
+                        self._json(HTTPStatus.OK, {"ok": True, "plan": trade_check.save_plan(body)})
+                except trade_check.CheckError as exc:
+                    self._json(HTTPStatus(exc.status), {"ok": False, "error": exc.message})
+                return
             if path == "/api/momx-scanner/paper-control":
                 # Scorecard buttons (2026-11-09, his "Yes" + "stuck orders give
                 # me button to remove"): pause / resume one paper account's NEW
@@ -1011,6 +1043,14 @@ def main() -> int:
         bot_accounts.start(Path(ARTIFACTS_DIR) / "momx_bot_accounts")
     except Exception as exc:  # noqa: BLE001 - the scanner must start regardless
         print(f"[bot-accounts] not started: {type(exc).__name__}: {exc}", flush=True)
+    # Size & check daily-limit phone alert (2026-11-30): one ntfy push a day when today's closed
+    # P&L from the saved Schwab fills reaches his daily loss limit. Reads saved files only;
+    # never blocks or places a trade. Off with AGX_TRADE_CHECK_ALERT=0.
+    try:
+        from momx import trade_check
+        trade_check.start(viewer_is_admin)
+    except Exception as exc:  # noqa: BLE001 - the scanner must start regardless
+        print(f"[trade-check-alert] not started: {type(exc).__name__}: {exc}", flush=True)
     # Shadow AI filter (2026-10-17): scores every Bot trade, retrains nightly
     # after 16:40 ET in its own low-priority process, grades itself walk-forward.
     # Places no orders.

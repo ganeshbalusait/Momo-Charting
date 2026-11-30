@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import "./myTrading.css";
+import TradeCheck from "./TradeCheck.jsx";
 import {
   MY_TABLES, MY_TRADING_PERIODS, MY_TRADING_PERIOD_KEY, MY_TRADING_REFRESH_URL, TOO_FEW_LINE,
   basisLine, emptyLine, hasTrades, myEvents, myExecution, myHabits, mySchwab, myTable, myTiles, myTradingUrl, myVersus, myVersusBasis,
@@ -99,6 +100,8 @@ export default function MyTradingPanel() {
   const [state, setState] = useState({ doc: null, loading: true, error: "" });
   const [reloadKey, setReloadKey] = useState(0);
   const [refresh, setRefresh] = useState({ busy: false, reply: null });
+  // Size & check (2026-11-30): his limits, today's loss and the check list, for a typed trade.
+  const [checkOpen, setCheckOpen] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -153,10 +156,12 @@ export default function MyTradingPanel() {
 
   return (
     <div className="mt" data-testid="my-trading">
+      <TradeCheck open={checkOpen} onClose={() => setCheckOpen(false)} />
       <header className="mt-head">
         <div className="mt-title">
           <h2>My Trading</h2>
           <p className="mt-note">Your real Schwab option trades, read-only. {period}.</p>
+          <button type="button" className="tc-open" data-testid="my-trading-size-check" onClick={() => setCheckOpen(true)}>Size &amp; check</button>
         </div>
         <div className="mt-periods" role="group" aria-label="Period">
           {MY_TRADING_PERIODS.map((n) => (
