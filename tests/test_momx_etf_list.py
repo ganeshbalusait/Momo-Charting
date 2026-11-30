@@ -28,6 +28,34 @@ def test_official_flag_not_the_industry_label(tmp_path, monkeypatch):
     assert etf_list.is_etf("ZZZQ") is None          # not listed = unknown, not excluded
 
 
+def test_the_list_file_is_not_checked_on_disk_for_every_headline(tmp_path, monkeypatch):
+    """2026-11-30: a chart's headlines ran off_topic on each of hundreds of headlines, and each call checked the
+    list's file on disk twice (security_name, is_etf): about 3 s of PLTR's chart load."""
+    seeded(tmp_path, monkeypatch)
+    from pathlib import Path
+
+    checks = []
+    real_stat = Path.stat
+
+    def counted(self, *args, **kwargs):
+        if self.name == "etf.json":
+            checks.append(1)
+        return real_stat(self, *args, **kwargs)
+
+    assert etf_list.is_etf("IBIT") is True                     # loaded once
+    monkeypatch.setattr(Path, "stat", counted)
+    for _ in range(500):
+        assert etf_list.security_name("AAPL") == "Apple Inc. - Common Stock" and etf_list.is_etf("AAPL") is False
+    assert len(checks) <= 1
+
+
+def test_a_new_download_is_used_at_once(tmp_path, monkeypatch):
+    seeded(tmp_path, monkeypatch)
+    assert etf_list.is_etf("NEWX") is None
+    assert etf_list.refresh(fetch=lambda url: (NASDAQ + "NEWX|New Fund ETF|G|N|N|100|Y|N\n") if "nasdaqlisted" in url else OTHER)
+    assert etf_list.is_etf("NEWX") is True
+
+
 def test_a_bad_download_keeps_the_old_copy(tmp_path, monkeypatch):
     seeded(tmp_path, monkeypatch)
     assert etf_list.refresh(fetch=lambda url: "<html>error</html>") is False

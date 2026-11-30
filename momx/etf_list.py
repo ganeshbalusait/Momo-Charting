@@ -75,8 +75,19 @@ def security_name(symbol: Any) -> str | None:
         return _CACHE["names"].get(str(symbol or "").strip().upper())
 
 
+#: How often the list's file is looked at on disk. A chart's headlines call security_name and is_etf for each of
+#: hundreds of headlines; a disk check on every call cost about 3 s of PLTR's chart load (2026-11-30). The list
+#: is downloaded once a week, and refresh() below resets this so a new download is used at once.
+CHECK_EVERY_SECONDS = 30.0
+_CHECKED = {"path": None, "at": 0.0}
+
+
 def _load() -> tuple[frozenset, frozenset]:
     path = store_path()
+    with _LOCK:
+        if (_CACHE["key"] is not None and _CHECKED["path"] == str(path)
+                and time.monotonic() - _CHECKED["at"] < CHECK_EVERY_SECONDS):
+            return _CACHE["etfs"], _CACHE["known"]
     try:
         stat = path.stat()
         key = (str(path), stat.st_mtime_ns, stat.st_size)
@@ -84,6 +95,7 @@ def _load() -> tuple[frozenset, frozenset]:
         return frozenset(), frozenset()
     with _LOCK:
         if _CACHE["key"] == key:
+            _CHECKED.update(path=str(path), at=time.monotonic())
             return _CACHE["etfs"], _CACHE["known"]
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -94,6 +106,7 @@ def _load() -> tuple[frozenset, frozenset]:
         return frozenset(), frozenset()
     with _LOCK:
         _CACHE.update(key=key, etfs=etfs, known=known, names=names)
+        _CHECKED.update(path=str(path), at=time.monotonic())
     return etfs, known
 
 
@@ -146,6 +159,8 @@ def refresh(fetch=None) -> bool:
         tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(doc), encoding="utf-8")
         os.replace(tmp, path)
+        with _LOCK:
+            _CHECKED.update(path=None, at=0.0)   # the new download is read on the next call
         return True
     except OSError:
         return False

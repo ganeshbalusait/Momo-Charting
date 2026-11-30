@@ -65,7 +65,9 @@ SAME_UPCOMING_REPORT_DAYS = 20
 EARNINGS_DAYS_AHEAD = 250
 EARNINGS_TTL_SECONDS = 12 * 3600.0
 EARNINGS_ERROR_TTL_SECONDS = 300.0
-EARNINGS_WAIT_SECONDS = 1.5
+# A chart with no earnings in the book yet waits this long for the first read, then asks again (2026-11-30,
+# Ganesh: "it should load 1.2 sec"; the headlines take about 0.3 s).
+EARNINGS_WAIT_SECONDS = 0.8
 
 TIMING_LABELS = {
     "bmo": "Before market open",
@@ -462,6 +464,10 @@ class EarningsBook:
                     target=self._run, args=(ticker, done, fetch if partial else None, partial),
                     name=f"chart-earnings-{ticker}", daemon=True,
                 ).start()
+        if entry is not None and entry[1]:
+            # Rows are already in the book (the background pass's dates, or last read's): shown at once, and the
+            # full read lands for the chart's next ask (2026-11-30: the chart waited up to 1.5 s for it).
+            return {"rows": list(entry[1]), "pending": True, "error": ""}
         finished = done.wait(max(0.0, self.wait))
         with self._lock:
             latest = self._entries.get(ticker)

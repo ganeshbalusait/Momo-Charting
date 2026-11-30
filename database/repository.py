@@ -1606,6 +1606,9 @@ class TradingRepository:
         For the chart's news icons (2026-11-28): a busy ticker stores 200-700
         headlines a day, so "the newest N" only ever reaches back a few days.
         Read-only and DB-only, off the process-wide connection lock.
+        Matched on ``symbol = ?`` (log_catalysts stores it upper-case), so the
+        symbol index is used: ``UPPER(symbol)`` scanned every stored headline,
+        0.58 s a chart instead of 0.05 s (2026-11-30).
 
         With ``per_hour`` (2026-11-29) the cap is per (UTC) hour instead, so a
         day's rows come from all of its hours and not only its last ones; the
@@ -1643,7 +1646,7 @@ class TradingRepository:
                                   OR (UPPER(source) LIKE 'SEC%' AND headline LIKE '8-K%')
                                 THEN 1 ELSE 0 END AS always_kept
                     FROM catalyst_items
-                    WHERE UPPER(symbol) = ?
+                    WHERE symbol = ?
                       AND published_at >= ?
                       AND NOT (UPPER(source) LIKE 'SEC%' AND (headline LIKE '424B2%' OR headline LIKE '424B3%'))
                 )
@@ -1666,7 +1669,7 @@ class TradingRepository:
                            ORDER BY published_at DESC, created_at DESC, id DESC
                        ) AS day_rank
                 FROM catalyst_items
-                WHERE UPPER(symbol) = ?
+                WHERE symbol = ?
                   AND published_at >= ?
             )
             WHERE day_rank <= ?

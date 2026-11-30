@@ -315,6 +315,59 @@ def test_one_tickers_slow_headline_checks_do_not_hold_up_another_chart(earnings_
     assert took < 1.0, f"the chart waited {took:.1f} s on another ticker's headlines"
 
 
+def test_a_watchlist_chart_answers_within_a_second_while_its_full_earnings_read_runs(monkeypatch):
+    """2026-11-30, Ganesh: "check all the tickers showing news and earning it should be load 1.2 sec". The
+    background pass has put the ticker's dates in the book; the chart's full read (FMP, SEC) is slow."""
+    import threading
+
+    ticker = "ZFST"  # its own ticker: the scratch database is shared by the tests
+    api_server.STATE._momx_news().repository.log_catalysts([
+        {"symbol": ticker, "headline": f"Zfst story {n}", "source": "Benzinga",
+         "url": f"https://example.com/zfst-{n}", "published_at": stamp(n / 3)} for n in range(30)
+    ])
+    release = threading.Event()
+
+    def request(url):
+        if "financialmodelingprep" in url:
+            release.wait(10)  # the full read's slow provider
+            return [{"symbol": ticker, "date": "2026-11-17", "epsActual": 2.68, "epsEstimated": 2.49}]
+        return {"earningsCalendar": [{"symbol": ticker, "date": "2026-11-17", "hour": "amc", "epsActual": 2.68}]}
+
+    monkeypatch.setattr(api_server.DashboardState, "_earnings_calendar_request", staticmethod(request))
+    state = api_server.STATE
+    with running_api() as api:
+        state._earnings_book_for_chart().get(ticker, fetch=state._chart_earnings_fetch_finnhub, partial=True)
+        started = time.monotonic()
+        status, body = api.get(f"/api/chart-events?symbol={ticker}")
+        took = time.monotonic() - started
+        release.set()
+        for _ in range(40):
+            _, later = api.get(f"/api/chart-events?symbol={ticker}")
+            if not later["earningsPending"]:
+                break
+            time.sleep(0.25)
+    assert status == 200 and took < 1.0, f"the chart took {took:.2f} s"
+    assert len(body["news"]) == 30 and [row["date"] for row in body["earnings"]][:1] == ["2026-11-17"]
+    assert body["earningsPending"] is True                    # the full read lands on the chart's next ask
+    assert later["earningsPending"] is False and later["earnings"][0]["epsEstimate"] == 2.49  # FMP's estimate
+
+
+def test_the_chart_headline_read_uses_the_ticker_index(monkeypatch):
+    """2026-11-30: UPPER(symbol) = ? scanned all 253,000 stored headlines (0.58 s a chart, 0.05 s with the index)."""
+    import sqlite3
+
+    repository = api_server.STATE._momx_news().repository
+    seen = []
+    monkeypatch.setattr(repository, "_read_only_frame", lambda sql, params=(): seen.append((sql, params)) or __import__("pandas").DataFrame())
+    repository.get_catalyst_days_for_symbol("zevt", lookback_days=45, per_hour=1, recent_per_slot=1, recent_days=7)
+    repository.get_catalyst_days_for_symbol("zevt", lookback_days=45)
+    assert [params[0] for _, params in seen] == ["ZEVT", "ZEVT"]
+    with sqlite3.connect(repository.db_path) as connection:
+        for sql, params in seen:
+            plan = " ".join(str(row[-1]) for row in connection.execute("EXPLAIN QUERY PLAN " + sql, params))
+            assert "(symbol=?" in plan, plan
+
+
 def test_a_ticker_finnhub_files_under_another_listing_gets_its_e_icon(monkeypatch):
     """2026-11-29 sweep: GOOG came back as GOOGL's rows, and FMP was out of calls (429): no E icon for 12 h."""
     def request(url):

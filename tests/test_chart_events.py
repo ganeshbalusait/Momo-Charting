@@ -5,6 +5,7 @@ provider are handed in."""
 from __future__ import annotations
 
 import threading
+import time
 from datetime import date
 
 import chart_events
@@ -321,9 +322,62 @@ def test_earnings_from_the_background_pass_are_read_again_in_full_for_a_chart():
     book = chart_events.EarningsBook(full, ttl=3600, wait=2.0)
     assert book.get("NVDA", fetch=finnhub_only, partial=True)["rows"] == [{"date": "2026-11-17"}]
     assert book.get("NVDA", fetch=finnhub_only, partial=True)["rows"] == [{"date": "2026-11-17"}]  # reused
-    assert book.get("NVDA")["rows"] == [{"date": "2026-11-17", "revenueActual": 1}]
+    answer = book.get("NVDA")                 # the pass's dates at once (2026-11-30), the full read on the next ask
+    assert answer == {"rows": [{"date": "2026-11-17"}], "pending": True, "error": ""}
+    for _ in range(100):
+        answer = book.get("NVDA")
+        if not answer["pending"]:
+            break
+        threading.Event().wait(0.02)
+    assert answer["rows"] == [{"date": "2026-11-17", "revenueActual": 1}]
     assert book.get("NVDA", fetch=finnhub_only, partial=True)["rows"] == [{"date": "2026-11-17", "revenueActual": 1}]
     assert calls == [("finnhub", "NVDA"), ("full", "NVDA")]
+
+
+def test_a_chart_gets_the_background_passs_earnings_at_once_while_the_full_read_runs():
+    """2026-11-30, Ganesh: "it should load 1.2 sec". A chart waited up to 1.5 s for the full read although the
+    background pass had already put the ticker's dates in the book."""
+    release = threading.Event()
+
+    def full(symbol):
+        release.wait(5)
+        return [{"date": "2026-11-17", "revenueActual": 1}]
+
+    book = chart_events.EarningsBook(full, ttl=3600, wait=2.0)
+    book.get("NVDA", fetch=lambda symbol: [{"date": "2026-11-17"}], partial=True)
+    started = time.monotonic()
+    answer = book.get("NVDA")
+    assert time.monotonic() - started < 0.2
+    assert answer == {"rows": [{"date": "2026-11-17"}], "pending": True, "error": ""}
+    release.set()
+    for _ in range(100):
+        answer = book.get("NVDA")
+        if not answer["pending"]:
+            break
+        threading.Event().wait(0.02)
+    assert answer["rows"] == [{"date": "2026-11-17", "revenueActual": 1}]
+
+
+def test_old_earnings_are_shown_at_once_while_they_are_read_again():
+    release = threading.Event()
+    answers = [[{"date": "2026-08-17"}], [{"date": "2026-11-17"}]]
+
+    def fetch(symbol):
+        if len(answers) == 1:
+            release.wait(5)
+        return answers.pop(0)
+
+    book = chart_events.EarningsBook(fetch, ttl=0.0, wait=2.0)
+    assert book.get("NVDA")["rows"] == [{"date": "2026-08-17"}]
+    started = time.monotonic()
+    answer = book.get("NVDA")
+    assert time.monotonic() - started < 0.2
+    assert answer == {"rows": [{"date": "2026-08-17"}], "pending": True, "error": ""}
+    release.set()
+
+
+def test_a_chart_with_no_earnings_yet_waits_under_a_second():
+    assert chart_events.EARNINGS_WAIT_SECONDS <= 0.8
 
 
 def test_a_failed_earnings_reread_keeps_the_rows_already_shown():
@@ -337,7 +391,13 @@ def test_a_failed_earnings_reread_keeps_the_rows_already_shown():
 
     book = chart_events.EarningsBook(fetch, ttl=0.0, wait=2.0, error_ttl=60.0)
     assert book.get("NVDA")["rows"] == [{"date": "2026-11-17"}]
-    again = book.get("NVDA")
+    again = book.get("NVDA")                     # the rows already shown come back at once while it reads again
+    assert again["rows"] == [{"date": "2026-11-17"}]
+    for _ in range(100):
+        if not again["pending"]:
+            break
+        threading.Event().wait(0.02)
+        again = book.get("NVDA")
     assert again["rows"] == [{"date": "2026-11-17"}] and "OSError" in again["error"]
 
 
