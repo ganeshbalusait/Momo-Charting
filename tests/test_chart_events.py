@@ -355,6 +355,70 @@ def test_no_earnings_because_a_provider_failed_is_an_error_not_an_answer():
         chart_events.fetch_earnings("GOOG", request, fmp_key="k1", finnhub_key="k2", today=date(2026, 11, 28))
 
 
+def sec_submissions(*filings):
+    """An SEC submissions record: (form, filed day, items, accepted at UTC)."""
+    return {"filings": {"recent": {
+        "form": [f[0] for f in filings], "filingDate": [f[1] for f in filings], "items": [f[2] for f in filings],
+        "acceptanceDateTime": [f[3] for f in filings], "accessionNumber": [f"0000-{i}" for i in range(len(filings))],
+    }}}
+
+
+def test_past_reports_come_from_the_sec_results_filings_when_fmp_has_none():
+    """2026-11-29, Ganesh on GOOGL's daily chart: "Earnings icon is missing". Past reports came only from FMP
+    (out of free calls that evening; it never covered small companies). The company's 8-K with item 2.02
+    ("results of operations") is filed on report day; Finnhub's free last-four-quarters gives the EPS."""
+    submissions = sec_submissions(
+        ("8-K", "2026-10-28", "2.02,9.01", "2026-10-28T20:05:11.000Z"),   # 4:05 PM ET: after the close
+        ("10-Q", "2026-10-29", "", "2026-10-29T10:00:00.000Z"),
+        ("8-K", "2026-07-22", "2.02,9.01", "2026-07-22T20:01:00.000Z"),
+        ("8-K", "2026-06-02", "5.07", "2026-06-02T20:01:00.000Z"),        # not results
+        ("8-K", "2026-04-23", "2.02,9.01", "2026-04-23T11:30:00.000Z"),   # 7:30 AM ET: before the open
+        ("8-K", "2024-04-25", "2.02", "2024-04-25T20:01:00.000Z"),        # older than the chart reaches
+    )
+    quarters = [
+        {"period": "2026-09-30", "actual": 2.87, "estimate": 2.29, "quarter": 3, "year": 2026, "symbol": "GOOGL"},
+        {"period": "2026-06-30", "actual": 2.31, "estimate": 2.18, "quarter": 2, "year": 2026, "symbol": "GOOGL"},
+        {"period": "2026-03-31", "actual": 2.81, "estimate": 2.01, "quarter": 1, "year": 2026, "symbol": "GOOGL"},
+    ]
+    rows = chart_events.sec_report_rows(submissions, quarters, today=date(2026, 11, 29), symbol="GOOGL")
+    assert [(r["date"], r["hour"], r["epsActual"], r["epsEstimate"], r["quarter"], r["year"]) for r in rows] == [
+        ("2026-10-28", "amc", 2.87, 2.29, 3, 2026),
+        ("2026-07-22", "amc", 2.31, 2.18, 2, 2026),
+        ("2026-04-23", "bmo", 2.81, 2.01, 1, 2026),
+    ]
+    assert chart_events.sec_report_rows(None, quarters, today=date(2026, 11, 29)) == []
+
+
+def test_a_preliminary_results_filing_weeks_before_the_report_is_not_a_second_report():
+    submissions = sec_submissions(
+        ("8-K", "2026-11-05", "2.02,9.01", "2026-11-05T21:00:00.000Z"),   # the report
+        ("8-K", "2026-10-20", "2.02", "2026-10-20T12:00:00.000Z"),        # preliminary numbers, same quarter
+    )
+    rows = chart_events.sec_report_rows(submissions, [], today=date(2026, 11, 29), symbol="ZPRE")
+    assert [(r["date"], r["epsActual"]) for r in rows] == [("2026-11-05", None)]
+
+
+def test_fetch_earnings_adds_the_sec_reports_fmp_did_not_give():
+    def request(url):
+        if "financialmodelingprep" in url:
+            raise OSError("HTTP Error 429")
+        return {"earningsCalendar": [{"symbol": "GOOGL", "date": "2027-02-02", "hour": "amc", "epsEstimate": 3.2277}]}
+
+    past = [{"symbol": "GOOGL", "date": "2026-10-28", "hour": "amc", "quarter": 3, "year": 2026, "epsActual": 2.87, "epsEstimate": 2.29}]
+    rows = chart_events.fetch_earnings(
+        "GOOGL", request, fmp_key="k1", finnhub_key="k2", today=date(2026, 11, 29), past_reports=lambda: past,
+    )
+    assert [(r["date"], r["timingCode"], r["epsActual"], r["upcoming"]) for r in rows] == [
+        ("2026-10-28", "amc", 2.87, False), ("2027-02-02", "amc", None, True),
+    ]
+    # A failing SEC read never costs the rest.
+    def broken():
+        raise OSError("SEC down")
+
+    rows = chart_events.fetch_earnings("GOOGL", request, fmp_key="k1", finnhub_key="k2", today=date(2026, 11, 29), past_reports=broken)
+    assert [r["date"] for r in rows] == ["2027-02-02"]
+
+
 def test_an_answer_from_one_provider_is_shown_but_asked_again_soon():
     """2026-11-29: FMP was out of calls (429) for the evening. Finnhub's rows were shown, but kept as the full
     answer for 12 hours, so the next morning's charts missed FMP's past reports until midday."""

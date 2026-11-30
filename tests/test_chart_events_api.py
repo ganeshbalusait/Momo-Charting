@@ -289,6 +289,41 @@ def test_a_ticker_finnhub_files_under_another_listing_gets_its_e_icon(monkeypatc
     ]
 
 
+def test_with_fmp_out_of_calls_the_last_report_comes_from_the_sec(monkeypatch):
+    """2026-11-29, Ganesh on GOOGL's daily chart: "Earnings icon is missing"."""
+    def request(url):
+        if "financialmodelingprep" in url:
+            raise OSError("HTTP Error 429: Too Many Requests")
+        if "/stock/earnings" in url:
+            return [{"period": "2026-09-30", "actual": 2.87, "estimate": 2.29, "quarter": 3, "year": 2026, "symbol": "ZSEC"}]
+        return {"earningsCalendar": [{"symbol": "ZSEC", "date": "2099-02-02", "hour": "amc", "epsEstimate": 3.2277}]}
+
+    filed = (datetime.now(timezone.utc) - timedelta(days=30)).date()
+    period = filed - timedelta(days=28)
+    asked_sec = []
+
+    def submissions(self, symbol):
+        asked_sec.append(symbol)
+        return {"filings": {"recent": {
+            "form": ["8-K"], "filingDate": [filed.isoformat()], "items": ["2.02,9.01"],
+            "acceptanceDateTime": [f"{filed.isoformat()}T20:05:00.000Z"], "accessionNumber": ["0000-1"],
+        }}}
+
+    def quarters(url):
+        if "/stock/earnings" in url:
+            return [{"period": period.isoformat(), "actual": 2.87, "estimate": 2.29, "quarter": 3, "year": 2026, "symbol": "ZSEC"}]
+        return request(url)
+
+    monkeypatch.setattr(api_server.DashboardState, "_earnings_calendar_request", staticmethod(quarters))
+    monkeypatch.setattr(api_server.DashboardState, "_sec_submissions", submissions)
+    with running_api() as api:
+        status, body = events(api, "ZSEC")
+    assert status == 200 and asked_sec == ["ZSEC"]
+    assert [(row["date"], row["timingCode"], row["epsActual"], row["epsEstimate"], row["upcoming"]) for row in body["earnings"]] == [
+        (filed.isoformat(), "amc", 2.87, 2.29, False), ("2099-02-02", "amc", None, 3.2277, True),
+    ]
+
+
 def test_the_watchlist_is_warmed_so_a_tapped_chart_has_its_news_and_earnings_ready(monkeypatch):
     # 2026-11-29: "It should work on all our watchlist tickers?" - every ticker's headlines are read
     # and its earnings asked for in the background after a restart, one at a time.

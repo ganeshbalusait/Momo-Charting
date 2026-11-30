@@ -2,6 +2,15 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-11-29T23:30:48-05:00",
+      "heading": "Chart earnings: the last report's E icon no longer depends on FMP",
+      "items": [
+        "Fixed: the E icon for a company's last reports could be missing (seen on GOOGL's daily chart tonight). Past reports came only from FMP, whose free plan ran out of calls this evening and never covered smaller companies.",
+        "Past reports now also come from the company's own results filing at the SEC (filed on report day, so the before / after market time is known), with the actual and expected EPS from Finnhub's free last-four-quarters. Smaller companies get their past E icons too.",
+        "Good to know: foreign companies (TSM, ASML) file different forms, so for them only the reports to come show until FMP answers again."
+      ]
+    },
+    {
       "at": "2026-11-29T23:08:58-05:00",
       "heading": "Chart earnings: a half answer is filled in within minutes, not the next day",
       "items": [

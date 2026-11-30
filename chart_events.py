@@ -226,6 +226,75 @@ def merge_earnings(fmp_rows: object, finnhub_rows: object, *, today: date, symbo
     return out
 
 
+SEC_REPORT_LOOKBACK_DAYS = 400
+# Two results filings closer than this are one quarter (a preliminary filing, then the report): the later is kept.
+SEC_REPORT_SAME_QUARTER_DAYS = 45
+# A report is filed within this many days after its quarter ends.
+SEC_REPORT_AFTER_PERIOD_DAYS = 75
+
+
+def _sec_timing(accepted: object) -> str:
+    """bmo / dmh / amc from the SEC's acceptance time (UTC), read in New York time."""
+    try:
+        moment = datetime.fromisoformat(str(accepted or "").replace("Z", "+00:00"))
+    except ValueError:
+        return "tbd"
+    if moment.tzinfo is None:
+        return "tbd"
+    local = moment.astimezone(EASTERN)
+    minutes = local.hour * 60 + local.minute
+    return "bmo" if minutes < 9 * 60 + 30 else ("amc" if minutes >= 16 * 60 else "dmh")
+
+
+def sec_report_rows(submissions: object, quarters: object, *, today: date, symbol: str = "") -> list[dict]:
+    """Past earnings reports from the company's own SEC filings (2026-11-29, Ganesh: "Earnings icon is
+    missing" when FMP, the only source of past reports, was out of free calls).
+
+    Each 8-K whose items include 2.02 ("results of operations") is a report, dated the day it was filed and
+    timed from the minute the SEC accepted it. Finnhub's free last-four-quarters (``quarters``: period,
+    actual, estimate, quarter, year) gives the EPS of the quarter that ended before it. Rows come out in
+    Finnhub's calendar shape, newest first, for ``merge_earnings``."""
+    recent = ((submissions.get("filings") or {}).get("recent") or {}) if isinstance(submissions, dict) else {}
+    forms = recent.get("form") if isinstance(recent, dict) else None
+    if not isinstance(forms, list):
+        return []
+
+    def column(name: str) -> list:
+        values = recent.get(name)
+        return values if isinstance(values, list) else []
+
+    filed, items, accepted = column("filingDate"), column("items"), column("acceptanceDateTime")
+    oldest = today - timedelta(days=SEC_REPORT_LOOKBACK_DAYS)
+    found: list[tuple[date, str]] = []
+    for index, form in enumerate(forms):
+        if str(form or "").upper() != "8-K":
+            continue
+        codes = [code.strip() for code in str(items[index] if index < len(items) else "").split(",")]
+        day = _report_date({"date": filed[index] if index < len(filed) else ""})
+        if "2.02" not in codes or day is None or not oldest <= day <= today:
+            continue
+        found.append((day, _sec_timing(accepted[index] if index < len(accepted) else "")))
+    periods = []
+    for row in quarters if isinstance(quarters, list) else []:
+        period = _report_date({"date": row.get("period")}) if isinstance(row, dict) else None
+        if period is not None:
+            periods.append((period, row))
+    out: list[dict] = []
+    for day, hour in sorted(set(found), reverse=True):
+        if out and (date.fromisoformat(out[-1]["date"]) - day).days < SEC_REPORT_SAME_QUARTER_DAYS:
+            continue
+        near = [(period, row) for period, row in periods if 0 < (day - period).days <= SEC_REPORT_AFTER_PERIOD_DAYS]
+        quarter = max(near, key=lambda pair: pair[0])[1] if near else {}
+        out.append({
+            "symbol": clean_symbol(symbol), "date": day.isoformat(), "hour": hour,
+            "quarter": _whole(quarter, "quarter") if quarter else None,
+            "year": _whole(quarter, "year") if quarter else None,
+            "epsActual": _number(quarter, "actual") if quarter else None,
+            "epsEstimate": _number(quarter, "estimate") if quarter else None,
+        })
+    return out
+
+
 class EarningsRows(list):
     """Earnings rows from only one of the two providers: ``error`` names the one that failed."""
 
@@ -241,9 +310,12 @@ def fetch_earnings(
     fmp_key: str = "",
     finnhub_key: str = "",
     today: date,
+    past_reports: Callable[[], list] | None = None,
 ) -> list[dict]:
     """Ask both earnings providers for one ticker. One failing is not a failure;
-    both failing raises, so the caller retries soon instead of keeping "none"."""
+    both failing raises, so the caller retries soon instead of keeping "none".
+    ``past_reports`` (sec_report_rows' shape) is asked only when no past report
+    came back (FMP out of calls, or a company its free plan does not cover)."""
     ticker = clean_symbol(symbol)
     fmp_rows = finnhub_rows = None
     errors: list[str] = []
@@ -280,6 +352,14 @@ def fetch_earnings(
     if asked and len(errors) == asked:
         raise OSError("; ".join(errors))
     rows = merge_earnings(fmp_rows, finnhub_rows, today=today, symbol=ticker)
+    # Only for a company with a report to come: a fund or an index never reports, so no SEC call for it.
+    if past_reports is not None and rows and not any(not row.get("upcoming") for row in rows):
+        try:
+            past = past_reports()
+        except Exception:  # noqa: BLE001 - the SEC being slow never costs the providers' rows
+            past = []
+        if isinstance(past, list) and past:
+            rows = merge_earnings(fmp_rows, list(finnhub_rows or []) + past, today=today, symbol=ticker)
     if errors and not rows:
         # One provider failed and the other had nothing: that is not "no earnings" (it was kept 12 hours).
         raise OSError("; ".join(errors))

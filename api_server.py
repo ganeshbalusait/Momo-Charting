@@ -10983,7 +10983,7 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
     # The pass waits while this many of its headlines are still unread.
     CHART_EVENTS_WARM_MAX_BACKLOG = 500
     # Finnhub's free plan allows 60 calls a minute, shared with the rest of the app.
-    CHART_EVENTS_WARM_FINNHUB_GAP_SECONDS = 4.0
+    CHART_EVENTS_WARM_FINNHUB_GAP_SECONDS = 5.0  # up to two Finnhub calls a ticker (calendar, last four quarters)
 
     def chart_news_rows(self, symbol: str) -> list[dict]:
         """Stored headlines for one ticker. DB only, never scrapes."""
@@ -11175,12 +11175,34 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
     def _chart_earnings_fetch(self, symbol: str, fmp: bool = True) -> list[dict]:
         import chart_events
 
+        today = pd.Timestamp.now(tz=EASTERN_TZ).date()
+        finnhub_key = str(os.getenv("FINNHUB_API_KEY", "")).strip()
+
+        def past_reports() -> list[dict]:
+            # Past reports when FMP gave none (out of free calls, or a company its free plan does not cover):
+            # the company's SEC results filings, with Finnhub's free last-four-quarters EPS (2026-11-29).
+            submissions = self._sec_submissions(symbol)
+            if not submissions:
+                return []
+            quarters: object = []
+            if finnhub_key:
+                from urllib.parse import urlencode
+
+                try:
+                    quarters = self._earnings_calendar_request(
+                        f"https://finnhub.io/api/v1/stock/earnings?{urlencode({'symbol': chart_events.clean_symbol(symbol), 'token': finnhub_key})}"
+                    )
+                except Exception:  # noqa: BLE001 - the dates still show without the EPS
+                    quarters = []
+            return chart_events.sec_report_rows(submissions, quarters, today=today, symbol=symbol)
+
         return chart_events.fetch_earnings(
             symbol,
             self._earnings_calendar_request,
             fmp_key=str(os.getenv("FMP_API_KEY", "")).strip() if fmp else "",
-            finnhub_key=str(os.getenv("FINNHUB_API_KEY", "")).strip(),
-            today=pd.Timestamp.now(tz=EASTERN_TZ).date(),
+            finnhub_key=finnhub_key,
+            today=today,
+            past_reports=past_reports,
         )
 
     def chart_events_payload(self, symbol: str) -> dict:
