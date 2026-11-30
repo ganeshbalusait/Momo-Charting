@@ -23,7 +23,7 @@ import { ChartProjectRoiPrimitive } from "./chartProjectRoiPrimitive.js";
 import ChartTimeMachine, { CHART_SHOW_OPTIONS, chartShowOf, useTimeMachine } from "./ChartTimeMachine.jsx";
 import { chartPlanLines } from "./chartTimeMachine.js";
 import { roiAutoNote, roiAutoSide, roiNextView, roiViewOf } from "./chartRoiAutoSide.js";
-import { oddsButtonTap } from "./chartRoiToolbar.js";
+import { oddsButtonTap, roiButtonTap, roiToolbarState } from "./chartRoiToolbar.js";
 import { freshRoiPlan, readRoiCarry, roiCarryFrom, roiCarryFromPlans, roiPlanOnArrival, writeRoiCarry } from "./chartRoiCarry.js";
 import TradeCheck from "./TradeCheck.jsx";
 
@@ -484,7 +484,6 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
   const plans = useSyncExternalStore(subscribePlans, getPlans);
   const plan = plans[ticker] || null;
   const on = Boolean(plan) && plan.hidden !== true;
-  const show = chartShowOf(plan);
   const view = roiViewOf(plan);
   const save = (next) => savePlans({ ...getPlans(), [ticker]: next }, ticker);
   const fresh = () => ({ ...freshRoiPlan(carry, spot), hidden: false });
@@ -510,16 +509,16 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
     savePlans({ ...getPlans(), [ticker]: { ...projectRoiSwapSide(current, autoWanted), both: false } });
   }, [ticker, autoWanted, planSide]);
 
-  const toggleRoi = () => {
+  // ROI and Odds swap (2026-11-30, chartRoiToolbar.js): tapping the one that is off shows it alone, tapping
+  // the lit one takes it away. ROI on opens the card; Odds never does.
+  const lit = roiToolbarState(plan);
+  const tapButton = (next) => {
     if (!ticker) return;
-    if (on) {
-      save({ ...plan, hidden: true });
-      onCardOpenChange?.(false);
-      return;
-    }
-    save(plan ? { ...plan, hidden: false } : fresh());
-    onCardOpenChange?.(true);
+    save(next.plan);
+    if (next.card === "open") onCardOpenChange?.(true);
+    if (next.card === "close") onCardOpenChange?.(false);
   };
+  const toggleRoi = () => tapButton(roiButtonTap(plan, fresh));
   const pick = (wanted) => {
     if (!plan) return;
     if (wanted === view) {
@@ -536,12 +535,12 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
   return (
     <span className={`oi-finder-chart-roi-group${on ? " is-on" : ""}`} role="group" aria-label={`Project ROI for ${ticker}`}>
       <button
-        className={`oi-finder-chart-roi${on ? " is-active" : ""}`}
+        className={`oi-finder-chart-roi${lit.roi ? " is-active" : ""}`}
         type="button"
         onClick={(event) => { event.stopPropagation(); toggleRoi(); }}
-        title={on ? `ROI on for ${ticker}: tap to turn the lines off (the plan is kept)` : `ROI off: tap to show Entry / Targets / Stop for a ${ticker} option`}
+        title={lit.roi ? `ROI on for ${ticker}: tap to turn the lines off (the plan is kept)` : `ROI off: tap to show Entry / Targets / Stop for a ${ticker} option`}
         aria-label={`Project ROI for ${ticker}`}
-        aria-pressed={on}
+        aria-pressed={lit.roi}
       >ROI</button>
       {on ? [["CALL", "Call"], ["PUT", "Put"], ["BOTH", "Both"], ["AUTO", "Auto"]].map(([value, label]) => <button
         key={value}
@@ -555,21 +554,16 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
         aria-label={`ROI ${label.toLowerCase()} side`}
         aria-pressed={view === value}
       >{label}</button>) : null}
-      {/* Time Machine (2026-11-15): opens the ROI card with its odds. On a
-          phone too, right after ROI (the side buttons are hidden there). */}
-      {on ? <button
-        className={`oi-finder-chart-roi-odds${show !== "roi" ? " is-active" : ""}`}
+      {/* Time Machine odds (2026-11-15), right after ROI, on a phone too. Always shown since 2026-11-30:
+          tapping it shows the odds lines alone (ROI goes off), tapping again hides them. No card. */}
+      <button
+        className={`oi-finder-chart-roi-odds${lit.odds ? " is-active" : ""}`}
         type="button"
-        onClick={(event) => {
-          event.stopPropagation();
-          // Odds on the chart on / off, nothing else (2026-11-30: "Odds click - on/off,
-          // ROI click - on/off/card open"). The card opens from ROI or the side buttons.
-          save(oddsButtonTap(plan));
-        }}
-        title={show !== "roi" ? `Odds on for ${ticker}: tap to hide the odds on the lines` : `Odds off: tap to show the odds of target vs stop on ${ticker}'s lines`}
+        onClick={(event) => { event.stopPropagation(); tapButton(oddsButtonTap(plan, fresh)); }}
+        title={lit.odds ? `Odds on for ${ticker}: tap to hide them` : `Odds: show only the odds of target vs stop on ${ticker}'s lines`}
         aria-label={`Odds from here for ${ticker}`}
-        aria-pressed={show !== "roi"}
-      >Odds</button> : null}
+        aria-pressed={lit.odds}
+      >Odds</button>
       {/* Phone (CSS shows this and hides the three above): the toolbar row has
           room for one more 24 px button, not three - three pushed the row
           into a sideways scroll that slid it under the ticker box. One tap

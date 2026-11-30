@@ -39,23 +39,23 @@
 .app-shell .oi-finder-chart-card .oi-finder-chart-roi-odds.is-active { background: var(--hm-accent, #3ddcff); color: var(--hm-accent-ink, #05070c); }
 /* Phone (2026-11-16, "move it to next to ROI top"): Odds sits in the toolbar
    right after ROI instead of floating at the bottom of the chart. The row is a
-   sideways scroller only just wide enough, so while ROI is on the gaps close
+   sideways scroller only just wide enough, so (since 2026-11-30 Odds always shows) the gaps close
    up and, on narrow phones (375-400 px), the icon buttons slim down a little
    so the whole row still fits. */
 @media (max-width: 760px) {
   .app-shell .oi-finder-chart-card .oi-finder-chart-roi-odds {
     display: inline-flex; align-items: center; flex: 0 0 auto; padding: 0 5px; font-size: .56rem;
   }
-  .app-shell .oi-finder-chart-card .oi-finder-chart-actions:has(.oi-finder-chart-roi-group.is-on) { column-gap: 2px !important; }
+  .app-shell .oi-finder-chart-card .oi-finder-chart-actions:has(.oi-finder-chart-roi-group) { column-gap: 2px !important; }
 }
 @media (max-width: 400px) {
-  .app-shell .oi-finder-chart-card .oi-finder-chart-actions:has(.oi-finder-chart-roi-group.is-on) :is(.oi-finder-panel-maximize, .oi-finder-mobile-draw-toggle, .oi-finder-chart-alert, .oi-finder-indicators-menu, .oi-finder-indicators-menu > summary) {
+  .app-shell .oi-finder-chart-card .oi-finder-chart-actions:has(.oi-finder-chart-roi-group) :is(.oi-finder-panel-maximize, .oi-finder-mobile-draw-toggle, .oi-finder-chart-alert, .oi-finder-indicators-menu, .oi-finder-indicators-menu > summary) {
     width: 28px !important; min-width: 28px !important; max-width: 28px !important; flex: 0 0 28px !important;
   }
-  .app-shell .oi-finder-chart-card .oi-finder-chart-actions:has(.oi-finder-chart-roi-group.is-on) :is(.oi-finder-chart-pan, .oi-finder-jump-latest) {
+  .app-shell .oi-finder-chart-card .oi-finder-chart-actions:has(.oi-finder-chart-roi-group) :is(.oi-finder-chart-pan, .oi-finder-jump-latest) {
     width: 23px !important; min-width: 23px !important; flex: 0 0 23px !important; padding-left: 0 !important; padding-right: 0 !important;
   }
-  .app-shell .oi-finder-chart-card .oi-finder-chart-actions:has(.oi-finder-chart-roi-group.is-on) .oi-finder-chart-roi-odds { padding: 0 4px; font-size: .54rem; }
+  .app-shell .oi-finder-chart-card .oi-finder-chart-actions:has(.oi-finder-chart-roi-group) .oi-finder-chart-roi-odds { padding: 0 4px; font-size: .54rem; }
 }
 /* ROI card: what the chart shows, ROI / Odds / Both (2026-11-15). */
 .chart-project-roi-show { display: flex; align-items: center; gap: 4px; }

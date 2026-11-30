@@ -87,7 +87,7 @@ async function waitTitles(page, chart, test) {
 }
 const savedShow = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("agx.chartProjectRoi.v1") || "{}").AAPL?.show);
 
-e2eTest("desktop: Odds on the toolbar turns the odds on; the card switch picks ROI, Odds or Both on the chart", async () => {
+e2eTest("desktop: Odds on the toolbar swaps ROI for the odds; the card switch picks ROI, Odds or Both on the chart", async () => {
   const asked = [];
   await withApp(options(asked), async (app) => {
     const { page } = app;
@@ -101,14 +101,18 @@ e2eTest("desktop: Odds on the toolbar turns the odds on; the card switch picks R
     await roi.waitFor({ state: "hidden", timeout: 10_000 });
     const oddsButton = chart.locator("button.oi-finder-chart-roi-odds");
     await oddsButton.click();
-    // Odds is on/off only (2026-11-30): the odds go on the lines, the card stays closed.
-    await waitTitles(page, chart, (all) => all.some((line) => / · 41%$/.test(line.title)));
+    // 2026-11-30 ("When I click odds ROI is not turning off"): Odds swaps ROI out for the odds lines, and the
+    // card stays closed.
+    await waitTitles(page, chart, (all) => all.length === 3 && / · 41% odds$/.test(all[1].title));
+    assert.equal(await oddsButton.getAttribute("aria-pressed"), "true");
+    assert.equal(await chart.locator("button.oi-finder-chart-roi").getAttribute("aria-pressed"), "false", "ROI goes off");
     assert.equal(await roi.isVisible(), false, "Odds does not open the card");
     await chart.locator('button.oi-finder-chart-roi-side[aria-pressed="true"]').click(); // open the card
     await roi.waitFor({ state: "visible", timeout: 10_000 });
     const odds = await checkOdds(roi, asked);
-    assert.equal(await oddsButton.getAttribute("aria-pressed"), "true");
-    assert.equal(await pick(roi, "Both").getAttribute("aria-pressed"), "true");
+    assert.equal(await pick(roi, "Odds").getAttribute("aria-pressed"), "true");
+    await pick(roi, "Both").click();
+    assert.equal(await chart.locator("button.oi-finder-chart-roi").getAttribute("aria-pressed"), "true", "Both lights ROI and Odds");
     // Both: the ROI boxes, with the odds on Entry / Target / Stop only.
     let lines = await waitTitles(page, chart, (all) => all.some((line) => / · 41%$/.test(line.title)));
     assert.ok(lines.some((line) => line.key === "t1"), "ROI targets still drawn");
@@ -163,7 +167,7 @@ async function toolbarRow(chart) {
 // 2026-11-16 "I see odds in below chart move it to next to ROI top": the phone
 // Odds button lives in the toolbar beside ROI (it was a floating button at the
 // bottom of the chart). It opens the card with the odds, and the row still fits.
-e2eTest("phone, ROI already on: Odds sits next to ROI in the toolbar and turns the odds on; Odds only stays after closing", async () => {
+e2eTest("phone, ROI already on: Odds sits next to ROI in the toolbar and swaps ROI for the odds; Odds only stays after closing", async () => {
   const asked = [];
   const plan = { AAPL: { side: "CALL", both: false, contracts: 1, entrySpot: 0, createdAt: Date.now() - 60_000 } };
   await withApp(options(asked, { viewport: PHONE, storage: { "agx.chartProjectRoi.v1": JSON.stringify(plan) } }), async (app) => {
@@ -185,17 +189,21 @@ e2eTest("phone, ROI already on: Odds sits next to ROI in the toolbar and turns t
     await page.setViewportSize(PHONE);
     assert.equal(await chart.locator(ROI).isVisible(), false, "the card starts closed");
     await oddsButton.click();
-    // Odds only turns the odds on (2026-11-30); ROI off and on opens the card.
-    await waitTitles(page, chart, (all) => all.some((line) => / · 41%$/.test(line.title)));
-    assert.equal(await chart.locator(ROI).isVisible(), false, "Odds does not open the card");
+    // Odds swaps ROI out for the odds lines (2026-11-30) and opens no card.
+    await waitTitles(page, chart, (all) => all.length === 3 && / · 41% odds$/.test(all[1].title));
     const roiButton = chart.locator("button.oi-finder-chart-roi");
+    assert.equal(await roiButton.getAttribute("aria-pressed"), "false", "ROI goes off");
+    assert.equal(await chart.locator(ROI).isVisible(), false, "Odds does not open the card");
+    row = await toolbarRow(chart);
+    assert.ok(row.fits, `the row fits with Odds alone on (${row.size})`);
+    // ROI swaps back and opens the card; its switch picks Odds.
     await roiButton.click();
-    await roiButton.click();
+    assert.equal(await oddsButton.getAttribute("aria-pressed"), "false", "Odds goes off");
     const roi = chart.locator(ROI);
     await roi.locator(".chart-project-roi-title").waitFor({ state: "visible", timeout: 120_000 });
+    await pick(roi, "Odds").click();
     await checkOdds(roi, asked);
     assert.equal(await oddsButton.getAttribute("aria-pressed"), "true");
-    await pick(roi, "Odds").click();
     await roi.locator(".chart-project-roi-close").click();
     const lines = await waitTitles(page, chart, (all) => all.length === 3 && / · 41% odds$/.test(all[1].title));
     assert.deepEqual(lines.map((line) => line.title.replace(/\d+\.\d\d/, "#").replace(/  [+−]\d+%/, "  %").replace(/  [\d.]+[CP]/, "  K").replace(/  \$\d+\.\d\d/, "  $")), ["Entry #  K  $ · 31% neither", "Target #  %  $ · 41% odds", "Stop #  %  $ · 28% odds"]);
@@ -228,13 +236,13 @@ e2eTest("phone: switching ticker keeps ROI and Odds on; turning ROI off follows 
     const quick = (symbol) => page.locator("button:visible", { hasText: new RegExp(`^\\s*${symbol}\\b`) }).first();
     await quick("SPY").click();
     chart = await chartCard(page, "SPY");
-    assert.equal(await chart.locator("button.oi-finder-chart-roi").getAttribute("aria-pressed"), "true", "ROI stays on for SPY");
+    assert.equal(await chart.locator("button.oi-finder-chart-roi-odds").getAttribute("aria-pressed"), "true", "Odds stays on for SPY");
     await chart.locator(LINES).waitFor({ state: "attached", timeout: 120_000 });
     const lines = await waitTitles(page, chart, (all) => all.length === 3 && / · 41% odds$/.test(all[1].title));
     assert.deepEqual(lines.map((line) => line.key), ["entry", "target", "stop"], "SPY shows Odds, as AAPL did");
     assert.ok(asked.some((search) => search.includes("symbol=SPY")), "SPY's odds were asked for");
-    // ROI off on SPY, then back to AAPL: off there too.
-    await chart.locator("button.oi-finder-chart-roi").click();
+    // Odds off on SPY (nothing left on), then back to AAPL: off there too.
+    await chart.locator("button.oi-finder-chart-roi-odds").click();
     await quick("AAPL").click();
     chart = await chartCard(page, "AAPL");
     for (let i = 0; i < 50 && (await chart.locator("button.oi-finder-chart-roi").getAttribute("aria-pressed")) !== "false"; i += 1) await page.waitForTimeout(100);
