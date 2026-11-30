@@ -430,7 +430,9 @@ e2eTest("on a phone a plan saved on Auto opens on Auto: the card says why and no
     await cycle.waitFor({ state: "visible", timeout: 30_000 });
     assert.equal((await cycle.innerText()).trim(), "A");
     assert.equal(await cycle.getAttribute("aria-label"), "ROI side auto, tap to change");
-    await chart.locator("button.oi-finder-chart-roi-odds").click(); // opens the card on a phone
+    // Odds no longer opens the card (2026-11-30): ROI off and on does.
+    await chart.locator("button.oi-finder-chart-roi").click();
+    await chart.locator("button.oi-finder-chart-roi").click();
     const roi = chart.locator(ROI);
     await roi.waitFor({ state: "visible", timeout: 30_000 });
     await roi.locator(".chart-project-roi-title").waitFor({ state: "visible", timeout: 120_000 });

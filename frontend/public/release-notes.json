@@ -2,6 +2,14 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-11-30T13:11:43-05:00",
+      "heading": "Chart Odds is a simple on / off; ROI still opens the card",
+      "items": [
+        "Odds now just shows or hides the odds % on the Entry / Target / Stop lines. It no longer opens the ROI card.",
+        "ROI is unchanged: tap on to show the lines and open the ROI card, tap off to hide them."
+      ]
+    },
+    {
       "at": "2026-11-30T13:08:27-05:00",
       "heading": "Chart ROI and Odds open the ROI card again",
       "items": [

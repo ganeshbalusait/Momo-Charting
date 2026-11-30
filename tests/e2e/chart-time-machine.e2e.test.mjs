@@ -101,6 +101,10 @@ e2eTest("desktop: Odds on the toolbar turns the odds on; the card switch picks R
     await roi.waitFor({ state: "hidden", timeout: 10_000 });
     const oddsButton = chart.locator("button.oi-finder-chart-roi-odds");
     await oddsButton.click();
+    // Odds is on/off only (2026-11-30): the odds go on the lines, the card stays closed.
+    await waitTitles(page, chart, (all) => all.some((line) => / · 41%$/.test(line.title)));
+    assert.equal(await roi.isVisible(), false, "Odds does not open the card");
+    await chart.locator('button.oi-finder-chart-roi-side[aria-pressed="true"]').click(); // open the card
     await roi.waitFor({ state: "visible", timeout: 10_000 });
     const odds = await checkOdds(roi, asked);
     assert.equal(await oddsButton.getAttribute("aria-pressed"), "true");
@@ -159,7 +163,7 @@ async function toolbarRow(chart) {
 // 2026-11-16 "I see odds in below chart move it to next to ROI top": the phone
 // Odds button lives in the toolbar beside ROI (it was a floating button at the
 // bottom of the chart). It opens the card with the odds, and the row still fits.
-e2eTest("phone, ROI already on: Odds sits next to ROI in the toolbar, opens the odds; Odds only stays after closing", async () => {
+e2eTest("phone, ROI already on: Odds sits next to ROI in the toolbar and turns the odds on; Odds only stays after closing", async () => {
   const asked = [];
   const plan = { AAPL: { side: "CALL", both: false, contracts: 1, entrySpot: 0, createdAt: Date.now() - 60_000 } };
   await withApp(options(asked, { viewport: PHONE, storage: { "agx.chartProjectRoi.v1": JSON.stringify(plan) } }), async (app) => {
@@ -181,6 +185,12 @@ e2eTest("phone, ROI already on: Odds sits next to ROI in the toolbar, opens the 
     await page.setViewportSize(PHONE);
     assert.equal(await chart.locator(ROI).isVisible(), false, "the card starts closed");
     await oddsButton.click();
+    // Odds only turns the odds on (2026-11-30); ROI off and on opens the card.
+    await waitTitles(page, chart, (all) => all.some((line) => / · 41%$/.test(line.title)));
+    assert.equal(await chart.locator(ROI).isVisible(), false, "Odds does not open the card");
+    const roiButton = chart.locator("button.oi-finder-chart-roi");
+    await roiButton.click();
+    await roiButton.click();
     const roi = chart.locator(ROI);
     await roi.locator(".chart-project-roi-title").waitFor({ state: "visible", timeout: 120_000 });
     await checkOdds(roi, asked);
