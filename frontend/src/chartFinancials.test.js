@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  barChart, dateLabel, defaultPill, earningsCard, earningsSummaryUrl, epsText, financialsUrl, isPickKey, matchQuarter, moneyText, nextReport, nextReportLine,
+  barChart, dateLabel, defaultPill, earningsCard, earningsSummaryUrl, epsText, expectedLine, financialsUrl, isPickKey, matchQuarter, moneyText, nextReport, nextReportLine,
   periodCards, periodLabel, periodValues, pills, shortLabel, surprise,
 } from "./chartFinancials.js";
 
@@ -398,4 +398,20 @@ test("the figures of a tapped bar, in words", () => {
   assert.equal(periodValues(Q3, ["assets", "liabilities"]), "Q3 FY2027: Assets 250.00B · Liabilities 60.00B");
   assert.equal(periodValues({ ...Q3, netIncome: null, netMarginPct: null }, ["revenue", "netIncome", "netMarginPct"]), "Q3 FY2027: Revenue 115.84B");
   assert.equal(periodValues(null, ["revenue"]), "");
+});
+
+test("on the board, a quarter whose report date is the app's guess says so (2026-11-29 review)", () => {
+  const quarter = { label: "Q4 FY2026", estimate: true, estimatedDate: true, reportDate: "2027-02-18", timing: "Time not confirmed", epsEstimate: null, revenueEstimate: null };
+  const [eps] = periodCards(quarter);
+  assert.deepEqual(eps.rows.find((row) => row.label === "Expected report"), { label: "Expected report", value: `${dateLabel("2027-02-18")} · estimated date` });
+  assert.equal(expectedLine(quarter), `${dateLabel("2027-02-18")} · estimated date`);
+  assert.equal(expectedLine({ ...quarter, estimatedDate: false, timing: "After market close" }), `${dateLabel("2027-02-18")} · After market close`);
+});
+
+test("an estimated next report says it is estimated (2026-11-29: Ganesh chose 'Yes, marked estimated')", () => {
+  const report = { date: "2027-02-18", timingCode: "tbd", timing: "Time not confirmed", upcoming: true, estimated: true };
+  const card = earningsCard(report);
+  assert.equal(card.title, "Earnings expected");
+  assert.equal(card.rows[0].note, "Estimated date, not announced yet");
+  assert.equal(nextReportLine([report]), `Next earnings: ${dateLabel("2027-02-18")} · estimated date`);
 });

@@ -736,11 +736,15 @@ def build_quarterly(sec: dict, earnings: object, finnhub_quarters: object = None
             "label": _quarter_label(fiscal_year, quarter), "fiscalYear": fiscal_year, "fiscalQuarter": quarter,
             "periodEnd": end.isoformat(), "estimate": True,
             "reportDate": report["day"].isoformat(), "timingCode": code, "timing": timing,
+            # The app's guess (a quarter after the last report), not a date the company announced (2026-11-29).
+            "estimatedDate": report.get("estimated") is True,
             "revenue": None, "netIncome": None, "netMarginPct": None, "eps": None, "epsBasis": "",
             "epsEstimate": _num(report.get("epsEstimate")), "revenueEstimate": _num(report.get("revenueEstimate")),
             "epsSurprisePct": None, "revenueSurprisePct": None, "assets": None, "liabilities": None, "analysts": None,
         })
         last = {"periodEnd": end, "fiscalYear": fiscal_year, "fiscalQuarter": quarter}
+    for row in out:
+        row.setdefault("estimatedDate", False)  # every row has every field the screen reads
     return out + coming
 
 

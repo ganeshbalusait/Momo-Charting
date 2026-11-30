@@ -317,6 +317,33 @@ e2eTest("when the first read of the news fails the chart asks again within secon
   });
 }, { timeout: 300_000 });
 
+// 2026-11-29, Ganesh chose "The stock's" (a leveraged ETF shows its stock's icons) and "Yes, marked estimated"
+// (a next report not announced yet gets an estimated E). The fixture says the icons are NVDA's, as the server
+// says for AAPU -> AAPL; the AAPL chart is used because it is the one the tests load.
+e2eTest("a chart whose icons are another stock's says so, and an estimated E is drawn faded and named estimated", async () => {
+  const owned = () => {
+    const body = events().json;
+    return { json: { ...body, eventsFor: "NVDA", earnings: body.earnings.map((row) => (row.upcoming ? { ...row, estimated: true, timingCode: "tbd", timing: "Time not confirmed" } : row)) } };
+  };
+  await withCharts(dailyChart({ "GET /api/chart-events": owned, "GET /api/ai/headlines": AI_OFF }), async (app) => {
+    const { page } = app;
+    await waitForTape(page, { symbol: "AAPL", timeframe: "D", timeout: 120_000 });
+    const chart = card(page, 0);
+    await chart.locator(`${STRIP}[data-loaded="yes"]`).waitFor({ state: "attached", timeout: 30_000 });
+    const estimated = chart.locator(".chart-events-icon.is-earnings.is-estimated");
+    assert.equal(await estimated.count(), 1);
+    assert.match(await estimated.getAttribute("aria-label"), /^NVDA earnings expected around .+ \(estimated date\)$/);
+    const bolt = chart.locator(".chart-events-icon.is-news:visible");
+    assert.equal(await bolt.getAttribute("aria-label"), "Latest NVDA headlines (4)");
+    await bolt.click();
+    const popup = page.locator(NEWS);
+    await popup.waitFor({ state: "visible", timeout: 15_000 });
+    assert.match(await popup.locator("header b").innerText(), /Headlines for NVDA/);
+    assert.equal(await popup.locator('[data-testid="chart-events-follows"]').innerText(), "AAPL follows NVDA: these are NVDA's headlines.");
+    noPageErrors(app);
+  });
+}, { timeout: 300_000 });
+
 // 2026-11-29, Ganesh on his phone: "It takes time to show. Both earnings and news". The bolts come from the
 // news reader's readings; the first answer after a restart had none yet, and the chart asked again a minute later.
 e2eTest("while the server's news reader is still reading, the chart asks again within seconds and the bolts appear", async () => {

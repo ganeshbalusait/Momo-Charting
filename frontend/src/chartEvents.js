@@ -308,11 +308,27 @@ export function nextEarnings(earnings = []) {
 // TradingView's "Earnings & Revenue" now.
 
 // One line for an icon's tooltip and screen-reader label.
+// Whose news and earnings the icons are: a leveraged single-stock ETF's stock (the server says, as eventsFor:
+// AAPU's chart shows AAPL's, 2026-11-29), else the chart's own ticker.
+export function eventsOwner(payload, ticker = "") {
+  return String(payload?.eventsFor || "").trim() || ticker;
+}
+
+// The line at the top of the headlines on a leveraged ETF's chart ("" on a stock's own chart). An inverse fund
+// (TSLQ) moves opposite to its stock, so the stock's good news is bad for it (2026-11-29 review).
+export function followsLine(chart, owner, inverse = false) {
+  if (!chart || !owner || chart === owner) return "";
+  return inverse
+    ? `${chart} moves opposite to ${owner}: these are ${owner}'s headlines, so good news for ${owner} is bad for ${chart}.`
+    : `${chart} follows ${owner}: these are ${owner}'s headlines.`;
+}
+
 export function markerLabel(marker, ticker = "") {
   if (!marker) return "";
   if (marker.latest) return marker.count ? `Latest ${ticker} headlines (${marker.count})` : `Latest ${ticker} headlines`;
   if (marker.kind === "earnings") {
     const when = dayLabel(marker.report?.date, true);
+    if (marker.upcoming && marker.report?.estimated) return `${ticker} earnings expected around ${when} (estimated date)`;
     return marker.upcoming ? `${ticker} earnings expected ${when}` : `${ticker} earnings ${when}`;
   }
   const days = marker.days || [];

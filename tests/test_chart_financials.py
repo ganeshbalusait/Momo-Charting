@@ -229,6 +229,14 @@ def test_the_reports_to_come_are_estimate_rows_for_the_next_fiscal_quarters():
     assert [row["estimate"] for row in answer["quarterly"]] == [False] * 7 + [True] * 2
 
 
+def test_an_estimated_report_date_stays_marked_on_the_board():
+    """2026-11-29 review: the chart's E said "estimated date", but See all showed the guess as an expected report."""
+    rows = [dict(row, estimated=True) if row["date"] == "2027-02-23" else row for row in JANCO_EARNINGS]
+    answer = chart_financials.build_financials("JAN", facts=JANCO, earnings=rows, today=TODAY)
+    coming = [row for row in answer["quarterly"] if row["estimate"]]
+    assert [(row["reportDate"], row.get("estimatedDate")) for row in coming] == [("2027-02-23", True), ("2027-05-18", False)]
+
+
 def test_at_most_eight_reported_quarters_and_two_to_come():
     more = JANCO_EARNINGS + [{"date": "2027-08-25", "epsEstimate": 7.0, "upcoming": True}]
     # Every quarter from 2020 to March 2026 (no hole: since the 2026-11-29 review a hole ends the run shown).

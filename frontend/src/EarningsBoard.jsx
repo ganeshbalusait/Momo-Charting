@@ -15,7 +15,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight, Moon, Sparkles, Sun } from "lucide-react";
 import {
-  barChart, dateLabel, defaultPill, earningsCard, earningsSummaryUrl, financialsUrl, isPickKey, matchQuarter, moneyText, nextReportLine, periodCards, periodValues,
+  barChart, dateLabel, defaultPill, earningsCard, earningsSummaryUrl, expectedLine, financialsUrl, isPickKey, matchQuarter, moneyText, nextReportLine, periodCards, periodValues,
   pills, seriesName,
 } from "./chartFinancials.js";
 import { Popup } from "./chartEventsPopup.jsx";
@@ -249,7 +249,7 @@ export function EarningsBoard({ ticker, onClose }) {
     if (strip && pill) strip.scrollLeft = Math.max(pill.offsetLeft - (strip.clientWidth - pill.offsetWidth) / 2, 0);
   }, [mode, selected, available, rows.length]);
 
-  const expected = row?.estimate ? [dateLabel(row.reportDate), row.reportDate ? row.timing : ""].filter(Boolean).join(" · ") : "";
+  const expected = row?.estimate ? expectedLine(row) : "";
   const sources = Array.isArray(body?.sources) && body.sources.length ? body.sources.map((name) => (name === "SEC filings" ? "SEC" : name)).join(", ") : "SEC, Finnhub, FMP";
 
   return createPortal(

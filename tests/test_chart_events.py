@@ -431,6 +431,65 @@ def test_fetch_earnings_adds_the_sec_reports_fmp_did_not_give():
     assert [r["date"] for r in rows] == ["2027-02-02"]
 
 
+def test_a_company_with_no_announced_next_date_gets_an_estimated_one():
+    """2026-11-29, Ganesh chose "Yes, marked estimated": GAP, ANF, DLTR had reported and had no upcoming E."""
+    def request(url):
+        if "financialmodelingprep" in url:
+            raise OSError("429")
+        return {"earningsCalendar": [{"symbol": "GAP", "date": "2026-11-19", "hour": "amc", "epsActual": 0.79, "epsEstimate": 0.7855}]}
+
+    rows = chart_events.fetch_earnings("GAP", request, fmp_key="k1", finnhub_key="k2", today=date(2026, 11, 29))
+    assert [(r["date"], r["upcoming"], r.get("estimated", False), r["timingCode"]) for r in rows] == [
+        ("2026-11-19", False, False, "amc"),
+        ("2027-02-18", True, True, "tbd"),   # 13 weeks on: the same weekday
+    ]
+
+
+def test_no_estimated_date_when_one_is_announced_or_the_guess_has_passed():
+    def announced(url):
+        if "financialmodelingprep" in url:
+            raise OSError("429")
+        return {"earningsCalendar": [
+            {"symbol": "GAP", "date": "2026-11-19", "hour": "amc", "epsActual": 0.79},
+            {"symbol": "GAP", "date": "2027-03-05", "hour": "amc", "epsEstimate": 0.6},
+        ]}
+
+    rows = chart_events.fetch_earnings("GAP", announced, fmp_key="k1", finnhub_key="k2", today=date(2026, 11, 29))
+    assert [r["date"] for r in rows if r["upcoming"]] == ["2027-03-05"] and not any(r.get("estimated") for r in rows)
+
+    def late(url):
+        if "financialmodelingprep" in url:
+            raise OSError("429")
+        return {"earningsCalendar": [{"symbol": "ZLAT", "date": "2026-07-01", "hour": "amc", "epsActual": 0.1}]}
+
+    rows = chart_events.fetch_earnings("ZLAT", late, fmp_key="k1", finnhub_key="k2", today=date(2026, 11, 29))
+    assert not any(r["upcoming"] for r in rows)  # 13 weeks on is already past: no guess
+
+
+def test_a_company_no_provider_lists_still_gets_its_sec_reports():
+    """HUT and GLXY: neither provider lists them; they file results 8-Ks with the SEC."""
+    def request(url):
+        if "financialmodelingprep" in url:
+            return []
+        return {"earningsCalendar": []}
+
+    past = [{"symbol": "HUT", "date": "2026-11-04", "hour": "bmo", "quarter": 3, "year": 2026, "epsActual": -0.1}]
+    rows = chart_events.fetch_earnings("HUT", request, fmp_key="k1", finnhub_key="k2", today=date(2026, 11, 29), past_reports=lambda: past)
+    assert [(r["date"], r["upcoming"], r.get("estimated", False)) for r in rows] == [
+        ("2026-11-04", False, False), ("2027-02-03", True, True),
+    ]
+    # The background pass leaves a company no provider lists to the chart's own read (2026-11-29 review: ~40
+    # funds on the watchlist made an SEC and a Finnhub call each on every pass, for nothing).
+    asked = []
+    rows = chart_events.fetch_earnings(
+        "HUT", request, fmp_key="", finnhub_key="k2", today=date(2026, 11, 29),
+        past_reports=lambda: asked.append(1) or past, unlisted_too=False,
+    )
+    assert rows == [] and asked == []
+    # A fund: no results filings, so still nothing.
+    assert chart_events.fetch_earnings("ZFND", request, fmp_key="k1", finnhub_key="k2", today=date(2026, 11, 29), past_reports=lambda: []) == []
+
+
 def test_an_answer_from_one_provider_is_shown_but_asked_again_soon():
     """2026-11-29: FMP was out of calls (429) for the evening. Finnhub's rows were shown, but kept as the full
     answer for 12 hours, so the next morning's charts missed FMP's past reports until midday."""

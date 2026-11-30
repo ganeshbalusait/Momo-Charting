@@ -17,7 +17,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Zap } from "lucide-react";
 import {
-  chartEventMarkers, eventsSignature, eventsUrl, headlineList, iconSpot, headlineStamp, headlinesUrl, logoUrl, markerLabel, moodLine,
+  chartEventMarkers, eventsOwner, eventsSignature, eventsUrl, followsLine, headlineList, iconSpot, headlineStamp, headlinesUrl, logoUrl, markerLabel, moodLine,
   nextLoadDelay, stillComing, toneLabel, uncrowded,
 } from "./chartEvents.js";
 import { Popup } from "./chartEventsPopup.jsx";
@@ -157,7 +157,7 @@ function Logo({ symbol }) {
 // Laid out like TradingView's "Headlines for NVDA" sheet: a grab bar, the title in the middle, the AI points in a
 // tinted box, then one run of headlines, each with its tickers' logos and time · date · source over the bold
 // headline. Added to it: each point and headline says whether it is positive or negative news for the stock.
-function NewsPopup({ ticker, payload, days, stamps, anchor, onClose }) {
+function NewsPopup({ ticker, chart = "", payload, days, stamps, anchor, onClose }) {
   const bullets = useHeadlineBullets(ticker, true);
   const list = useMemo(() => headlineList(payload?.news, days, stamps), [payload, days, stamps]);
   // Only the headlines that lean one way are counted: a 45-day list is mostly neutral.
@@ -172,6 +172,7 @@ function NewsPopup({ ticker, payload, days, stamps, anchor, onClose }) {
         <button type="button" className="chart-events-close" aria-label="Close headlines" onClick={onClose}>×</button>
       </header>
       <div className="chart-events-scroll">
+        {followsLine(chart, ticker, payload?.eventsInverse === true) ? <p className="chart-events-follows" data-testid="chart-events-follows">{followsLine(chart, ticker, payload?.eventsInverse === true)}</p> : null}
         <div className="chart-events-ai" data-testid="chart-events-ai" data-status={bullets.status === "loading" ? "loading" : ready ? "ready" : "off"}>
           {bullets.status === "loading" ? <p className="chart-events-ai-note">The AI is reading the headlines…</p>
             : ready ? <ul>{bullets.body.bullets.map((text, index) => <li key={text} className={`is-${tones[index] || "neutral"}`} data-tone={tones[index] || "neutral"}>
@@ -206,6 +207,8 @@ export default function ChartEventMarkers({ symbol = "", chartApiRef, chartVersi
   const ticker = String(symbol || "").trim().toUpperCase();
   const enabled = useChartEventsEnabled();
   const payload = useChartEvents(ticker, enabled);
+  // A leveraged ETF's icons are its stock's news and earnings (AAPU shows AAPL's, 2026-11-29).
+  const owner = eventsOwner(payload, ticker);
   const [open, setOpen] = useState(null);
   const rootRef = useRef(null);
 
@@ -346,12 +349,12 @@ export default function ChartEventMarkers({ symbol = "", chartApiRef, chartVersi
         {markers.map((marker) => (marker.kind === "earnings" ? <button
           key={`e|${marker.time}|${marker.barsAhead}`}
           type="button"
-          className={`chart-events-icon is-earnings${marker.upcoming ? " is-upcoming" : ""}`}
+          className={`chart-events-icon is-earnings${marker.upcoming ? " is-upcoming" : ""}${marker.report?.estimated ? " is-estimated" : ""}`}
           data-kind="earnings"
           data-date={marker.report?.date}
           style={{ display: "none" }}
-          title={markerLabel(marker, ticker)}
-          aria-label={markerLabel(marker, ticker)}
+          title={markerLabel(marker, owner)}
+          aria-label={markerLabel(marker, owner)}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => openFrom(event, { type: "earnings", report: marker.report })}
         >E</button> : <button
@@ -363,19 +366,19 @@ export default function ChartEventMarkers({ symbol = "", chartApiRef, chartVersi
           data-days={marker.days.join(",")}
           data-stamps={marker.stamps.join(",")}
           style={{ display: "none" }}
-          title={markerLabel(marker, ticker)}
-          aria-label={markerLabel(marker, ticker)}
+          title={markerLabel(marker, owner)}
+          aria-label={markerLabel(marker, owner)}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => openFrom(event, { type: "news", days: marker.days, stamps: marker.stamps })}
         ><Zap size={12} aria-hidden="true" /></button>))}
       </div>
-      {enabled && open?.type === "news" ? <NewsPopup ticker={ticker} payload={payload} days={open.days} stamps={open.stamps} anchor={open.anchor} onClose={() => setOpen(null)} /> : null}
+      {enabled && open?.type === "news" ? <NewsPopup ticker={owner} chart={ticker} payload={payload} days={open.days} stamps={open.stamps} anchor={open.anchor} onClose={() => setOpen(null)} /> : null}
       {enabled && open?.type === "earnings" ? <EarningsCard
-        ticker={ticker} report={open.report} earnings={payload?.earnings} anchor={open.anchor}
+        ticker={owner} report={open.report} earnings={payload?.earnings} anchor={open.anchor}
         onClose={() => setOpen(null)} onSeeAll={() => setOpen({ type: "board" })}
       /> : null}
       {/* "See all" on the card: the board takes the card's place, and closing it goes back to the chart. */}
-      {enabled && open?.type === "board" ? <EarningsBoard ticker={ticker} onClose={() => setOpen(null)} /> : null}
+      {enabled && open?.type === "board" ? <EarningsBoard ticker={owner} onClose={() => setOpen(null)} /> : null}
     </>
   );
 }

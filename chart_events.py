@@ -226,6 +226,7 @@ def merge_earnings(fmp_rows: object, finnhub_rows: object, *, today: date, symbo
     return out
 
 
+ESTIMATED_NEXT_REPORT_DAYS = 91  # 13 weeks: a quarter later, on the same weekday
 SEC_REPORT_LOOKBACK_DAYS = 400
 # Two results filings closer than this are one quarter (a preliminary filing, then the report): the later is kept.
 SEC_REPORT_SAME_QUARTER_DAYS = 45
@@ -311,6 +312,7 @@ def fetch_earnings(
     finnhub_key: str = "",
     today: date,
     past_reports: Callable[[], list] | None = None,
+    unlisted_too: bool = True,
 ) -> list[dict]:
     """Ask both earnings providers for one ticker. One failing is not a failure;
     both failing raises, so the caller retries soon instead of keeping "none".
@@ -351,17 +353,32 @@ def fetch_earnings(
             errors.append(f"Finnhub {type(exc).__name__}")
     if asked and len(errors) == asked:
         raise OSError("; ".join(errors))
-    rows = merge_earnings(fmp_rows, finnhub_rows, today=today, symbol=ticker)
-    # Only for a company with a report to come: a fund or an index never reports, so no SEC call for it.
+    calendar = list(finnhub_rows or [])
+    rows = merge_earnings(fmp_rows, calendar, today=today, symbol=ticker)
     # FMP gave nothing (out of calls, or a company its free plan does not cover): Finnhub's calendar alone names
-    # the latest report at most (LITE that evening), so the earlier ones come from the SEC.
-    if past_reports is not None and rows and (not fmp_rows or not any(not row.get("upcoming") for row in rows)):
+    # the latest report at most (LITE that evening), so the earlier ones come from the SEC. Also when no provider
+    # lists the company at all (HUT, GLXY): a fund has no results filings, so it still gets nothing.
+    # ``unlisted_too`` False (the background pass): a company no provider lists waits for a chart's own read, so
+    # the watchlist's ~40 funds cost no SEC and Finnhub calls on every pass.
+    if past_reports is not None and (rows or unlisted_too) and (not fmp_rows or not any(not row.get("upcoming") for row in rows)):
         try:
             past = past_reports()
         except Exception:  # noqa: BLE001 - the SEC being slow never costs the providers' rows
             past = []
         if isinstance(past, list) and past:
-            rows = merge_earnings(fmp_rows, list(finnhub_rows or []) + past, today=today, symbol=ticker)
+            calendar += past
+            rows = merge_earnings(fmp_rows, calendar, today=today, symbol=ticker)
+    # No announced next date (a company that just reported: GAP, ANF, DLTR): an estimated one 13 weeks after the
+    # last report, the same weekday, marked "estimated" (Ganesh, 2026-11-29: "Yes, marked estimated").
+    reported = [row for row in rows if not row.get("upcoming")]
+    if reported and not any(row.get("upcoming") for row in rows):
+        guess = date.fromisoformat(max(row["date"] for row in reported)) + timedelta(days=ESTIMATED_NEXT_REPORT_DAYS)
+        if guess > today:
+            calendar.append({"symbol": ticker, "date": guess.isoformat(), "hour": ""})
+            rows = merge_earnings(fmp_rows, calendar, today=today, symbol=ticker)
+            for row in rows:
+                if row.get("upcoming") and row.get("date") == guess.isoformat():
+                    row["estimated"] = True
     if errors and not rows:
         # One provider failed and the other had nothing: that is not "no earnings" (it was kept 12 hours).
         raise OSError("; ".join(errors))

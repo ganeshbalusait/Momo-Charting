@@ -296,3 +296,21 @@ def test_a_report_older_than_the_sec_recent_list_is_said_so():
         assert earnings_digest.older_than_recent_filings(record, "2026-02-25") is False
     assert earnings_digest.older_than_recent_filings(SUBMISSIONS, "last week") is False
     assert earnings_digest.OLDER_THAN_RECENT_REASON == "The summary is only available for this company's reports from about the last year."
+
+def test_an_estimated_report_date_is_never_summarised():
+    """2026-11-29 review: the app's guessed next date sits in the same earnings rows; on that day the route
+    would look for a press release the company never filed."""
+    from datetime import date as _date
+
+    from agents import ai_endpoints
+
+    ai_endpoints.invalidate()
+    asked = []
+    today = _date.today().isoformat()
+    answer = ai_endpoints.earnings_summary(
+        "ZGES", today,
+        reports_loader=lambda ticker: [{"date": today, "upcoming": True, "estimated": True}],
+        release_loader=lambda ticker, report: asked.append(report) or {"reason": "none"},
+    )
+    assert answer["available"] is False and "no past earnings report" in answer["reason"]
+    assert asked == []

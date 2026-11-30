@@ -162,7 +162,10 @@ export function earningsCard(report, quarter = null) {
   if (!report) return null;
   const upcoming = report.upcoming === true;
   const timing = timingOf(report, quarter);
-  const rows = [{ label: "Date", value: dateLabel(report.date) || String(report.date || ""), note: timing.text, icon: timing.icon }];
+  // A date the company has not announced is the app's estimate, a quarter after the last report (2026-11-29).
+  const rows = [report.estimated === true
+    ? { label: "Date", value: dateLabel(report.date) || String(report.date || ""), note: "Estimated date, not announced yet", icon: "" }
+    : { label: "Date", value: dateLabel(report.date) || String(report.date || ""), note: timing.text, icon: timing.icon }];
   const fiscal = String(quarter?.label || "") || fiscalLabel(report);
   const ending = periodLabel(quarter?.periodEnd);
   if (ending) rows.push({ label: "Period ending", value: [ending, fiscal].filter(Boolean).join(" · ") });
@@ -188,6 +191,7 @@ export function nextReport(earnings) {
 // "Next earnings: Tue 23 Feb '27 · After market close" ("" when none is scheduled).
 export function nextReportLine(earnings) {
   const report = nextReport(earnings);
+  if (report?.estimated === true) return `Next earnings: ${dateLabel(report.date)} · estimated date`;
   return report ? `Next earnings: ${[dateLabel(report.date), timingOf(report).text].filter(Boolean).join(" · ")}` : "";
 }
 
@@ -226,11 +230,19 @@ const NO_FIGURE = "\u2013";
 // The EPS card and the Revenue card of one period: [{ key, title, rows: [{ label, value, direction?, muted? }], note }].
 // The title follows the picked period's own basis ("EPS (GAAP)" for a filed figure: the yearly rows, and the
 // older quarters of a list whose recent quarters are adjusted). "Surprise" is a row only when there is one.
+// "Thu 18 Feb '27 · After market close" for a quarter still to come; "· estimated date" in place of the time
+// when the date is the app's guess, not the company's (2026-11-29 review).
+export function expectedLine(row) {
+  if (!row?.reportDate) return "";
+  const when = row.estimatedDate === true ? "estimated date" : row.timing;
+  return [dateLabel(row.reportDate), when].filter(Boolean).join(" · ");
+}
+
 export function periodCards(row) {
   if (!row) return [];
   const future = row.estimate === true;
   const gaap = !future && row.epsBasis === "gaap";
-  const expected = future ? dateLabel(row.reportDate) : "";
+  const expected = future ? (row.estimatedDate === true ? expectedLine(row) : dateLabel(row.reportDate)) : "";
   const build = ({ key, title, reported, estimate, write, kind, noSurprise, note }) => {
     const rows = [];
     if (future) {

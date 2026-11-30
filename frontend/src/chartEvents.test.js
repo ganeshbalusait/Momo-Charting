@@ -3,8 +3,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   businessDaysAfter, chartEventMarkers, easternDay, iconSpot, eventsSignature, eventsUrl, headlineGroups, headlineList, headlineStamp, logoUrl, markerLabel, moodLine,
-  netTone, nextEarnings, nextLoadDelay, stillComing, toneCounts, toneLabel, uncrowded,
+  eventsOwner, followsLine, netTone, nextEarnings, nextLoadDelay, stillComing, toneCounts, toneLabel, uncrowded,
 } from "./chartEvents.js";
+
+test("an estimated E is named as estimated, and a leveraged ETF's icons name the stock", () => {
+  const estimated = { kind: "earnings", upcoming: true, report: { date: "2027-02-18", upcoming: true, estimated: true } };
+  assert.equal(markerLabel(estimated, "GAP"), "GAP earnings expected around Thu, Feb 18, 2027 (estimated date)");
+  assert.equal(eventsOwner({ eventsFor: "AAPL" }, "AAPU"), "AAPL");
+  assert.equal(eventsOwner(null, "AAPU"), "AAPU");
+  assert.equal(eventsOwner({ eventsFor: "" }, "NVDA"), "NVDA");
+  assert.equal(followsLine("AAPU", "AAPL", false), "AAPU follows AAPL: these are AAPL's headlines.");
+  assert.equal(followsLine("TSLQ", "TSLA", true), "TSLQ moves opposite to TSLA: these are TSLA's headlines, so good news for TSLA is bad for TSLQ.");
+  assert.equal(followsLine("NVDA", "NVDA", false), "");
+});
 import { earningsCard } from "./chartFinancials.js";
 
 // A clock time in New York as epoch seconds (November: UTC-5; July: UTC-4).

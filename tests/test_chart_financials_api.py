@@ -162,7 +162,7 @@ def test_the_first_read_answers_pending_and_then_the_whole_table(monkeypatch):
     fields = {"label", "fiscalYear", "periodEnd", "estimate", "revenue", "netIncome", "netMarginPct", "eps", "epsBasis",
               "epsEstimate", "revenueEstimate", "epsSurprisePct", "revenueSurprisePct", "assets", "liabilities", "analysts"}
     assert all(set(row) == fields for row in body["annual"])
-    assert all(set(row) == fields | {"fiscalQuarter", "reportDate", "timingCode", "timing"} for row in body["quarterly"])
+    assert all(set(row) == fields | {"fiscalQuarter", "reportDate", "timingCode", "timing", "estimatedDate"} for row in body["quarterly"])
     # Read once and kept: the second answer made no new request.
     assert again == body
     assert outside.sec == [f"facts:{SYMBOL}"]
@@ -197,8 +197,10 @@ def test_a_fund_an_index_and_a_future_answer_in_plain_words(monkeypatch):
     assert index["available"] is False and "index" in index["reason"] and index["pending"] is False
     assert future["available"] is False and "future" in future["reason"]
     assert nothing["available"] is False and nothing["reason"]
-    # An index or a future is never looked up.
-    assert outside.sec == asked_for_the_fund == ["facts:ZETF"]
+    # An index or a future is never looked up. A fund's filings list is read once (2026-11-29: a company no
+    # provider lists, like HUT, gets its past reports from its SEC results filings; a fund has none).
+    assert outside.sec == asked_for_the_fund
+    assert sorted(asked_for_the_fund) == ["facts:ZETF", "submissions:ZETF"]
 
 
 def test_the_sec_not_answering_is_said_and_not_kept_as_no_data(monkeypatch):

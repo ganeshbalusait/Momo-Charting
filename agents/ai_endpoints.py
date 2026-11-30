@@ -434,7 +434,8 @@ def earnings_summary(
     # tried again after a minute.
     report = next((
         row for row in (rows if isinstance(rows, (list, tuple)) else [])
-        if isinstance(row, dict) and str(row.get("date") or "")[:10] == day
+        # The app's estimated next date is never a report (2026-11-29): no press release to look for.
+        if isinstance(row, dict) and str(row.get("date") or "")[:10] == day and row.get("estimated") is not True
     ), None)
     if report is None or wanted > datetime.now(timezone.utc).date():
         return _unavailable(

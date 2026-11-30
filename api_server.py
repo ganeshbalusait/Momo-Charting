@@ -1055,6 +1055,19 @@ def _with_sector_profiles(rows: list[dict], symbols: list[str]) -> list[dict]:
         return rows
 
 
+def chart_events_owner(symbol: str) -> str:
+    """Whose news and earnings a chart shows: a leveraged single-stock ETF's stock (AAPU -> AAPL, from the
+    options side's list), else the ticker itself."""
+    ticker = str(symbol or "").strip().upper()
+    return CHART_EVENTS_EXTRA_OWNERS.get(ticker) or DEFAULT_OPTION_UNDERLYING_MAP.get(ticker, ticker)
+
+
+# Leveraged single-stock ETFs on the watchlist that the options side's list does not name (chart icons only).
+CHART_EVENTS_EXTRA_OWNERS = {"MSFU": "MSFT"}
+# Inverse funds: they move opposite to their stock, so the stock's good news is bad for them (2026-11-29 review).
+CHART_EVENTS_INVERSE = {"TSLQ"}
+
+
 def _chart_warm_market_hours(now: datetime | None = None) -> bool:
     """09:25-16:05 ET on a weekday (holidays count as open: the pass is only gentler)."""
     moment = (now or datetime.now(timezone.utc)).astimezone(EASTERN_TZ)
@@ -11055,7 +11068,7 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
                 tickers = ["SPY"]
             seen: set[str] = set()
             for raw in tickers:
-                ticker = chart_events.clean_symbol(raw)
+                ticker = chart_events_owner(chart_events.clean_symbol(raw))  # an ETF's icons are its stock's
                 if not ticker or ticker in seen:
                     continue
                 seen.add(ticker)
@@ -11203,6 +11216,7 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             finnhub_key=finnhub_key,
             today=today,
             past_reports=past_reports,
+            unlisted_too=fmp,  # the background pass (Finnhub only) leaves unlisted companies to a chart's read
         )
 
     def chart_events_payload(self, symbol: str) -> dict:
@@ -11210,7 +11224,10 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
         Informational only: never changes a scanner or trading decision."""
         import chart_events
 
-        ticker = chart_events.clean_symbol(symbol)
+        chart = chart_events.clean_symbol(symbol)
+        # A leveraged single-stock ETF shows its stock's news and earnings (2026-11-29, Ganesh: "The stock's"):
+        # nobody writes news about AAPU, and it has no earnings of its own.
+        ticker = chart_events_owner(chart)
         news_error = ""
         try:
             news = self.chart_news_rows(ticker)
@@ -11218,6 +11235,9 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             news = []
             news_error = f"{type(exc).__name__}: {exc}"
         payload = chart_events.build_payload(ticker, news, self._earnings_book_for_chart().get(ticker), news_error=news_error)
+        payload["symbol"] = chart
+        payload["eventsFor"] = ticker
+        payload["eventsInverse"] = chart != ticker and chart in CHART_EVENTS_INVERSE
         payload["newsPending"] = self.chart_news_pending(ticker)
         return payload
 

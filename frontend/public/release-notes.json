@@ -2,6 +2,16 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-11-30T00:31:28-05:00",
+      "heading": "Chart icons on every watchlist ticker: leveraged ETFs, estimated next dates, unlisted companies",
+      "items": [
+        "Leveraged single-stock ETFs now show their stock's news bolt and E icons: AAPU shows AAPL's, PALU shows PANW's, MSFU shows MSFT's. The headlines sheet says so at the top (\"AAPU follows AAPL: these are AAPL's headlines\"). TSLQ moves opposite to TSLA, and the sheet says that good news for TSLA is bad for TSLQ.",
+        "A company that has just reported and has not announced its next date (GAP, ANF, DLTR ...) now gets an estimated E about 13 weeks after its last report, on the same weekday. It is drawn fainter, its card says \"Estimated date, not announced yet\", and the See all board says \"estimated date\". It is replaced by the real date once the company announces it, and the AI never summarises it.",
+        "Companies the earnings calendars do not list (HUT, GLXY) get their past E icons from their SEC results filings when you open their chart.",
+        "Good to know: funds and index ETFs (QQQ, SOXL, GLD ...) do not report earnings, so they still show no E icon. Foreign companies (TSM, ASML, SPOT ...) show past reports again once FMP's free daily calls reset."
+      ]
+    },
+    {
       "at": "2026-11-29T23:42:12-05:00",
       "heading": "Chart earnings: all recent past reports for companies FMP does not cover",
       "items": [

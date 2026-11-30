@@ -9,6 +9,9 @@
 }
 .chart-events-icon.is-earnings { border: 1.5px solid #2fbf8f; border-radius: 5px; background: #0f2a22; color: #46e0a8; }
 .chart-events-icon.is-earnings.is-upcoming { border-style: dashed; background: #10201b; }
+/* A date the company has not announced (the app's estimate, 2026-11-29): fainter still. */
+.chart-events-icon.is-earnings.is-estimated { opacity: 0.55; border-style: dotted; }
+.chart-events-follows { margin: 0 0 8px; font-size: 12px; color: #9aa4b2; }
 .chart-events-icon.is-news { border: 1.5px solid #a970ff; border-radius: 50%; background: #1f1533; color: #c9a4ff; }
 .chart-events-icon:hover, .chart-events-icon:focus-visible { filter: brightness(1.35); outline: none; }
 

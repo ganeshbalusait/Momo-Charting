@@ -326,6 +326,30 @@ def test_with_fmp_out_of_calls_the_last_report_comes_from_the_sec(monkeypatch):
     ]
 
 
+def test_a_leveraged_etf_chart_shows_its_stocks_news_and_earnings(stored_headlines, earnings_sources, monkeypatch):
+    """2026-11-29, Ganesh chose "The stock's": AAPU's chart shows AAPL's bolt and E icons (nobody writes news
+    about the ETF). The app's own ETF -> stock list (the options side's) says which stock."""
+    monkeypatch.setitem(api_server.DEFAULT_OPTION_UNDERLYING_MAP, "ZEVU", SYMBOL)
+    with running_api() as api:
+        status, etf = events(api, "ZEVU")
+        _status, stock = events(api, SYMBOL)
+    assert status == 200
+    assert etf["symbol"] == "ZEVU" and etf["eventsFor"] == SYMBOL and stock["eventsFor"] == SYMBOL
+    assert [item["headline"] for item in etf["news"]] == [item["headline"] for item in stock["news"]]
+    assert etf["earnings"] == stock["earnings"] and etf["earnings"]
+    assert etf["eventsInverse"] is False and stock["eventsInverse"] is False
+
+
+def test_an_inverse_etf_is_said_to_move_opposite_its_stock(stored_headlines, earnings_sources, monkeypatch):
+    """2026-11-29 review: TSLQ (-2x TSLA) was described as following TSLA, with TSLA's good news shown as good."""
+    assert "TSLQ" in api_server.CHART_EVENTS_INVERSE
+    monkeypatch.setitem(api_server.DEFAULT_OPTION_UNDERLYING_MAP, "ZEVQ", SYMBOL)
+    monkeypatch.setattr(api_server, "CHART_EVENTS_INVERSE", {"ZEVQ"})
+    with running_api() as api:
+        status, body = events(api, "ZEVQ")
+    assert status == 200 and (body["eventsFor"], body["eventsInverse"]) == (SYMBOL, True)
+
+
 def test_the_watchlist_is_warmed_so_a_tapped_chart_has_its_news_and_earnings_ready(monkeypatch):
     # 2026-11-29: "It should work on all our watchlist tickers?" - every ticker's headlines are read
     # and its earnings asked for in the background after a restart, one at a time.
