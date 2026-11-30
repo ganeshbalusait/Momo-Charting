@@ -22,8 +22,8 @@ import {
 import { ChartProjectRoiPrimitive } from "./chartProjectRoiPrimitive.js";
 import ChartTimeMachine, { CHART_SHOW_OPTIONS, chartShowOf, useTimeMachine } from "./ChartTimeMachine.jsx";
 import { chartPlanLines } from "./chartTimeMachine.js";
-import { roiAutoNote, roiAutoSide, roiViewOf } from "./chartRoiAutoSide.js";
-import { oddsButtonTap, phoneSideButtonTap, roiButtonTap } from "./chartRoiToolbar.js";
+import { roiAutoNote, roiAutoSide, roiNextView, roiViewOf } from "./chartRoiAutoSide.js";
+import { oddsButtonTap } from "./chartRoiToolbar.js";
 import { freshRoiPlan, readRoiCarry, roiCarryFrom, roiCarryFromPlans, roiPlanOnArrival, writeRoiCarry } from "./chartRoiCarry.js";
 import TradeCheck from "./TradeCheck.jsx";
 
@@ -510,12 +510,15 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
     savePlans({ ...getPlans(), [ticker]: { ...projectRoiSwapSide(current, autoWanted), both: false } });
   }, [ticker, autoWanted, planSide]);
 
-  // ROI and Odds are plain on/off switches (2026-11-30, chartRoiToolbar.js): no card pops up.
   const toggleRoi = () => {
     if (!ticker) return;
-    const next = roiButtonTap(plan, fresh);
-    save(next.plan);
-    if (next.closeCard) onCardOpenChange?.(false);
+    if (on) {
+      save({ ...plan, hidden: true });
+      onCardOpenChange?.(false);
+      return;
+    }
+    save(plan ? { ...plan, hidden: false } : fresh());
+    onCardOpenChange?.(true);
   };
   const pick = (wanted) => {
     if (!plan) return;
@@ -559,28 +562,27 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
         type="button"
         onClick={(event) => {
           event.stopPropagation();
-          // Odds % labels on the chart on / off; the card stays as it is.
+          // Odds on the chart on / off, nothing else (2026-11-30: "Odds click - on/off,
+          // ROI click - on/off/card open"). The card opens from ROI or the side buttons.
           save(oddsButtonTap(plan));
         }}
-        title={show !== "roi" ? `Odds on for ${ticker}: tap to hide the % labels` : `Odds off: tap to show the odds of target vs stop on ${ticker}'s lines`}
+        title={show !== "roi" ? `Odds on for ${ticker}: tap to hide the odds on the lines` : `Odds off: tap to show the odds of target vs stop on ${ticker}'s lines`}
         aria-label={`Odds from here for ${ticker}`}
         aria-pressed={show !== "roi"}
       >Odds</button> : null}
-      {/* Phone (CSS shows this and hides the side buttons above): the toolbar row has
+      {/* Phone (CSS shows this and hides the three above): the toolbar row has
           room for one more 24 px button, not three - three pushed the row
-          into a sideways scroll that slid it under the ticker box. Its letter
-          shows the side drawn; a tap opens or closes the ROI card, where the
-          side is picked (2026-11-30: ROI and Odds no longer open the card). */}
+          into a sideways scroll that slid it under the ticker box. One tap
+          steps Call -> Put -> Both -> Auto. */}
       {on ? <button
         className="oi-finder-chart-roi-cycle"
         type="button"
         onClick={(event) => {
           event.stopPropagation();
-          onCardOpenChange?.(phoneSideButtonTap(cardOpen));
+          pick(roiNextView(view));
         }}
-        title={`ROI side: ${SIDE_NAMES[view] || "Call"}. Tap to ${cardOpen ? "close" : "open"} the ROI card`}
-        aria-label={`ROI card, side ${(SIDE_NAMES[view] || "Call").toLowerCase()}`}
-        aria-pressed={cardOpen}
+        title={`ROI side: ${SIDE_NAMES[view] || "Call"} (tap for ${SIDE_NAMES[roiNextView(view)]})`}
+        aria-label={`ROI side ${(SIDE_NAMES[view] || "Call").toLowerCase()}, tap to change`}
       >{(SIDE_NAMES[view] || "Call")[0]}</button> : null}
     </span>
   );

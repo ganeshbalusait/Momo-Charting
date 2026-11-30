@@ -23,15 +23,14 @@ const LINES = '[data-testid="chart-project-roi-lines"]';
 // on) pick the side, and tapping the picked side opens or closes the card.
 const side = (chart, name) => chart.locator(`button.oi-finder-chart-roi-side[aria-label="ROI ${name} side"]`);
 
-// ROI and Odds are plain on/off switches (2026-11-30): the card opens from the
-// lit side button on a desktop, or the C button on a phone.
-const cardOpener = (chart) => chart.locator('button.oi-finder-chart-roi-side[aria-pressed="true"]:visible, button.oi-finder-chart-roi-cycle:visible').first();
-
 async function openCard(chart) {
   const roiButton = chart.locator("button.oi-finder-chart-roi");
   if (await chart.locator(ROI).isVisible()) return chart.locator(ROI);
-  if ((await roiButton.getAttribute("aria-pressed")) !== "true") await roiButton.click();
-  await cardOpener(chart).click();
+  if ((await roiButton.getAttribute("aria-pressed")) === "true") {
+    await chart.locator('button.oi-finder-chart-roi-side[aria-pressed="true"]').click();
+  } else {
+    await roiButton.click();
+  }
   const roi = chart.locator(ROI);
   await roi.waitFor({ state: "visible", timeout: 30_000 });
   // The card fills once the chart's option chain arrives; on a loaded evening
@@ -211,14 +210,10 @@ e2eTest("on a phone, after typing an entry and scrolling, the × is still on scr
     await roi.locator(".chart-project-roi-close").click();
     await roi.waitFor({ state: "detached" });
     assert.ok((await drawnLines(chart)).length >= 2, "closing keeps the lines");
-    // On a phone the Call/Put/Both buttons are hidden: ROI off then on keeps the card closed (plan kept);
-    // the C button brings it back (2026-11-30).
+    // On a phone the Call/Put/Both buttons are hidden: ROI off then on brings the card back (plan kept).
     const roiButton = chart.locator("button.oi-finder-chart-roi");
     await roiButton.click();
     await roiButton.click();
-    await chart.locator(LINES).waitFor({ state: "attached", timeout: 30_000 });
-    assert.equal(await chart.locator(ROI).count(), 0, "ROI on does not open the card");
-    await chart.locator("button.oi-finder-chart-roi-cycle").click();
     const again = chart.locator(ROI);
     await again.waitFor({ state: "visible", timeout: 30_000 });
     await again.locator(".chart-project-roi-done").scrollIntoViewIfNeeded();
@@ -326,7 +321,6 @@ e2eTest("ROI on the toolbar: selected = lines on, tap again = off (the plan is k
     await waitAllLabelsDrawn(page, chart);
     assert.equal((await plans(page)).AAPL.hidden, false);
     assert.equal((await plans(page)).AAPL.createdAt, before.createdAt);
-    assert.equal(await chart.locator(ROI).count(), 0, "ROI on shows the lines only; no card pops up (2026-11-30)");
     // Tapping the picked side closes and reopens the card.
     await side(chart, "call").click();
     await chart.locator(ROI).waitFor({ state: "detached", timeout: 10_000 });
@@ -336,7 +330,7 @@ e2eTest("ROI on the toolbar: selected = lines on, tap again = off (the plan is k
   });
 });
 
-e2eTest("on a phone ROI + one C/P/B/A button fit the toolbar row; the button opens the card, where the side is picked", async () => {
+e2eTest("on a phone ROI + one C/P/B/A button fit the toolbar row; the button steps Call, Put, Both, Auto", async () => {
   await withApp(chartAppOptions({ viewport: PHONE }), async (app) => {
     const { page } = app;
     const chart = await chartCard(page, "AAPL");
@@ -350,21 +344,15 @@ e2eTest("on a phone ROI + one C/P/B/A button fit the toolbar row; the button ope
     }));
     assert.ok(row.overflow <= 1, `the toolbar row overflows by ${row.overflow}px`);
     assert.equal(row.y, "hidden");
-    // ROI on did not open the card; the C button does (2026-11-30), and closes it again.
-    assert.equal(await chart.locator(ROI).count(), 0, "ROI on does not open the card");
-    assert.equal((await cycle.innerText()).trim(), "C");
-    await cycle.click();
-    const roi = chart.locator(ROI);
-    await roi.waitFor({ state: "visible", timeout: 30_000 });
-    assert.equal(await cycle.getAttribute("aria-pressed"), "true");
-    // The side is picked inside the card; the letter follows it.
-    await roi.locator(".chart-project-roi-title").waitFor({ state: "visible", timeout: 120_000 });
-    await roi.locator('button[aria-label="Pick the side automatically"]').click();
-    for (let i = 0; i < 50 && (await cycle.innerText()).trim() !== "A"; i += 1) await page.waitForTimeout(100);
-    assert.equal((await cycle.innerText()).trim(), "A");
-    await cycle.click();
-    await roi.waitFor({ state: "detached", timeout: 10_000 });
-    assert.ok((await drawnLines(chart)).length >= 2, "closing the card keeps the lines");
+    // 2026-11-26: Auto is the fourth step (Call -> Put -> Both -> Auto -> Call).
+    for (const [label, side] of [["P", "PUT"], ["B", "BOTH"], ["A", "AUTO"], ["C", "CALL"]]) {
+      await cycle.click();
+      await page.waitForFunction((want) => {
+        const plan = JSON.parse(localStorage.getItem("agx.chartProjectRoi.v1") || "{}").AAPL || {};
+        return (plan.auto === true ? "AUTO" : plan.both === true ? "BOTH" : String(plan.side)) === want;
+      }, side, { timeout: 10_000 });
+      assert.equal((await cycle.innerText()).trim(), label);
+    }
     assert.equal(await overflowsSideways(page), false);
     noPageErrors(app);
   });
@@ -441,8 +429,8 @@ e2eTest("on a phone a plan saved on Auto opens on Auto: the card says why and no
     const cycle = chart.locator("button.oi-finder-chart-roi-cycle");
     await cycle.waitFor({ state: "visible", timeout: 30_000 });
     assert.equal((await cycle.innerText()).trim(), "A");
-    assert.equal(await cycle.getAttribute("aria-label"), "ROI card, side auto");
-    await cycle.click(); // opens the card on a phone (2026-11-30)
+    assert.equal(await cycle.getAttribute("aria-label"), "ROI side auto, tap to change");
+    await chart.locator("button.oi-finder-chart-roi-odds").click(); // opens the card on a phone
     const roi = chart.locator(ROI);
     await roi.waitFor({ state: "visible", timeout: 30_000 });
     await roi.locator(".chart-project-roi-title").waitFor({ state: "visible", timeout: 120_000 });
