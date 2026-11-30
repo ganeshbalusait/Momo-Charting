@@ -2,6 +2,17 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-11-29T21:49:57-05:00",
+      "heading": "Chart news and earnings: ready for every watchlist ticker, no minute-long wait",
+      "items": [
+        "After the server starts, and every half hour after, it reads the news and the earnings for every ticker on your watchlist in the background, one ticker at a time (roughly 15 to 40 minutes for the whole list; slower while the market is open so your live charts keep their speed). When you open a chart, its bolt and E icons are usually already there.",
+        "The chart you are looking at always goes first: its headlines are read before the background pass continues.",
+        "If a chart is opened before its ticker has been read, it now asks again every few seconds until the readings and the earnings have arrived. Before, it gave up after 15 seconds and waited a full minute, so the good / bad news tags and the earnings could take a minute or more to show.",
+        "Fixed: some tickers showed no E icon at all for up to 12 hours (seen on GOOG, ASML, TSM, JD). When one earnings provider was busy and the other had nothing, the app took that as \"no earnings\". It now tries again a few minutes later, and a failed re-read keeps the earnings already on the chart.",
+        "Good to know: the background pass reads earnings from Finnhub only (FMP's free plan allows 250 reads a day, fewer than the watchlist); opening a chart then reads both. Funds and leveraged ETFs (QQQ, SOXL, MSTU ...) have no earnings, so they show no E icon."
+      ]
+    },
+    {
       "at": "2026-11-29T19:18:35-05:00",
       "heading": "Chart news: the first tap after a restart no longer sits on \"Loading the headlines\"",
       "items": [

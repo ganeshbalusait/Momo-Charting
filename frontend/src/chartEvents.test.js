@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   businessDaysAfter, chartEventMarkers, easternDay, iconSpot, eventsSignature, eventsUrl, headlineGroups, headlineList, headlineStamp, logoUrl, markerLabel, moodLine,
-  netTone, nextEarnings, nextLoadDelay, toneCounts, toneLabel, uncrowded,
+  netTone, nextEarnings, nextLoadDelay, stillComing, toneCounts, toneLabel, uncrowded,
 } from "./chartEvents.js";
 import { earningsCard } from "./chartFinancials.js";
 
@@ -242,7 +242,18 @@ test("a failed load is tried again within seconds, backing off to a minute; a go
   assert.equal(nextLoadDelay({ ok: true }), 60000);
   // The earnings read is still running on the server: ask again shortly, a few times.
   assert.equal(nextLoadDelay({ ok: true, pending: true, pendingTries: 0 }), 2500);
-  assert.equal(nextLoadDelay({ ok: true, pending: true, pendingTries: 6 }), 60000);
+  // 2026-11-29 ("It takes time to show. Both earnings and news"): six tries (15 s) gave up on a slow
+  // earnings read and waited a whole minute. Now a full minute of quick tries.
+  assert.equal(nextLoadDelay({ ok: true, pending: true, pendingTries: 6 }), 2500);
+  assert.equal(nextLoadDelay({ ok: true, pending: true, pendingTries: 23 }), 2500);
+  assert.equal(nextLoadDelay({ ok: true, pending: true, pendingTries: 24 }), 60000);
+});
+
+test("the chart asks again within seconds while the news reader is still reading, as for earnings", () => {
+  assert.equal(stillComing({ earningsPending: false, newsPending: true }), true);
+  assert.equal(stillComing({ earningsPending: true }), true);
+  assert.equal(stillComing({ earningsPending: false, newsPending: false }), false);
+  assert.equal(stillComing(null), false);
 });
 
 test("a refresh that brings nothing new is recognised, so the icons are not rebuilt every minute", () => {

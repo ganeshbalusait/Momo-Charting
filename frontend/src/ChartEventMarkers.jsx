@@ -18,7 +18,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { Zap } from "lucide-react";
 import {
   chartEventMarkers, eventsSignature, eventsUrl, headlineList, iconSpot, headlineStamp, headlinesUrl, logoUrl, markerLabel, moodLine,
-  nextLoadDelay, toneLabel, uncrowded,
+  nextLoadDelay, stillComing, toneLabel, uncrowded,
 } from "./chartEvents.js";
 import { Popup } from "./chartEventsPopup.jsx";
 import { EarningsBoard, EarningsCard } from "./EarningsBoard.jsx";
@@ -88,8 +88,9 @@ function useChartEvents(ticker, enabled) {
           // The same answer as last time keeps the same object, so nothing is redrawn.
           setState((prev) => (prev.ticker === ticker && prev.signature === signature ? prev : { ticker, payload: body, signature }));
           // The earnings read runs in the background on the server: ask again shortly while it does.
-          again({ ok: true, pending: body.earningsPending === true, pendingTries });
-          if (body.earningsPending) pendingTries += 1;
+          again({ ok: true, pending: stillComing(body), pendingTries });
+          // A new busy spell (a new headline being read an hour later) gets its own minute of quick re-asks.
+          pendingTries = stillComing(body) ? pendingTries + 1 : 0;
         })
         .catch(() => { failures += 1; again({ ok: false, failures }); });
     }

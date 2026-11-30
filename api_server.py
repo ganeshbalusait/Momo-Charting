@@ -1055,6 +1055,13 @@ def _with_sector_profiles(rows: list[dict], symbols: list[str]) -> list[dict]:
         return rows
 
 
+def _chart_warm_market_hours(now: datetime | None = None) -> bool:
+    """09:25-16:05 ET on a weekday (holidays count as open: the pass is only gentler)."""
+    moment = (now or datetime.now(timezone.utc)).astimezone(EASTERN_TZ)
+    minutes = moment.hour * 60 + moment.minute
+    return moment.weekday() < 5 and 9 * 60 + 25 <= minutes < 16 * 60 + 5
+
+
 class DashboardState:
     # The warmer used to yield to an active session for only 25s and then
     # build regardless. One full build is CPU-heavy enough to starve request
@@ -10960,6 +10967,23 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
     #: One stored-headline read per ticker per minute: every open chart asks, and
     #: each read takes the repository's process-wide DB lock.
     CHART_NEWS_TTL_SECONDS = 60.0
+    #: While the news reader is still reading a ticker's headlines (the bolts
+    #: come from its readings), the list is rebuilt after this instead
+    #: (2026-11-29, Ganesh: "It takes time to show. Both earnings and news").
+    CHART_NEWS_PENDING_TTL_SECONDS = 2.0
+    #: The background pass over the watchlist: one ticker every this many
+    #: seconds, then again after CHART_EVENTS_WARM_EVERY_SECONDS.
+    CHART_EVENTS_WARM_PAUSE_SECONDS = 2.0
+    CHART_EVENTS_WARM_EVERY_SECONDS = 30 * 60.0
+    # Gentler while the market is open (09:25-16:05 ET on weekdays): the
+    # live charts and the scanner share this PC's CPU and the DB lock.
+    CHART_EVENTS_WARM_MARKET_PAUSE_SECONDS = 6.0
+    # A ticker read less than this long ago is left for the next pass.
+    CHART_EVENTS_WARM_FRESH_SECONDS = 25 * 60.0
+    # The pass waits while this many of its headlines are still unread.
+    CHART_EVENTS_WARM_MAX_BACKLOG = 500
+    # Finnhub's free plan allows 60 calls a minute, shared with the rest of the app.
+    CHART_EVENTS_WARM_FINNHUB_GAP_SECONDS = 4.0
 
     def chart_news_rows(self, symbol: str) -> list[dict]:
         """Stored headlines for one ticker. DB only, never scrapes."""
@@ -10972,7 +10996,9 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
         with guard:
             cache = self.__dict__.setdefault("_chart_news_cache", {})
             entry = cache.get(ticker)
-        if entry is not None and (time.monotonic() - entry[0]) < self.CHART_NEWS_TTL_SECONDS:
+        reading = entry is not None and len(entry) > 2 and bool(entry[2])
+        fresh_for = self.CHART_NEWS_PENDING_TTL_SECONDS if reading else self.CHART_NEWS_TTL_SECONDS
+        if entry is not None and (time.monotonic() - entry[0]) < fresh_for:
             return entry[1]
         if entry is not None:
             # An old list is answered at once and a fresh one is built behind
@@ -10998,19 +11024,82 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             return entry[1]
         return self._chart_news_build(ticker)
 
-    def _chart_news_warm(self, delay: float = 45.0) -> None:
-        """One headline read shortly after a restart. The first read loads the
-        news reader (up to 40 s); without this it was the trader's first tap
-        that waited, with the popup on "Loading the headlines"."""
-        try:
-            if delay > 0:
-                time.sleep(delay)
-            self.chart_news_rows("SPY")
-        except Exception:  # noqa: BLE001 - a warm-up must never break anything
-            pass
+    def chart_news_pending(self, symbol: str) -> bool:
+        """Is the news reader still reading this ticker's headlines? The chart
+        then asks again within seconds instead of a minute."""
+        import chart_events
 
-    def _chart_news_build(self, ticker: str) -> list[dict]:
-        """Read and tag one ticker's stored headlines, and keep the result."""
+        entry = self.__dict__.get("_chart_news_cache", {}).get(chart_events.clean_symbol(symbol))
+        return bool(entry is not None and len(entry) > 2 and entry[2])
+
+    def _chart_events_watchlist(self) -> list[str]:
+        return list(settings.scanner.default_universe or [])
+
+    def _chart_news_warm(self, delay: float = 45.0, pause: float | None = None, rounds: int | None = None) -> None:
+        """Shortly after a restart, and every half hour after, every watchlist
+        ticker's headlines are read (the news reader tags them, so the bolts
+        are there) and its earnings asked for, one ticker at a time. Before,
+        that work waited for the trader's first tap on each chart, which then
+        showed no bolt and no earnings for a minute or more (2026-11-29). The
+        first read also loads the news reader itself (up to 40 s)."""
+        import chart_events
+
+        if delay > 0:
+            time.sleep(delay)
+        done = 0
+        last_finnhub = 0.0
+        while rounds is None or done < rounds:
+            try:
+                tickers = ["SPY", *self._chart_events_watchlist()]
+            except Exception:  # noqa: BLE001 - a warm-up must never break anything
+                tickers = ["SPY"]
+            seen: set[str] = set()
+            for raw in tickers:
+                ticker = chart_events.clean_symbol(raw)
+                if not ticker or ticker in seen:
+                    continue
+                seen.add(ticker)
+                started = time.monotonic()
+                try:
+                    entry = self.__dict__.get("_chart_news_cache", {}).get(ticker)
+                    if entry is None or (started - entry[0]) >= self.CHART_EVENTS_WARM_FRESH_SECONDS:
+                        # Read here, not on a thread of its own, so the pace follows the real cost.
+                        self._chart_news_build(ticker, background=True)
+                except Exception:  # noqa: BLE001
+                    pass
+                built = time.monotonic() - started
+                try:
+                    book = self._earnings_book_for_chart()
+                    # No Finnhub key: a Finnhub-only read would keep "no earnings" for 12 h. The chart's own
+                    # read (FMP and Finnhub) then does it, as before.
+                    if str(os.getenv("FINNHUB_API_KEY", "")).strip() and not book.has_fresh(ticker):
+                        wait = self.CHART_EVENTS_WARM_FINNHUB_GAP_SECONDS - (time.monotonic() - last_finnhub)
+                        if wait > 0 and pause != 0:
+                            time.sleep(wait)
+                        last_finnhub = time.monotonic()
+                        book.get(ticker, fetch=self._chart_earnings_fetch_finnhub, partial=True)
+                except Exception:  # noqa: BLE001
+                    pass
+                gap = pause
+                if gap is None:
+                    gap = self.CHART_EVENTS_WARM_MARKET_PAUSE_SECONDS if _chart_warm_market_hours() else self.CHART_EVENTS_WARM_PAUSE_SECONDS
+                if gap > 0:
+                    time.sleep(max(float(gap), 2.0 * built))
+                    # Let the news reader catch up before queueing more (the trader's charts go first anyway).
+                    tones = self.__dict__.get("_chart_tone_book")
+                    for _ in range(60):
+                        if tones is None or tones.backlog_size(background=True) <= self.CHART_EVENTS_WARM_MAX_BACKLOG:
+                            break
+                        time.sleep(1.0)
+            done += 1
+            if rounds is None or done < rounds:
+                time.sleep(self.CHART_EVENTS_WARM_EVERY_SECONDS)
+
+    def _chart_news_build(self, ticker: str, background: bool = False) -> list[dict]:
+        """Read and tag one ticker's stored headlines, and keep the result.
+        ``background``: the watchlist pass. Its headlines wait behind those of
+        the charts the trader opens, and only the last NEWS_RECENT_DAYS days
+        are given to the news reader (the rest when a chart is opened)."""
         import chart_events
 
         guard = self.__dict__.setdefault("_chart_news_guard", threading.Lock())
@@ -11027,6 +11116,7 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
         from news_feed_store import item_from_row
 
         feed = [item_from_row(row) for row in rows]
+        reading = False  # some headline is still queued for the news reader
         try:
             judge = getattr(self, "momx_jev_judge", None)
             if judge is None:
@@ -11046,12 +11136,17 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
                     self.__dict__["_chart_tone_book"] = book
                 from news_jev import shown_reading
 
+                recent = (datetime.now(timezone.utc) - timedelta(days=chart_events.NEWS_RECENT_DAYS)).isoformat()
                 for item in feed:
                     if item.get("aiNews") or item.get("jev"):
                         continue
-                    raw = book.get(str(item.get("headline") or "") + ". " + str(item.get("summary") or "")[:1200])
+                    text = str(item.get("headline") or "") + ". " + str(item.get("summary") or "")[:1200]
+                    queue = not background or str(item.get("publishedAt") or "") >= recent
+                    raw = book.get(text, background=background, queue=queue)
                     if raw:
                         item["aiNews"] = shown_reading(raw, item)
+                    elif book.is_queued(text):
+                        reading = True
         except Exception:  # noqa: BLE001 - the reader never breaks the headline list
             pass
         items = chart_events.news_items([
@@ -11065,19 +11160,25 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             for item in feed
         ], recent_per_day=chart_events.NEWS_PER_RECENT_DAY, symbol=ticker)
         with guard:
-            cache[ticker] = (time.monotonic(), items)
-            if len(cache) > 256:
-                for stale in sorted(cache, key=lambda key: cache[key][0])[:-256]:
+            cache[ticker] = (time.monotonic(), items, reading)
+            # Room for the whole watchlist (about 370) and the charts opened beside it.
+            if len(cache) > 600:
+                for stale in sorted(cache, key=lambda key: cache[key][0])[:-600]:
                     cache.pop(stale, None)
         return items
 
-    def _chart_earnings_fetch(self, symbol: str) -> list[dict]:
+    def _chart_earnings_fetch_finnhub(self, symbol: str) -> list[dict]:
+        """The background warm-up's earnings read: Finnhub only. FMP's free
+        plan allows 250 calls a day; the watchlist is about 370 tickers."""
+        return self._chart_earnings_fetch(symbol, fmp=False)
+
+    def _chart_earnings_fetch(self, symbol: str, fmp: bool = True) -> list[dict]:
         import chart_events
 
         return chart_events.fetch_earnings(
             symbol,
             self._earnings_calendar_request,
-            fmp_key=str(os.getenv("FMP_API_KEY", "")).strip(),
+            fmp_key=str(os.getenv("FMP_API_KEY", "")).strip() if fmp else "",
             finnhub_key=str(os.getenv("FINNHUB_API_KEY", "")).strip(),
             today=pd.Timestamp.now(tz=EASTERN_TZ).date(),
         )
@@ -11094,11 +11195,20 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
         except Exception as exc:  # noqa: BLE001 - a store error must not blank the earnings icons
             news = []
             news_error = f"{type(exc).__name__}: {exc}"
-        book = self.__dict__.get("_chart_earnings_book")
-        if book is None:
-            book = chart_events.EarningsBook(lambda name: self._chart_earnings_fetch(name))
-            self.__dict__["_chart_earnings_book"] = book
-        return chart_events.build_payload(ticker, news, book.get(ticker), news_error=news_error)
+        payload = chart_events.build_payload(ticker, news, self._earnings_book_for_chart().get(ticker), news_error=news_error)
+        payload["newsPending"] = self.chart_news_pending(ticker)
+        return payload
+
+    def _earnings_book_for_chart(self):
+        import chart_events
+
+        guard = self.__dict__.setdefault("_chart_news_guard", threading.Lock())
+        with guard:
+            book = self.__dict__.get("_chart_earnings_book")
+            if book is None:
+                book = chart_events.EarningsBook(lambda name: self._chart_earnings_fetch(name))
+                self.__dict__["_chart_earnings_book"] = book
+        return book
 
     # ---- Chart financials and the earnings summary (chart_financials.py, 2026-11-29) ----
     # The SEC is read through these few functions, one request at a time, so a

@@ -259,6 +259,84 @@ def test_a_failed_earnings_read_is_said_and_tried_again_soon():
     assert len(calls) == 2
 
 
+def test_the_chart_being_looked_at_is_read_before_the_background_pass():
+    """2026-11-29 review: the watchlist pass queued ~300 headlines a ticker; the trader's chart waited behind them."""
+    release = threading.Event()
+    seen = []
+
+    def infer(text):
+        release.wait(5)
+        seen.append(text)
+        return {"positive": 0.9, "negative": 0.05, "neutral": 0.05}
+
+    book = chart_events.ToneBook(infer, back_backlog=1)
+    assert book.get("warm one", background=True) is None
+    for _ in range(500):                                         # the worker has taken it and waits on release
+        if book.backlog_size(background=True) == 0:
+            break
+        threading.Event().wait(0.01)
+    assert book.get("warm two", background=True) is None
+    assert book.get("warm three", background=True) is None     # the background lane is full: not queued
+    assert not book.is_queued("warm three")
+    assert book.get("tapped chart") is None                      # the trader's chart is never refused
+    assert book.is_queued("tapped chart") and book.backlog_size(background=True) == 1
+    assert book.get("only looked up", queue=False) is None and not book.is_queued("only looked up")
+    release.set()
+    assert book.wait(5)
+    # The worker was already busy with the first warm headline; after it the tapped chart comes first.
+    assert seen.index("tapped chart") < seen.index("warm two")
+    assert book.has_read("warm two") and not book.has_read("warm three")
+
+
+def test_earnings_from_the_background_pass_are_read_again_in_full_for_a_chart():
+    """The background pass asks Finnhub only (FMP allows 250 calls a day); a chart's own read asks both."""
+    calls = []
+
+    def full(symbol):
+        calls.append(("full", symbol))
+        return [{"date": "2026-11-17", "revenueActual": 1}]
+
+    def finnhub_only(symbol):
+        calls.append(("finnhub", symbol))
+        return [{"date": "2026-11-17"}]
+
+    book = chart_events.EarningsBook(full, ttl=3600, wait=2.0)
+    assert book.get("NVDA", fetch=finnhub_only, partial=True)["rows"] == [{"date": "2026-11-17"}]
+    assert book.get("NVDA", fetch=finnhub_only, partial=True)["rows"] == [{"date": "2026-11-17"}]  # reused
+    assert book.get("NVDA")["rows"] == [{"date": "2026-11-17", "revenueActual": 1}]
+    assert book.get("NVDA", fetch=finnhub_only, partial=True)["rows"] == [{"date": "2026-11-17", "revenueActual": 1}]
+    assert calls == [("finnhub", "NVDA"), ("full", "NVDA")]
+
+
+def test_a_failed_earnings_reread_keeps_the_rows_already_shown():
+    answers = [[{"date": "2026-11-17"}], OSError("429")]
+
+    def fetch(symbol):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    book = chart_events.EarningsBook(fetch, ttl=0.0, wait=2.0, error_ttl=60.0)
+    assert book.get("NVDA")["rows"] == [{"date": "2026-11-17"}]
+    again = book.get("NVDA")
+    assert again["rows"] == [{"date": "2026-11-17"}] and "OSError" in again["error"]
+
+
+def test_no_earnings_because_a_provider_failed_is_an_error_not_an_answer():
+    """2026-11-29 sweep of the watchlist: Finnhub was rate-limited and FMP had nothing for GOOG, so "no earnings"
+    was kept for 12 hours (GOOG, ASML, TSM, JD showed no E icon although Finnhub has their dates)."""
+    def request(url):
+        if "finnhub" in url:
+            raise OSError("429")
+        return []
+
+    import pytest
+
+    with pytest.raises(OSError):
+        chart_events.fetch_earnings("GOOG", request, fmp_key="k1", finnhub_key="k2", today=date(2026, 11, 28))
+
+
 def test_fetch_earnings_reads_both_sources_and_survives_one_failing():
     asked = []
 

@@ -28,7 +28,15 @@ export function headlinesUrl(symbol) {
 // good load is refreshed every minute, so a new headline's icon shows up about a minute after the news does.
 export const EVENTS_REFRESH_MS = 60000;
 const EVENTS_PENDING_MS = 2500;
-const EVENTS_PENDING_TRIES = 6;
+// A minute of quick tries (2026-11-29: six, 15 s, gave up on a slow earnings read and left the chart a minute
+// without its earnings).
+const EVENTS_PENDING_TRIES = 24;
+
+// Is the server still working on this chart's answer? The earnings read runs in the background, and the bolts
+// wait for the news reader to read each headline (newsPending): either way, ask again within seconds.
+export function stillComing(body) {
+  return Boolean(body?.earningsPending || body?.newsPending);
+}
 export function nextLoadDelay({ ok = false, failures = 0, pending = false, pendingTries = 0 } = {}) {
   if (!ok) return Math.min(EVENTS_REFRESH_MS, 4000 * 2 ** Math.max(Math.min(Number(failures) || 1, 10) - 1, 0));
   return pending && pendingTries < EVENTS_PENDING_TRIES ? EVENTS_PENDING_MS : EVENTS_REFRESH_MS;
@@ -37,7 +45,7 @@ export function nextLoadDelay({ ok = false, failures = 0, pending = false, pendi
 // What the icons are drawn from, as one string: a refresh that brings the same thing changes nothing on screen.
 export function eventsSignature(body) {
   const news = (Array.isArray(body?.news) ? body.news : []).map((item) => `${item?.publishedAt}|${item?.tone || ""}|${item?.headline}`).join("\n");
-  return `${news}\n#${JSON.stringify(body?.earnings || [])}#${body?.earningsPending ? 1 : 0}`;
+  return `${news}\n#${JSON.stringify(body?.earnings || [])}#${body?.earningsPending ? 1 : 0}${body?.newsPending ? 1 : 0}`;
 }
 
 // The New York calendar day of a moment, as YYYY-MM-DD ("" when it is not a date).

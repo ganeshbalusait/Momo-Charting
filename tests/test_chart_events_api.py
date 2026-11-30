@@ -234,6 +234,113 @@ def test_headlines_older_than_the_readers_two_days_are_read_for_the_chart(earnin
     ]
 
 
+def test_the_chart_is_told_the_news_reader_is_still_reading_and_gets_the_bolts_seconds_later(earnings_sources, monkeypatch):
+    """2026-11-29, Ganesh on his phone: "It takes time to show. Both earnings and news". A bolt needs
+    the headline's reading; the first answer had none, and the chart only asked again a minute later."""
+    ticker = "ZRDG"
+    api_server.STATE._momx_news().repository.log_catalysts([
+        {"symbol": ticker, "headline": "Zrdg Corp wins a five-year supply contract", "source": "Benzinga",
+         "url": "https://example.com/zrdg-1", "published_at": stamp(9)},
+    ])
+
+    class SlowReader:
+        enabled = True
+
+        def annotate(self, payload):
+            return payload
+
+        @staticmethod
+        def inference(text):
+            time.sleep(0.2)
+            return {"positive": 0.96, "negative": 0.01, "neutral": 0.03}
+
+    monkeypatch.setattr(api_server.STATE, "momx_jev_judge", SlowReader(), raising=False)
+    monkeypatch.setattr(api_server.DashboardState, "CHART_NEWS_PENDING_TTL_SECONDS", 0.0)
+    with running_api() as api:
+        status, first = events(api, ticker)
+        assert status == 200 and first["newsPending"] is True
+        assert api_server.STATE.__dict__["_chart_tone_book"].wait(10)
+        deadline = time.monotonic() + 10
+        body = first
+        while time.monotonic() < deadline and body["newsPending"]:
+            time.sleep(0.1)
+            status, body = events(api, ticker)
+    assert body["newsPending"] is False
+    assert [(item["headline"], item["tone"], item["important"]) for item in body["news"]] == [
+        ("Zrdg Corp wins a five-year supply contract", "positive", True),
+    ]
+
+
+def test_the_watchlist_is_warmed_so_a_tapped_chart_has_its_news_and_earnings_ready(monkeypatch):
+    # 2026-11-29: "It should work on all our watchlist tickers?" - every ticker's headlines are read
+    # and its earnings asked for in the background after a restart, one at a time.
+    news, earnings = [], []
+
+    def build(self, symbol, background=False):
+        assert background is True  # the pass waits behind the trader's own charts
+        news.append(symbol)
+        return []
+
+    monkeypatch.setattr(api_server.DashboardState, "_chart_news_build", build)
+    monkeypatch.setattr(api_server.DashboardState, "_chart_events_watchlist", lambda self: ["SPY", "AAPL", "aapl", "SPY", "ZWRM", "FRSH"])
+    # FRSH was read by a chart a moment ago: the pass leaves it alone.
+    api_server.STATE.__dict__["_chart_news_cache"] = {"FRSH": (time.monotonic(), [], False)}
+
+    class Book:
+        def has_fresh(self, symbol):
+            return symbol == "FRSH"
+
+        def get(self, symbol, fetch=None, partial=False):
+            # The warm-up asks Finnhub only: FMP's free plan allows 250 calls a day, not 370 every restart.
+            assert fetch is not None and partial is True
+            earnings.append(symbol)
+            if symbol == "AAPL":
+                raise OSError("provider down")  # one bad ticker never stops the rest
+            return {"rows": [], "pending": False, "error": ""}
+
+    api_server.STATE.__dict__["_chart_earnings_book"] = Book()
+    api_server.STATE._chart_news_warm(delay=0, pause=0, rounds=1)
+    assert news == ["SPY", "AAPL", "ZWRM"]
+    assert earnings == ["SPY", "AAPL", "ZWRM"]
+    # With no Finnhub key the pass leaves earnings to the chart's own read (it would cache nothing for 12 h).
+    news.clear(), earnings.clear()
+    api_server.STATE.__dict__["_chart_news_cache"] = {}
+    monkeypatch.delenv("FINNHUB_API_KEY")
+    api_server.STATE._chart_news_warm(delay=0, pause=0, rounds=1)
+    assert news == ["SPY", "AAPL", "ZWRM", "FRSH"] and earnings == []
+
+
+def test_the_background_pass_reads_only_the_last_week_and_a_chart_reads_the_rest(monkeypatch):
+    """2026-11-29 review: reading every headline of 370 tickers (~110k) every half hour kept a core busy all day."""
+    ticker = "ZWEK"
+    api_server.STATE._momx_news().repository.log_catalysts([
+        {"symbol": ticker, "headline": "Zwek wins a contract this week", "source": "Benzinga",
+         "url": "https://example.com/zwek-1", "published_at": stamp(2)},
+        {"symbol": ticker, "headline": "Zwek wins a contract last month", "source": "Benzinga",
+         "url": "https://example.com/zwek-2", "published_at": stamp(20)},
+    ])
+    read = []
+
+    class Reader:
+        enabled = True
+
+        def annotate(self, payload):
+            return payload
+
+        @staticmethod
+        def inference(text):
+            read.append(text.split(".")[0])
+            return {"positive": 0.9, "negative": 0.05, "neutral": 0.05}
+
+    monkeypatch.setattr(api_server.STATE, "momx_jev_judge", Reader(), raising=False)
+    api_server.STATE._chart_news_build(ticker, background=True)
+    assert api_server.STATE.__dict__["_chart_tone_book"].wait(10)
+    assert read == ["Zwek wins a contract this week"]
+    api_server.STATE._chart_news_build(ticker)
+    assert api_server.STATE.__dict__["_chart_tone_book"].wait(10)
+    assert read == ["Zwek wins a contract this week", "Zwek wins a contract last month"]
+
+
 def test_a_stored_8k_reaches_the_chart_in_plain_words(earnings_sources):
     filer = "ZFIL"
     api_server.STATE._momx_news().repository.log_catalysts([
@@ -434,9 +541,12 @@ def test_the_news_reader_is_warmed_after_a_restart_so_the_first_tap_is_not_the_s
     # 2026-11-29, Ganesh: "I don't see news" - the popup sat on "Loading the headlines" because his
     # tap was the first headline read since the restart (the reader takes up to 40 s to load).
     asked = []
-    monkeypatch.setattr(api_server.DashboardState, "chart_news_rows", lambda self, symbol: asked.append(symbol) or [])
-    api_server.STATE._chart_news_warm(delay=0)
+    monkeypatch.setattr(api_server.DashboardState, "_chart_news_build", lambda self, symbol, background=False: asked.append(symbol) or [])
+    monkeypatch.setattr(api_server.DashboardState, "_chart_events_watchlist", lambda self: [])
+    monkeypatch.delenv("FINNHUB_API_KEY", raising=False)
+    api_server.STATE._chart_news_warm(delay=0, pause=0, rounds=1)
     assert asked == ["SPY"]
     # A failing read must never take the warm-up thread's caller down.
-    monkeypatch.setattr(api_server.DashboardState, "chart_news_rows", lambda self, symbol: 1 / 0)
-    api_server.STATE._chart_news_warm(delay=0)
+    monkeypatch.setattr(api_server.DashboardState, "_chart_news_build", lambda self, symbol, background=False: 1 / 0)
+    monkeypatch.setattr(api_server.DashboardState, "_chart_events_watchlist", lambda self: 1 / 0)
+    api_server.STATE._chart_news_warm(delay=0, pause=0, rounds=1)

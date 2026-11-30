@@ -14,9 +14,11 @@ own: the stored-headline rows and the earnings request are handed in.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import threading
 import time
+from collections import deque
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 from urllib.parse import urlencode
@@ -265,7 +267,11 @@ def fetch_earnings(
             errors.append(f"Finnhub {type(exc).__name__}")
     if asked and len(errors) == asked:
         raise OSError("; ".join(errors))
-    return merge_earnings(fmp_rows, finnhub_rows, today=today, symbol=ticker)
+    rows = merge_earnings(fmp_rows, finnhub_rows, today=today, symbol=ticker)
+    if errors and not rows:
+        # One provider failed and the other had nothing: that is not "no earnings" (it was kept 12 hours).
+        raise OSError("; ".join(errors))
+    return rows
 
 
 class EarningsBook:
@@ -273,6 +279,12 @@ class EarningsBook:
 
     ``get`` waits at most ``wait`` seconds; a slower read answers
     ``pending: True`` and lands in the book for the next call.
+
+    2026-11-29: the server's background pass over the watchlist reads with
+    ``fetch`` (Finnhub only: FMP's free plan allows 250 calls a day) and
+    ``partial=True``. Such an entry serves the pass, but a chart's own read
+    (no ``fetch``) reads it again in full. A failed re-read keeps the rows
+    already shown and only reports the error.
     """
 
     def __init__(
@@ -288,43 +300,57 @@ class EarningsBook:
         self.wait = float(wait)
         self.error_ttl = float(error_ttl)
         self._lock = threading.Lock()
-        self._entries: dict[str, tuple[float, list, str]] = {}
+        # ticker -> (when, rows, error, partial)
+        self._entries: dict[str, tuple[float, list, str, bool]] = {}
         self._building: dict[str, threading.Event] = {}
 
-    def _run(self, ticker: str, done: threading.Event) -> None:
+    def _run(self, ticker: str, done: threading.Event, fetch: Callable[[str], list] | None = None, partial: bool = False) -> None:
         rows: list = []
         error = ""
         try:
-            answer = self._fetch(ticker)
+            answer = (fetch or self._fetch)(ticker)
             rows = answer if isinstance(answer, list) else []
         except Exception as exc:  # noqa: BLE001 - the chart shows no icons, never an error page
             error = f"{type(exc).__name__}: {exc}"
         with self._lock:
-            self._entries[ticker] = (time.monotonic(), rows, error)
+            before = self._entries.get(ticker)
+            if error and before is not None and before[1]:
+                # A rate limit or an outage must not wipe the earnings already on the chart.
+                rows, partial = list(before[1]), before[3]
+            self._entries[ticker] = (time.monotonic(), rows, error, partial)
             self._building.pop(ticker, None)
         done.set()
 
-    def get(self, symbol: object) -> dict:
+    def has_fresh(self, symbol: object) -> bool:
+        ticker = clean_symbol(symbol)
+        with self._lock:
+            entry = self._entries.get(ticker)
+            return entry is not None and (time.monotonic() - entry[0]) < (self.error_ttl if entry[2] else self.ttl)
+
+    def get(self, symbol: object, fetch: Callable[[str], list] | None = None, partial: bool = False) -> dict:
         ticker = clean_symbol(symbol)
         if not has_earnings(ticker):
             return {"rows": [], "pending": False, "error": ""}
         now = time.monotonic()
         with self._lock:
             entry = self._entries.get(ticker)
-            if entry is not None and (now - entry[0]) < (self.error_ttl if entry[2] else self.ttl):
+            fresh = entry is not None and (now - entry[0]) < (self.error_ttl if entry[2] else self.ttl)
+            # A chart's own read wants the full answer, not the background pass's Finnhub-only one.
+            if fresh and (partial or not entry[3]):
                 return {"rows": list(entry[1]), "pending": False, "error": entry[2]}
             done = self._building.get(ticker)
             if done is None:
                 done = threading.Event()
                 self._building[ticker] = done
                 threading.Thread(
-                    target=self._run, args=(ticker, done), name=f"chart-earnings-{ticker}", daemon=True
+                    target=self._run, args=(ticker, done, fetch if partial else None, partial),
+                    name=f"chart-earnings-{ticker}", daemon=True,
                 ).start()
         finished = done.wait(max(0.0, self.wait))
         with self._lock:
-            fresh = self._entries.get(ticker)
-        if finished and fresh is not None:
-            return {"rows": list(fresh[1]), "pending": False, "error": fresh[2]}
+            latest = self._entries.get(ticker)
+        if finished and latest is not None:
+            return {"rows": list(latest[1]), "pending": False, "error": latest[2]}
         # Still reading: last time's rows if there are any, and say more is coming.
         return {"rows": list(entry[1]) if entry is not None else [], "pending": True, "error": ""}
 
@@ -339,30 +365,48 @@ class ToneBook:
     {"positive", "negative", "neutral"} probabilities. ``get`` never waits: a
     headline not read yet answers None and is queued; it is there on a later
     call. Kept in memory only (a restart re-reads, about 15 ms a headline).
+
+    Two lanes (2026-11-29 review): headlines of a chart the trader opened
+    (newest request first, never refused) are read before the server's
+    background pass over the watchlist (oldest first, at most
+    ``back_backlog`` waiting). Readings are kept under a short hash of the
+    text, so ``limit`` readings fit in a few tens of MB.
     """
 
-    def __init__(self, infer: Callable[[str], dict], *, limit: int = 50000, backlog: int = 4000) -> None:
+    def __init__(
+        self, infer: Callable[[str], dict], *, limit: int = 200000, backlog: int = 4000, back_backlog: int = 1500,
+    ) -> None:
         self._infer = infer
         self.limit = int(limit)
         self.backlog = int(backlog)
+        self.back_backlog = int(back_backlog)
         self._lock = threading.Lock()
         self._done: dict[str, dict | None] = {}
-        self._queue: list[tuple[str, str]] = []
+        self._front: list[tuple[str, str]] = []
+        self._back: deque[tuple[str, str]] = deque()
         self._queued: set[str] = set()
+        self._in_front: set[str] = set()
         self._worker: threading.Thread | None = None
         self.errors = 0
 
     @staticmethod
     def _key(text: str) -> str:
-        return " ".join(str(text or "").split()).casefold()
+        norm = " ".join(str(text or "").split()).casefold()
+        return hashlib.blake2b(norm.encode("utf-8"), digest_size=12).hexdigest() if norm else ""
 
     def _run(self) -> None:
         while True:
             with self._lock:
-                if not self._queue:
+                if self._front:
+                    key, text = self._front.pop()  # newest request first
+                    self._in_front.discard(key)
+                elif self._back:
+                    key, text = self._back.popleft()
+                else:
                     self._worker = None
                     return
-                key, text = self._queue.pop()  # newest request first
+                if key in self._done:
+                    continue
             reading = None
             try:
                 scores = self._infer(text)
@@ -378,7 +422,7 @@ class ToneBook:
                     for stale in list(self._done)[: len(self._done) - self.limit]:
                         self._done.pop(stale, None)
 
-    def get(self, text: str) -> dict | None:
+    def get(self, text: str, *, background: bool = False, queue: bool = True) -> dict | None:
         """The raw reading {"label": bullish|bearish|not_important, "p"}, or None if not read yet."""
         key = self._key(text)
         if not key:
@@ -386,24 +430,47 @@ class ToneBook:
         with self._lock:
             if key in self._done:
                 return self._done[key]
-            if key not in self._queued and len(self._queue) < self.backlog:
+            if not queue:
+                return None
+            if background:
+                if key not in self._queued and len(self._back) < self.back_backlog:
+                    self._queued.add(key)
+                    self._back.append((key, str(text)))
+            elif len(self._front) < self.backlog and key not in self._in_front:
+                # A headline waiting in the background lane moves up when a chart asks for it.
                 self._queued.add(key)
-                self._queue.append((key, str(text)))
-            if self._worker is None and self._queue:
+                self._in_front.add(key)
+                self._front.append((key, str(text)))
+            if self._worker is None and (self._front or self._back):
                 self._worker = threading.Thread(target=self._run, name="chart-news-tone", daemon=True)
                 self._worker.start()
         return None
+
+    def has_read(self, text: str) -> bool:
+        """Has this headline been read (even if the reading failed)?"""
+        key = self._key(text)
+        with self._lock:
+            return not key or key in self._done
+
+    def is_queued(self, text: str) -> bool:
+        """Is this headline waiting for (or being given) a reading?"""
+        key = self._key(text)
+        with self._lock:
+            return bool(key) and key in self._queued
+
+    def backlog_size(self, *, background: bool = True) -> int:
+        with self._lock:
+            return len(self._back) if background else len(self._front)
 
     def wait(self, timeout: float = 10.0) -> bool:
         """Block until the backlog is read (tests)."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             with self._lock:
-                if self._worker is None and not self._queue:
+                if self._worker is None and not self._front and not self._back:
                     return True
             time.sleep(0.01)
         return False
-
 
 def _published(row: dict) -> str:
     return str(row.get("published_at") or row.get("publishedAt") or row.get("created_at") or row.get("storedAt") or "")

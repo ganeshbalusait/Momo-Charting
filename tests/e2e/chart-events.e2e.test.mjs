@@ -316,3 +316,36 @@ e2eTest("when the first read of the news fails the chart asks again within secon
     noPageErrors(app);
   });
 }, { timeout: 300_000 });
+
+// 2026-11-29, Ganesh on his phone: "It takes time to show. Both earnings and news". The bolts come from the
+// news reader's readings; the first answer after a restart had none yet, and the chart asked again a minute later.
+e2eTest("while the server's news reader is still reading, the chart asks again within seconds and the bolts appear", async () => {
+  let asked = 0;
+  const unread = () => {
+    const body = events().json;
+    return { json: { ...body, newsPending: true, news: body.news.map((item) => ({ ...item, tone: "neutral", toneBy: "", toneP: null, important: false })) } };
+  };
+  const read = () => {
+    const body = events().json;
+    return { json: { ...body, newsPending: false, news: body.news.map((item) => ({ ...item, tone: "positive", toneBy: "ai", toneP: 0.9, important: true })) } };
+  };
+  const reading = () => { asked += 1; return asked <= 2 ? unread() : read(); };
+  await withCharts(dailyChart({ "GET /api/chart-events": reading, "GET /api/ai/headlines": AI_OFF }), async (app) => {
+    const { page } = app;
+    await waitForTape(page, { symbol: "AAPL", timeframe: "D", timeout: 120_000 });
+    const chart = card(page, 0);
+    await chart.locator(`${STRIP}[data-loaded="yes"]`).waitFor({ state: "attached", timeout: 30_000 });
+    const firstAsk = Date.now();
+    // Open the bolt while nothing is read yet: the headlines are there, with no good / bad news tags.
+    await chart.locator(".chart-events-icon.is-news:visible").click();
+    const popup = page.locator(NEWS);
+    await popup.waitFor({ state: "visible", timeout: 15_000 });
+    // The readings arrive on their own while the popup is open, well inside a minute (before: a minute later).
+    await popup.locator(".chart-events-tone.is-positive").first().waitFor({ state: "visible", timeout: 15_000 });
+    assert.equal(await popup.locator(".chart-events-tone.is-positive").count(), 4);
+    assert.ok(asked >= 3, "the chart asked again while the reader was busy");
+    assert.ok(Date.now() - firstAsk < 15_000);
+    assert.equal(await chart.locator(".chart-events-icon.is-earnings").count(), 2, "the E icons are there too");
+    noPageErrors(app);
+  });
+}, { timeout: 300_000 });
