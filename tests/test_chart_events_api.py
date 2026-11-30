@@ -271,6 +271,24 @@ def test_the_chart_is_told_the_news_reader_is_still_reading_and_gets_the_bolts_s
     ]
 
 
+def test_a_ticker_finnhub_files_under_another_listing_gets_its_e_icon(monkeypatch):
+    """2026-11-29 sweep: GOOG came back as GOOGL's rows, and FMP was out of calls (429): no E icon for 12 h."""
+    def request(url):
+        if "financialmodelingprep" in url:
+            raise OSError("HTTP Error 429: Too Many Requests")
+        return {"earningsCalendar": [
+            {"symbol": "ZGLL", "date": "2099-02-02", "hour": "amc", "quarter": 4, "year": 2098, "epsEstimate": 3.2277, "epsActual": None},
+        ]}
+
+    monkeypatch.setattr(api_server.DashboardState, "_earnings_calendar_request", staticmethod(request))
+    with running_api() as api:
+        status, body = events(api, "ZGL")
+    assert status == 200
+    assert [(row["date"], row["timingCode"], row["epsEstimate"], row["upcoming"]) for row in body["earnings"]] == [
+        ("2099-02-02", "amc", 3.2277, True),
+    ]
+
+
 def test_the_watchlist_is_warmed_so_a_tapped_chart_has_its_news_and_earnings_ready(monkeypatch):
     # 2026-11-29: "It should work on all our watchlist tickers?" - every ticker's headlines are read
     # and its earnings asked for in the background after a restart, one at a time.

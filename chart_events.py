@@ -165,17 +165,21 @@ def merge_earnings(fmp_rows: object, finnhub_rows: object, *, today: date, symbo
 
     for raw in finnhub_rows if isinstance(finnhub_rows, list) else []:
         day = _report_date(raw)
-        if day is None or not _for_symbol(raw, ticker):
+        if day is None or not isinstance(raw, dict):
             continue
+        # Finnhub's calendar is asked for this one ticker, but it may file the company under another listing
+        # (2026-11-29: GOOG -> GOOGL, TSM -> 2330.TW, JD -> 9618.HK). The date and time are the company's. A
+        # foreign listing's figures are in its own currency and per local share, so they are left out.
+        foreign = not _for_symbol(raw, ticker) and "." in clean_symbol(raw.get("symbol") or raw.get("ticker"))
         code = str(raw.get("hour") or raw.get("time") or "").strip().lower()
         code = code if code in TIMING_LABELS else "tbd"
         fresh = {
             "day": day,
             "timingCode": code,
-            "epsEstimate": _number(raw, "epsEstimate", "epsEstimated"),
-            "epsActual": _number(raw, "epsActual", "eps"),
-            "revenueEstimate": _number(raw, "revenueEstimate", "revenueEstimated"),
-            "revenueActual": _number(raw, "revenueActual", "revenue"),
+            "epsEstimate": None if foreign else _number(raw, "epsEstimate", "epsEstimated"),
+            "epsActual": None if foreign else _number(raw, "epsActual", "eps"),
+            "revenueEstimate": None if foreign else _number(raw, "revenueEstimate", "revenueEstimated"),
+            "revenueActual": None if foreign else _number(raw, "revenueActual", "revenue"),
             # Finnhub names the company's own fiscal quarter (NVDA's October quarter is Q3 of fiscal 2027).
             "fiscalQuarter": _whole(raw, "quarter"),
             "fiscalYear": _whole(raw, "year"),

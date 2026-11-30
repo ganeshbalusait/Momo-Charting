@@ -56,6 +56,24 @@ def test_rows_for_another_ticker_or_with_a_bad_date_are_dropped():
     assert rows == []
 
 
+def test_finnhub_dates_filed_under_another_listing_of_the_same_company_are_kept():
+    """2026-11-29 watchlist sweep: Finnhub answers GOOG with GOOGL's rows and TSM with 2330.TW's (its Taiwan
+    listing). They were dropped, so GOOG, TSM, ASML and JD had no E icon. The date and time are the company's;
+    a foreign listing's EPS is in its own currency and per local share, so its numbers are left out."""
+    today = date(2026, 11, 29)
+    goog = chart_events.merge_earnings(None, [
+        {"symbol": "GOOGL", "date": "2027-02-02", "hour": "amc", "quarter": 4, "year": 2026, "epsEstimate": 3.2277},
+    ], today=today, symbol="GOOG")
+    assert [(row["date"], row["timingCode"], row["epsEstimate"]) for row in goog] == [("2027-02-02", "amc", 3.2277)]
+    tsm = chart_events.merge_earnings(None, [
+        {"symbol": "2330.TW", "date": "2027-01-13", "hour": "bmo", "quarter": 4, "year": 2026, "epsEstimate": 33.4763,
+         "revenueEstimate": 1.1e12},
+    ], today=today, symbol="TSM")
+    assert [(row["date"], row["timingCode"], row["epsEstimate"], row["revenueEstimate"], row["upcoming"]) for row in tsm] == [
+        ("2027-01-13", "bmo", None, None, True),
+    ]
+
+
 def test_news_rows_become_headlines_newest_first_without_repeats():
     rows = [
         {"headline": "Nvidia CEO to testify", "url": "https://a/1", "source": "Benzinga", "published_at": "2026-11-28T21:13:00+00:00"},
