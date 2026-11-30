@@ -6,6 +6,8 @@
 // Bounded overlay: no extra series, timers or network; native coordinates
 // keep it aligned through pan, zoom and pane resize.
 
+import { labelAt } from "./chartEntryTrade.js";
+
 // Label box size, shared with the tests.
 export const PROJECT_ROI_LABEL = { height: 14, padX: 4 };
 
@@ -61,8 +63,18 @@ export function layoutProjectRoiLabels(items = [], { height = 18, gap = 2, top =
 export class ChartProjectRoiPrimitive {
   // onDrawn(keys): called with "target|entry|stop" (the label boxes actually
   // drawn inside the pane) whenever that set changes - read by tests.
-  constructor({ onDrawn = null } = {}) {
+  // onLabelClick(key): a click / tap on a label box (2026-11-30: tapping Entry trades it in the Ticker trader).
+  constructor({ onDrawn = null, onLabelClick = null, onEntryBox = null } = {}) {
     this.onDrawn = onDrawn;
+    this.onLabelClick = onLabelClick;
+    // onEntryBox("x,y,w,h"): where the Entry box is in the pane, for tests (the chart is a canvas).
+    this.onEntryBox = onEntryBox;
+    this.entryBoxKey = null;
+    this.boxes = {};
+    this.clickHandler = (param) => {
+      const key = labelAt(this.boxes, param?.point);
+      if (key) this.onLabelClick?.(key);
+    };
     this.drawnKeys = null;
     this.model = null;
     this.chart = null;
@@ -76,10 +88,13 @@ export class ChartProjectRoiPrimitive {
     this.chart = chart;
     this.series = series;
     this.requestUpdate = requestUpdate;
+    if (this.onLabelClick) chart?.subscribeClick?.(this.clickHandler);
     requestUpdate();
   }
 
   detached() {
+    try { this.chart?.unsubscribeClick?.(this.clickHandler); } catch { /* chart already gone */ }
+    this.boxes = {};
     this.chart = null;
     this.series = null;
     this.requestUpdate = null;
@@ -163,10 +178,12 @@ export class ChartProjectRoiPrimitive {
         this.drawnKeys = drawnKeys;
         this.onDrawn?.(drawnKeys);
       }
+      const boxes = {};
       for (const item of placed) {
         const style = styleOf(item.key);
         const text = String(item.title || "");
         const boxWidth = Math.ceil(ctx.measureText(text).width) + padX * 2;
+        boxes[item.key] = { x: boxX, y: item.boxY, w: boxWidth, h: boxHeight };
         ctx.fillStyle = style.box;
         ctx.fillRect(boxX, item.boxY, boxWidth, boxHeight);
         ctx.strokeStyle = style.line;
@@ -174,6 +191,12 @@ export class ChartProjectRoiPrimitive {
         ctx.strokeRect(boxX + 0.5, item.boxY + 0.5, boxWidth - 1, boxHeight - 1);
         ctx.fillStyle = style.text;
         ctx.fillText(text, boxX + padX, item.boxY + boxHeight / 2 + 0.5);
+      }
+      this.boxes = boxes;
+      const entryBox = boxes.entry ? [boxes.entry.x, boxes.entry.y, boxes.entry.w, boxes.entry.h].map(Math.round).join(",") : "";
+      if (entryBox !== this.entryBoxKey) {
+        this.entryBoxKey = entryBox;
+        this.onEntryBox?.(entryBox);
       }
       ctx.restore();
     });

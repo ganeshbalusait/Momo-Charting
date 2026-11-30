@@ -65,3 +65,25 @@
 
 /* ROI side on Auto (2026-11-26): one line saying which side Auto picked and why. */
 .chart-project-roi-auto { margin: 0; padding: 4px 7px; border: 1px solid rgba(61, 220, 255, .4); border-radius: 5px; background: rgba(61, 220, 255, .08); color: #bfefff; font-size: .66rem; line-height: 1.35; }
+/* Tap Entry on the chart -> trade it in the Ticker trader (2026-11-30). A small box at the bottom of the chart,
+   above the ROI card, finger-sized buttons. */
+.oi-finder-candle-chart > .chart-entry-trade {
+  position: absolute; z-index: 31; left: 8px; right: 8px; bottom: 8px; max-width: 340px; box-sizing: border-box;
+  display: grid; gap: 6px; padding: 9px 10px; border: 1px solid var(--hm-accent, #3ddcff); border-radius: 8px;
+  background: rgba(10, 13, 20, .96); box-shadow: 0 10px 30px rgba(0, 0, 0, .55); color: #dfe7f2; font-size: .72rem; line-height: 1.3;
+}
+.chart-entry-trade b { color: #fff; }
+.chart-entry-trade small { color: var(--hm-muted, #a6b0bf); font-size: .64rem; }
+.chart-entry-trade p { margin: 0; }
+.chart-entry-trade p.is-error { color: #ff8a9b; }
+.chart-entry-trade > span { display: flex; gap: 6px; justify-content: flex-end; }
+.chart-entry-trade button {
+  min-height: 32px; min-width: 72px; border-radius: 6px; padding: 4px 12px; font: inherit; font-weight: 800; cursor: pointer;
+  border: 1px solid var(--hm-rule-2, rgba(255, 255, 255, .25)); background: transparent; color: #dfe7f2;
+}
+.chart-entry-trade .chart-entry-trade-go { background: var(--hm-accent, #3ddcff); border-color: var(--hm-accent, #3ddcff); color: var(--hm-accent-ink, #05070c); }
+.chart-entry-trade .chart-entry-trade-go:disabled { opacity: .6; cursor: wait; }
+/* Phone: clear of the round chat button at the right edge. */
+@media (max-width: 760px) {
+  .oi-finder-candle-chart > .chart-entry-trade { right: auto; width: calc(100% - 76px); }
+}

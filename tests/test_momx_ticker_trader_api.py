@@ -395,3 +395,22 @@ def test_a_contract_with_no_bid_never_reaches_the_engine_so_it_claims_no_reason(
     made.tick()
     sold = made.snapshot()["runs"][0]["trades"][0]
     assert sold["reason"] == f"Stop: stock traded through {stop:.2f}, sold 3 at $0.00, down 100% from the $1.10 paid."
+
+
+def test_the_charts_entry_tap_request_starts_the_trade_through_the_proxy(tmp_path, monkeypatch, trader):
+    """2026-11-30: tapping Entry on the chart sends the request the real frontend module builds from the
+    chart's plan (chartEntryTrade.js entryTradeRequest) to /start; it starts the same simulated run."""
+    import subprocess
+    from pathlib import Path
+    module = (Path(__file__).resolve().parents[1] / "frontend" / "src" / "chartEntryTrade.js").as_uri()
+    script = (f"import {{ entryTradeRequest }} from {json.dumps(module)};"
+              "console.log(JSON.stringify(entryTradeRequest('nvda', { side: 'CALL', both: true, show: 'odds' })));")
+    body = json.loads(subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True,
+                                     check=True, timeout=30).stdout)
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            status, started = api.post(ROUTE + "/start", body, headers=ADMIN)
+    assert body == {"ticker": "NVDA", "side": "CALL"}
+    assert status == 200 and started["ok"] is True and started["run"]["id"] == "NVDA-CALL"
+    assert started["run"]["status"] == "waiting"

@@ -24,6 +24,8 @@ import ChartTimeMachine, { CHART_SHOW_OPTIONS, chartShowOf, useTimeMachine } fro
 import { chartPlanLines } from "./chartTimeMachine.js";
 import { roiAutoNote, roiAutoSide, roiNextView, roiViewOf } from "./chartRoiAutoSide.js";
 import { oddsButtonTap, roiButtonTap, roiToolbarState } from "./chartRoiToolbar.js";
+import { entryTradeQuestion, entryTradeRequest } from "./chartEntryTrade.js";
+import { SIMULATED_NOTE, TICKER_TRADER_URL, failureText } from "./tickerTrader.js";
 import { freshRoiPlan, readRoiCarry, roiCarryFrom, roiCarryFromPlans, roiPlanOnArrival, writeRoiCarry } from "./chartRoiCarry.js";
 import TradeCheck from "./TradeCheck.jsx";
 
@@ -100,6 +102,8 @@ export default function ChartProjectRoiCard({
   const [selfOpen, setSelfOpen] = useState(false);
   // Size & check (2026-11-30): how many contracts fit his own limits, and the check list.
   const [checkOpen, setCheckOpen] = useState(false);
+  // The "Trade the Entry in the Ticker trader?" box (null = closed; state ask / busy / done / error).
+  const [entryAsk, setEntryAsk] = useState(null);
   const shown = open || selfOpen;
   const closeCard = () => { setSelfOpen(false); onClose?.(); };
 
@@ -222,6 +226,9 @@ export default function ChartProjectRoiCard({
     if (!series || !lineSet) return undefined;
     const primitive = new ChartProjectRoiPrimitive({
       onDrawn: (keys) => { if (markerRef.current) markerRef.current.dataset.drawn = keys; },
+      // Tapping the Entry label asks to trade this plan in the Ticker trader (2026-11-30).
+      onLabelClick: (key) => { if (key === "entry") setEntryAsk({ state: "ask", text: "" }); },
+      onEntryBox: (box) => { if (markerRef.current) markerRef.current.dataset.entryBox = box; },
     });
     primitive.setModel({ lines: linesRef.current, planTimeSec: planTimeRef.current });
     series.attachPrimitive(primitive);
@@ -244,7 +251,34 @@ export default function ChartProjectRoiCard({
   // Read by tests: the chart draws the lines on a canvas, so this hidden tag
   // lists what was drawn (key:price:label) for the panel.
   // data-drawn: label boxes the overlay drew inside the pane (target|entry|stop).
-  const marker = lines.length ? <i hidden ref={markerRef} data-testid="chart-project-roi-lines" data-lines={linesKey} /> : null;
+  const tagLines = lines.length ? <i hidden ref={markerRef} data-testid="chart-project-roi-lines" data-lines={linesKey} /> : null;
+  // Entry tapped on the chart (2026-11-30): ask, then start the trade in the Ticker trader (simulated).
+  const entryRequest = entryTradeRequest(ticker, savedPlan);
+  const startEntryTrade = async () => {
+    if (!entryRequest) return;
+    setEntryAsk({ state: "busy", text: "" });
+    try {
+      const res = await fetch(`${TICKER_TRADER_URL}/start`, { method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(entryRequest), signal: AbortSignal.timeout(30000) });
+      let out = null;
+      try { out = await res.json(); } catch { out = null; }
+      if (!res.ok || !out?.ok) setEntryAsk({ state: "error", text: failureText(res.status, out) });
+      else setEntryAsk({ state: "done", text: `${entryRequest.ticker} ${entryRequest.side === "PUT" ? "Put" : "Call"} is in the Ticker trader (Bot > Ticker). It buys at the next live price.` });
+    } catch {
+      setEntryAsk({ state: "error", text: failureText(0, null) });
+    }
+  };
+  const entryBox = entryAsk && entryRequest ? <div className="chart-entry-trade" role="dialog" aria-label="Trade the entry in the Ticker trader" data-testid="chart-entry-trade">
+    {entryAsk.state === "done" || entryAsk.state === "error"
+      ? <p className={entryAsk.state === "error" ? "is-error" : ""}>{entryAsk.text}</p>
+      : <><b>{entryTradeQuestion(entryRequest)}</b><small>{SIMULATED_NOTE}</small></>}
+    <span>
+      {entryAsk.state === "ask" || entryAsk.state === "busy"
+        ? <button type="button" className="chart-entry-trade-go" disabled={entryAsk.state === "busy"} onClick={startEntryTrade}>{entryAsk.state === "busy" ? "Starting..." : "Trade"}</button> : null}
+      <button type="button" className="chart-entry-trade-close" onClick={() => setEntryAsk(null)}>{entryAsk.state === "done" ? "OK" : "Cancel"}</button>
+    </span>
+  </div> : null;
+  const marker = tagLines || entryBox ? <>{tagLines}{entryBox}</> : null;
   // The Odds button is in the toolbar next to ROI, on a phone too (2026-11-16;
   // it was a floating button at the bottom of the chart).
   if (!shown || !result) return marker;
