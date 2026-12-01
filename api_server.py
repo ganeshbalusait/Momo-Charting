@@ -1070,7 +1070,9 @@ CHART_EVENTS_INVERSE = {"TSLQ"}
 
 def _chart_warm_market_hours(now: datetime | None = None) -> bool:
     """09:25-16:05 ET on a weekday (holidays count as open: the pass is only gentler)."""
-    moment = (now or datetime.now(timezone.utc)).astimezone(EASTERN_TZ)
+    # EASTERN_TZ is the zone's NAME. Passing the name itself raised TypeError and
+    # killed the chart-news-warm thread on its first pass (2026-12-01 02:41).
+    moment = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(EASTERN_TZ))
     minutes = moment.hour * 60 + moment.minute
     return moment.weekday() < 5 and 9 * 60 + 25 <= minutes < 16 * 60 + 5
 
@@ -11690,6 +11692,29 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
     OI_FINDER_FINE_STUDY_TTL_SECONDS = 30 * 60
     OI_FINDER_FINE_STUDY_LOOKBACK_DAYS = 60
 
+    def _chart_ready_disk_entry(self, symbol: str) -> dict | None:
+        """The saved chart as a cache entry a tail may splice onto, or None.
+
+        Only a content-ready file qualifies - the same test _touch_chart_tail
+        applies before it seeds memory - so a partial, schema-stale or
+        over-age file can never be promoted to "ready" by a tail pass.
+        """
+        try:
+            disk = self._load_oi_finder_chart_disk_payload(symbol)
+            if not (isinstance(disk, dict) and disk.get("bars")):
+                return None
+            if (
+                bool(disk.get("historyLoading"))
+                or bool(disk.get("payloadSchemaStale"))
+                or not self._chart_payload_has_twenty_year_four_hour_archive(disk)
+                or not self._chart_payload_has_multi_timeframe_depth(disk)
+                or not self._chart_payload_has_ready_ganesh_signals(disk)
+            ):
+                return None
+        except Exception:
+            return None
+        return {"cached_at": 0.0, "payload": disk, "history_ready": True, "built_at_epoch": 0.0}
+
     def _touch_chart_tail(self, symbol: str, allow_refresh: bool = True) -> dict | None:
         """Serve the cached tape and keep its TAIL fresh -- NEVER queue a
         full rebuild.
@@ -15279,6 +15304,21 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
                 # every refresh carries the newest bars, so that is correct.
                 with self.oi_finder_chart_lock:
                     cached = self.oi_finder_chart_cache.get(target)
+                if not full_history and not (cached and cached.get("history_ready")):
+                    # The memory entry this tail was meant to land on is gone
+                    # (2026-12-01). _touch_chart_tail seeds it from disk with
+                    # cached_at 0.0, which makes it the FIRST entry the 140-cap
+                    # evicts - and with the cache full, any other store evicted
+                    # it while this job waited in the pool. The tail then landed
+                    # as a bare 2-day tape, historyLoading stayed set, the save
+                    # was refused and the file never advanced: 62 of 92 symbols
+                    # refreshed in 15 minutes were thrown away and redone, 94 of
+                    # 120 read "behind" and the wasted builds held the GIL
+                    # (requests stalled 3-4 s). Land on the saved tape instead.
+                    rescued = self._chart_ready_disk_entry(target)
+                    if rescued is not None:
+                        cached = rescued
+                        print(f"[chart-rescue] {target:6s} tail spliced onto the saved tape", flush=True)
                 if True:  # splice + staleness run OUTSIDE the lock
                     if not full_history and cached and cached.get("history_ready"):
                         # A recency refresh fetches only ~2 days of bars. Splice

@@ -2,6 +2,16 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-01T09:02:59-05:00",
+      "heading": "Fix: charts kept falling behind in the background, and the app stalled for seconds",
+      "items": [
+        "The morning check showed 92 of 120 charts \"behind\" and the app pausing for up to 4 seconds. Cause: the app keeps the scanner's charts up to date in the background, but when its chart memory was full most of those updates were thrown away and done again every 15 minutes.",
+        "Now each background update is added to the chart's saved history and kept. Charts from the scanner should open already up to date, and the wasted work that made the app pause is gone.",
+        "Also fixed: the background read of news and earnings for your watchlist stopped right after each restart. It now keeps running.",
+        "Not fixed here: Alpaca rejects both saved keys (the one in Settings and the one in the .env file). A new Alpaca key has to be made on Alpaca's site and saved under Settings > API credentials."
+      ]
+    },
+    {
       "at": "2026-11-30T14:02:44-05:00",
       "heading": "Tap Entry on the chart to trade it in the Ticker trader",
       "items": [
