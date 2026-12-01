@@ -6,7 +6,8 @@ providers and the AI model."""
 from __future__ import annotations
 
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as dt_time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -397,13 +398,16 @@ def test_with_fmp_out_of_calls_the_last_report_comes_from_the_sec(monkeypatch):
 
     filed = (datetime.now(timezone.utc) - timedelta(days=30)).date()
     period = filed - timedelta(days=28)
+    # Filed 4:05 PM New York time (after the close), in UTC as the SEC writes it: 20:05Z only in summer time,
+    # 21:05Z in winter (it failed from 2026-12-01 when "30 days ago" crossed the Nov 1 clock change).
+    accepted = datetime.combine(filed, dt_time(16, 5), ZoneInfo("America/New_York")).astimezone(timezone.utc)
     asked_sec = []
 
     def submissions(self, symbol):
         asked_sec.append(symbol)
         return {"filings": {"recent": {
             "form": ["8-K"], "filingDate": [filed.isoformat()], "items": ["2.02,9.01"],
-            "acceptanceDateTime": [f"{filed.isoformat()}T20:05:00.000Z"], "accessionNumber": ["0000-1"],
+            "acceptanceDateTime": [accepted.strftime("%Y-%m-%dT%H:%M:%S.000Z")], "accessionNumber": ["0000-1"],
         }}}
 
     def quarters(url):
