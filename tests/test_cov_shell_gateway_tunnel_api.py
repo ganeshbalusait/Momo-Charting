@@ -272,6 +272,28 @@ def test_a_dead_pipeline_answers_warming_not_an_error_page():
     assert json.loads(health)["pipeline"] == "down" and json.loads(health)["gateway"] == "ok"
 
 
+def test_the_ticker_traders_list_reads_the_gateways_busy_answer_as_busy_not_an_error():
+    """2026-12-01 9:51 ET, Ganesh's phone: the Ticker trader list read failed while the app was busy after the open
+    and the page showed a red "did not answer" with an empty list. Through the real gateway, the busy answer for the
+    list route is read by the real frontend module (tickerTrader.js readProblem) as busy, with the soft note."""
+    import subprocess
+    from pathlib import Path
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    closed_port = probe.getsockname()[1]
+    probe.close()
+    with stack(pipeline_base=f"http://127.0.0.1:{closed_port}") as s:
+        status, _, body = _get(f"{s.url}/api/momx-scanner/ticker-trader")
+    answer = json.loads(body)
+    module = (Path(__file__).resolve().parents[1] / "frontend" / "src" / "tickerTrader.js").as_uri()
+    script = (f"import {{ readProblem, nextReadMs }} from {json.dumps(module)};"
+              f"const p = readProblem({status}, {json.dumps(answer)}); console.log(JSON.stringify({{ ...p, next: nextReadMs(true) }}));")
+    read = json.loads(subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True,
+                                     check=True, timeout=30).stdout)
+    assert status == 200 and answer.get("pipelineDown") is True and "runs" not in answer
+    assert read == {"busy": True, "text": "The app is busy right now. Trying again in a few seconds.", "next": 3000}
+
+
 @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE"])
 def test_mutation_bodies_reach_the_pipeline_byte_for_byte(method):
     raw = json.dumps({"ticker": "NVDA", "note": "café → ok"}).encode("utf-8")

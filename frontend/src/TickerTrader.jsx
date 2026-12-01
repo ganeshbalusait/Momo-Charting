@@ -10,7 +10,7 @@ import { DailyBars, Gauge } from "./BotDesk.jsx";
 import { deskCalendar, deskCurve, deskKpis, deskMonthKey } from "./botDesk.js";
 import {
   ALL_SCOPE, DEFAULT_SIZE, JOURNAL_POLL_MS, accountOldNote, accountTiles, oldPriceMark, NOTE_MAX, NOTE_URL, REVIEW_LABEL, REVIEW_URL, SIMULATED_NOTE, SIZE_CHOICES, TICKER_CHIPS,
-  TICKER_TRADER_POLL_MS, TICKER_TRADER_URL, breakdownTables, chartLink, cleanTicker, contractLabel, equityDays, failureText, improveItems,
+  TICKER_TRADER_POLL_MS, TICKER_TRADER_URL, nextReadMs, readProblem, breakdownTables, chartLink, cleanTicker, contractLabel, equityDays, failureText, improveItems,
   journalStats, journalTrades, journalUrl, ladder, money, noteProblem, openGain, quoteWarning, latestTradeFacts, parseSize, tickersDashboard, rowMoney, rowPercent, runLine, sortRuns, saveSize, shouldAskReview,
   sideLabel, signedMoney, sizeChip, sizeProblem, statusLabel, tickerProblem, timeEt, tone, tradeDetail, tradeRows, winsLabel,
 } from "./tickerTrader.js";
@@ -500,6 +500,7 @@ function RunView({ run, busy, onBack, onAct, onJournal }) {
 export default function TickerTrader({ initialTicker = "", initialSide = "CALL" }) {
   const [doc, setDoc] = useState(null);
   const [error, setError] = useState("");
+  const [busyNote, setBusyNote] = useState("");
   const [formError, setFormError] = useState("");
   // Filled in from the Research page's "Trade a ticker" box; Trade is still the trader's own tap.
   const [side, setSide] = useState(initialSide === "PUT" ? "PUT" : "CALL");
@@ -509,15 +510,23 @@ export default function TickerTrader({ initialTicker = "", initialSide = "CALL" 
   const [journal, setJournal] = useState(null);         // null = not open; "all" or a run id
   const alive = useRef(true);
 
+  const retry = useRef(0);
   const load = useCallback(async () => {
+    let problem = null;
     try {
       const res = await fetch(TICKER_TRADER_URL, { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) });
       const body = await readJson(res);
       if (!alive.current) return;
-      if (res.ok && body && Array.isArray(body.runs)) { setDoc(body); setError(""); } else setError(failureText(res.status, body));
-    } catch {
-      if (alive.current) setError(failureText(0, null));
+      if (res.ok && body && Array.isArray(body.runs)) { setDoc(body); setError(""); setBusyNote(""); return; }
+      problem = readProblem(res.status, body);
+    } catch (err) {
+      if (!alive.current) return;
+      problem = readProblem(0, null, err || true);
     }
+    // A slow or busy read (2026-12-01): a soft note, the list stays, and one more read in 3 s.
+    if (problem.busy) { setBusyNote(problem.text); setError(""); } else { setError(problem.text); setBusyNote(""); }
+    window.clearTimeout(retry.current);
+    retry.current = window.setTimeout(() => { if (alive.current && document.visibilityState === "visible") load(); }, nextReadMs(true));
   }, []);
 
   // Read every 10 s only while this panel is on screen (mounted and the page visible).
@@ -525,7 +534,7 @@ export default function TickerTrader({ initialTicker = "", initialSide = "CALL" 
     alive.current = true;
     load();
     const timer = window.setInterval(() => { if (document.visibilityState === "visible") load(); }, TICKER_TRADER_POLL_MS);
-    return () => { alive.current = false; window.clearInterval(timer); };
+    return () => { alive.current = false; window.clearInterval(timer); window.clearTimeout(retry.current); };
   }, [load]);
 
   const act = useCallback(async (action, body) => {
@@ -568,6 +577,7 @@ export default function TickerTrader({ initialTicker = "", initialSide = "CALL" 
         </div>
       </header>
       {error ? <p className="bot-error" role="alert">{error}</p> : null}
+      {busyNote ? <p className="tt-note tt-busy" role="status" data-testid="tt-busy">{busyNote}</p> : null}
       {formError ? <p className="bot-error" role="alert" data-testid="tt-error">{formError}</p> : null}
       {journal ? <Journal scope={journal} runs={runs} onScope={setJournal} onBack={() => setJournal(null)} />
         : shown ? <RunView run={shown} busy={busy} onBack={() => setOpenId(null)} onAct={act} onJournal={setJournal} /> : (

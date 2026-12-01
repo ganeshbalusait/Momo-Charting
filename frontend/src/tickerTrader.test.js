@@ -325,3 +325,20 @@ test("a ticker just started from the chart goes on top while it waits to buy (20
   const again = { ...nvda, status: "waiting", armedAt: "2026-12-01T09:50:00-05:00" };
   assert.equal(sortRuns([tsla, again])[0].ticker, "NVDA");
 });
+
+test("a slow or busy list read says busy and tries again in 3 s, not the red error (2026-12-01)", async () => {
+  const { readProblem, nextReadMs, TICKER_TRADER_RETRY_MS } = await import("./tickerTrader.js");
+  // 9:51 ET: one read ran past 15 s while the app built charts after the open.
+  const timeout = Object.assign(new Error("signal timed out"), { name: "TimeoutError" });
+  assert.deepEqual(readProblem(0, null, timeout), { busy: true, text: "The app is busy right now. Trying again in a few seconds." });
+  assert.equal(readProblem(0, null, new TypeError("Failed to fetch")).busy, true);           // phone lost the line
+  assert.equal(readProblem(200, { warming: true, pipelineDown: true, error: "" }).busy, true); // the gateway's "busy" answer
+  assert.equal(readProblem(504, null).busy, true);
+  // Real answers stay as they were.
+  assert.deepEqual(readProblem(403, { error: "admin only" }), { busy: false, text: "Only the owner can use the Ticker trader." });
+  assert.equal(readProblem(503, null).text, "The Ticker trader starts with the next app restart.");
+  assert.equal(readProblem(400, { error: "Bad ticker" }).text, "Bad ticker");
+  assert.equal(TICKER_TRADER_RETRY_MS, 3000);
+  assert.equal(nextReadMs(true), 3000);
+  assert.equal(nextReadMs(false), 10000);
+});

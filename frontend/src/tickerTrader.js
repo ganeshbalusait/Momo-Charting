@@ -3,6 +3,10 @@
 
 export const TICKER_TRADER_URL = "/api/momx-scanner/ticker-trader";
 export const TICKER_TRADER_POLL_MS = 10000;
+// After a slow or busy read, the next one comes this soon (2026-12-01: a read ran past 15 s at 9:51 ET while
+// the app built charts after the open; the page showed a red error and an empty list for 10 s).
+export const TICKER_TRADER_RETRY_MS = 3000;
+export const BUSY_TEXT = "The app is busy right now. Trying again in a few seconds.";
 export const TICKER_TRADER_KEY = "bot.tickerTrader";
 export const TICKER_CHIPS = ["SPY", "QQQ", "NVDA", "TSLA", "AAPL", "AMD"];
 export const SIMULATED_NOTE = "Simulated inside the app. No order goes to any broker.";
@@ -342,6 +346,18 @@ export function failureText(status, body) {
   if (status === 403) return "Only the owner can use the Ticker trader.";
   if (status === 404 || status === 503 || status === 502) return "The Ticker trader starts with the next app restart.";
   return "The Ticker trader did not answer. It will try again.";
+}
+
+/** Why the list read failed: busy = slow, no line or the gateway's "warming" answer (try again soon, say so
+ *  softly); otherwise the server's own refusal in failureText's words. */
+export function readProblem(status, body, error = null) {
+  const busy = Boolean(error) || status === 0 || status === 504 || Boolean(body?.warming || body?.pipelineDown);
+  return busy ? { busy: true, text: BUSY_TEXT } : { busy: false, text: failureText(status, body) };
+}
+
+/** When to read the list next: soon after a failed read, else the normal 10 s. */
+export function nextReadMs(failed) {
+  return failed ? TICKER_TRADER_RETRY_MS : TICKER_TRADER_POLL_MS;
 }
 
 // Account size (2026-11-13, his "So I Change it 10k,5k, 2k or 100K", "What ever I want").

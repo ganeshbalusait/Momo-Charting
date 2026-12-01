@@ -157,3 +157,6 @@
   .bot-quick-trade input { flex: 1 1 90px; min-width: 0; }
   .bot-quick-go { flex: 1 1 100%; }
 }
+
+/* A slow or busy list read (2026-12-01): a soft note under the title, not the red error. */
+.tt-busy { margin: 0 0 12px; }

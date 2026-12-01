@@ -497,3 +497,29 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
     });
   }, { timeout: 240_000 });
 }
+
+// 2026-12-01 9:51 ET, Ganesh's phone: a list read failed while the app was busy after the open; the page showed a red
+// "did not answer" and an empty list for 10 s. Now: a soft "busy" note, "Loading…" in the list, and a new read in 3 s.
+for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
+  e2eTest(`${name}: a busy first read says busy softly and the list comes in a few seconds later`, async () => {
+    const server = fakeServer([NVDA]);
+    let reads = 0;
+    const fakeReads = { ...server.fakeReads,
+      [READ]: () => (++reads === 1 ? { json: { warming: true, refreshing: true, pipelineDown: true, error: "" } } : server.fakeReads[READ]()) };
+    await withApp({ view: "Bot", ...(viewport ? { viewport } : {}), storage: OPEN_ON_IT, fakeReads, fakeWrites: server.fakeWrites }, async (app) => {
+      const panel = app.page.locator(PANEL);
+      const busy = panel.locator("[data-testid='tt-busy']");
+      await busy.waitFor({ timeout: 60_000 });
+      const shownAt = Date.now();
+      assert.equal((await busy.textContent()).trim(), "The app is busy right now. Trying again in a few seconds.");
+      assert.equal(await panel.locator(".bot-error").count(), 0, "no red error for a busy read");
+      assert.equal(await panel.locator(".tt-why", { hasText: "Loading…" }).count(), 1, "the list says Loading, not empty");
+      await panel.locator("[data-testid='tt-row']").first().waitFor({ timeout: 8_000 });
+      assert.ok(Date.now() - shownAt < 8_000, "the retry came before the normal 10 s read");
+      await busy.waitFor({ state: "detached", timeout: 5_000 });
+      assert.equal(await overflowsSideways(app.page), false);
+      assert.deepEqual(app.writes, []);
+      assert.deepEqual(app.pageErrors, []);
+    });
+  }, { timeout: 240_000 });
+}
