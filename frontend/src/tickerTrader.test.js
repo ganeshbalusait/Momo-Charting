@@ -342,3 +342,24 @@ test("a slow or busy list read says busy and tries again in 3 s, not the red err
   assert.equal(nextReadMs(true), 3000);
   assert.equal(nextReadMs(false), 10000);
 });
+
+test("Active trades are their own list: open trades and tickers buying now, newest first (2026-12-01)", async () => {
+  // Ganesh: "Active trades show me separate instead of list".
+  const { splitRuns } = await import("./tickerTrader.js");
+  const open = (ticker, boughtAt) => ({ id: `${ticker}-CALL`, ticker, side: "CALL", status: "open", trades: [],
+    open: { strike: 100, boughtAt } });
+  const closed = { id: "NVDA-CALL", ticker: "NVDA", side: "CALL", status: "idle", open: null,
+    trades: [{ boughtAt: "2026-11-19T09:32:00-05:00", closedAt: "2026-11-19T10:31:00-05:00" }] };
+  const notBought = { id: "LLY-CALL", ticker: "LLY", side: "CALL", status: "idle", open: null, trades: [], noteAt: "2026-11-25T10:30:00-05:00" };
+  const buying = { id: "APP-CALL", ticker: "APP", side: "CALL", status: "waiting", open: null, trades: [], armedAt: "2026-12-01T09:52:00-05:00" };
+  const tsla = open("TSLA", "2026-12-01T09:45:29-05:00");
+  const asts = open("ASTS", "2026-12-01T09:48:00-05:00");
+  const { active, rest } = splitRuns([closed, tsla, notBought, asts, buying]);
+  assert.deepEqual(active.map((r) => r.ticker), ["APP", "ASTS", "TSLA"]);
+  assert.deepEqual(rest.map((r) => r.ticker), ["NVDA", "LLY"]);
+  // A stopped run still selling its last contracts is active too; nothing is lost or doubled.
+  const selling = { ...open("AVGO", "2026-11-18T10:26:00-05:00"), status: "stopped" };
+  const both = splitRuns([selling, closed]);
+  assert.deepEqual([both.active.map((r) => r.ticker), both.rest.map((r) => r.ticker)], [["AVGO"], ["NVDA"]]);
+  assert.deepEqual(splitRuns(null), { active: [], rest: [] });
+});

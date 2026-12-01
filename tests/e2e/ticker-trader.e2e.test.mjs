@@ -523,3 +523,33 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
     });
   }, { timeout: 240_000 });
 }
+
+// 2026-12-01, Ganesh: "Active trades show me separate instead of list". Open trades and tickers buying now get their
+// own card above the Trade box; closed tickers stay in Your tickers.
+const SPY_CLOSED = { id: "SPY-PUT", ticker: "SPY", side: "PUT", status: "idle", note: "Trade closed. Tap Trade again for the next one.",
+  noteAt: "2026-11-12T10:20:00-05:00", balance: 9633, startBalance: 10000, net: -142, tradeCount: 1, wins: 0, open: null,
+  trades: [{ ...CLOSED, id: "SPY-PUT-1", ticker: "SPY", side: "PUT", strike: 590 }] };
+for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
+  e2eTest(`${name}: Active trades is its own card above the Trade box; closed tickers stay in Your tickers`, async () => {
+    const server = fakeServer([SPY_CLOSED, NVDA, TSLA_WAITING]);
+    await withApp({ view: "Bot", ...(viewport ? { viewport } : {}), storage: OPEN_ON_IT, fakeReads: server.fakeReads, fakeWrites: server.fakeWrites }, async (app) => {
+      const panel = app.page.locator(PANEL);
+      const active = panel.locator("[data-testid='tt-active']");
+      await active.locator("[data-testid='tt-row']").first().waitFor({ timeout: 60_000 });
+      assert.match(await active.locator(".tt-card-head").textContent(), /ACTIVE TRADES\s*2/);
+      assert.deepEqual(await texts(active.locator("[data-testid='tt-row'] b")), ["TSLA · Put", "NVDA · Call"]);
+      const yours = panel.locator(".tt-card", { has: app.page.locator("h4", { hasText: "YOUR TICKERS" }) });
+      assert.deepEqual(await texts(yours.locator("[data-testid='tt-row'] b")), ["SPY · Put"]);
+      // Above the Trade box.
+      const activeBox = await active.boundingBox();
+      const tradeBox = await panel.locator("[data-testid='tt-trade']").boundingBox();
+      assert.ok(activeBox.y + activeBox.height <= tradeBox.y, "Active trades sits above the Trade box");
+      // A tap opens the trade as before.
+      await active.locator("[data-testid='tt-row']").nth(1).click();
+      await panel.locator("[data-testid='tt-run']").waitFor({ timeout: 10_000 });
+      assert.equal(await overflowsSideways(app.page), false);
+      assert.deepEqual(app.writes, []);
+      assert.deepEqual(app.pageErrors, []);
+    });
+  }, { timeout: 240_000 });
+}

@@ -444,3 +444,27 @@ def test_a_ticker_started_later_sorts_on_top_while_it_waits_to_buy(tmp_path, mon
     order = json.loads(subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True,
                                       check=True, timeout=30).stdout)
     assert order == ["NVDA-PUT", "NVDA-CALL"]
+
+
+def test_active_trades_are_split_from_the_rest_of_the_list(tmp_path, monkeypatch, trader):
+    """2026-12-01, Ganesh: "Active trades show me separate instead of list". Through the proxy, the real frontend
+    split (tickerTrader.js splitRuns) puts an open trade and a ticker buying now in Active trades, and a closed
+    trade in Your tickers."""
+    import subprocess
+    from pathlib import Path
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            api.post(ROUTE + "/start", {"ticker": "NVDA", "side": "CALL"}, headers=ADMIN)
+            trader.tick(); trader.tick(); trader.tick()
+            api.post(ROUTE + "/stop", {"id": "NVDA-CALL"}, headers=ADMIN)
+            trader.tick()                                        # NVDA Call: closed
+            api.post(ROUTE + "/start", {"ticker": "NVDA", "side": "PUT"}, headers=ADMIN)   # NVDA Put: buying now
+            _, listed = api.get(ROUTE, headers=ADMIN)
+    module = (Path(__file__).resolve().parents[1] / "frontend" / "src" / "tickerTrader.js").as_uri()
+    script = (f"import {{ splitRuns }} from {json.dumps(module)};"
+              f"const s = splitRuns({json.dumps(listed['runs'])});"
+              "console.log(JSON.stringify({ active: s.active.map((r) => r.id), rest: s.rest.map((r) => r.id) }));")
+    split = json.loads(subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True,
+                                      check=True, timeout=30).stdout)
+    assert split == {"active": ["NVDA-PUT"], "rest": ["NVDA-CALL"]}

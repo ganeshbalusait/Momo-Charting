@@ -102,6 +102,14 @@ export function sortRuns(runs) {
   return [...(runs || [])].sort((a, b) => (active(b) - active(a)) || latestAt(b).localeCompare(latestAt(a)));
 }
 
+/** Active trades in their own list (2026-12-01 "Active trades show me separate instead of list"): a trade still
+ *  open (holding or selling) or a ticker buying now. Both lists newest first. */
+export function splitRuns(runs) {
+  const sorted = sortRuns(runs);
+  const isActive = (run) => Boolean(run?.open) || buying(run);
+  return { active: sorted.filter(isActive), rest: sorted.filter((run) => !isActive(run)) };
+}
+
 /** The latest trade's contract and times for the list (2026-11-18 "with date and time and expiry, con[tract]"):
  *  contract "410 Call · exp Nov 21" (the ticker is the row's title) and when "Bought Nov 18, 10:05 ET" / "Nov 17, 10:00 → 10:20 ET". */
 export function latestTradeFacts(run) {

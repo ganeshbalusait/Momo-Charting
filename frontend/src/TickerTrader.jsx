@@ -11,7 +11,7 @@ import { deskCalendar, deskCurve, deskKpis, deskMonthKey } from "./botDesk.js";
 import {
   ALL_SCOPE, DEFAULT_SIZE, JOURNAL_POLL_MS, accountOldNote, accountTiles, oldPriceMark, NOTE_MAX, NOTE_URL, REVIEW_LABEL, REVIEW_URL, SIMULATED_NOTE, SIZE_CHOICES, TICKER_CHIPS,
   TICKER_TRADER_POLL_MS, TICKER_TRADER_URL, nextReadMs, readProblem, breakdownTables, chartLink, cleanTicker, contractLabel, equityDays, failureText, improveItems,
-  journalStats, journalTrades, journalUrl, ladder, money, noteProblem, openGain, quoteWarning, latestTradeFacts, parseSize, tickersDashboard, rowMoney, rowPercent, runLine, sortRuns, saveSize, shouldAskReview,
+  journalStats, journalTrades, journalUrl, ladder, money, noteProblem, openGain, quoteWarning, latestTradeFacts, parseSize, tickersDashboard, rowMoney, rowPercent, runLine, sortRuns, splitRuns, saveSize, shouldAskReview,
   sideLabel, signedMoney, sizeChip, sizeProblem, statusLabel, tickerProblem, timeEt, tone, tradeDetail, tradeRows, winsLabel,
 } from "./tickerTrader.js";
 import "./tickerTrader.css";
@@ -497,6 +497,28 @@ function RunView({ run, busy, onBack, onAct, onJournal }) {
   );
 }
 
+
+/** One ticker in Active trades or Your tickers. */
+function RunRow({ run, onOpen }) {
+  const facts = latestTradeFacts(run);
+  return (
+    <button type="button" className="tt-row" data-testid="tt-row" onClick={() => onOpen(run.id)}>
+      <span className="tt-row-main">
+        <b>{run.ticker} · {sideLabel(run.side)}</b>
+        {facts ? <span className="tt-row-trade" data-testid="tt-row-trade"><em>{facts.contract}</em><em>{facts.when}</em></span> : null}
+        <small>{runLine(run)}</small>
+      </span>
+      <span className="tt-row-right">
+        <span className={"tt-row-money " + tone(rowMoney(run))}>
+          {signedMoney(rowMoney(run))}
+          {rowPercent(run) ? <small className="tt-row-pct" data-testid="tt-row-pct">{rowPercent(run)}</small> : null}
+        </span>
+        {oldPriceMark(run) ? <small className="tt-old" data-testid="tt-row-old">{oldPriceMark(run)}</small> : null}
+      </span>
+    </button>
+  );
+}
+
 export default function TickerTrader({ initialTicker = "", initialSide = "CALL" }) {
   const [doc, setDoc] = useState(null);
   const [error, setError] = useState("");
@@ -565,6 +587,7 @@ export default function TickerTrader({ initialTicker = "", initialSide = "CALL" 
   };
 
   const runs = doc?.runs || [];
+  const split = splitRuns(runs);
   const shown = openId ? runs.find((r) => r.id === openId) : null;
 
   return (
@@ -583,6 +606,14 @@ export default function TickerTrader({ initialTicker = "", initialSide = "CALL" 
         : shown ? <RunView run={shown} busy={busy} onBack={() => setOpenId(null)} onAct={act} onJournal={setJournal} /> : (
         <>
           <AccountCard account={doc?.account} busy={busy} onAct={act} />
+          {split.active.length ? (
+            <div className="tt-card tt-active" data-testid="tt-active">
+              <div className="tt-card-head"><h4>ACTIVE TRADES</h4><span className="tt-dim">{split.active.length}</span></div>
+              <div className="tt-grid">
+                {split.active.map((run) => <RunRow key={run.id} run={run} onOpen={setOpenId} />)}
+              </div>
+            </div>
+          ) : null}
           <form className="tt-card" onSubmit={(e) => { e.preventDefault(); trade(ticker); }}>
             <label htmlFor="tt-ticker" className="tt-dim">Type a ticker and pick Call or Put. The bot trades it from the chart, out of the one simulated account above.</label>
             <div className="tt-side" role="group" aria-label="Call or Put">
@@ -606,25 +637,7 @@ export default function TickerTrader({ initialTicker = "", initialSide = "CALL" 
             {!doc && !error ? <span className="tt-why" role="status">Loading…</span> : null}
             {runs.length ? <TickersDashboard runs={runs} asOf={doc?.asOf} /> : null}
             <div className="tt-grid">
-            {sortRuns(runs).map((run) => {
-              const facts = latestTradeFacts(run);
-              return (
-              <button key={run.id} type="button" className="tt-row" data-testid="tt-row" onClick={() => setOpenId(run.id)}>
-                <span className="tt-row-main">
-                  <b>{run.ticker} · {sideLabel(run.side)}</b>
-                  {facts ? <span className="tt-row-trade" data-testid="tt-row-trade"><em>{facts.contract}</em><em>{facts.when}</em></span> : null}
-                  <small>{runLine(run)}</small>
-                </span>
-                <span className="tt-row-right">
-                  <span className={"tt-row-money " + tone(rowMoney(run))}>
-                    {signedMoney(rowMoney(run))}
-                    {rowPercent(run) ? <small className="tt-row-pct" data-testid="tt-row-pct">{rowPercent(run)}</small> : null}
-                  </span>
-                  {oldPriceMark(run) ? <small className="tt-old" data-testid="tt-row-old">{oldPriceMark(run)}</small> : null}
-                </span>
-              </button>
-              );
-            })}
+            {split.rest.map((run) => <RunRow key={run.id} run={run} onOpen={setOpenId} />)}
             </div>
             {runs.length ? (
               <button type="button" className="tt-chart" data-testid="tt-journal-all" onClick={() => setJournal(ALL_SCOPE)}>

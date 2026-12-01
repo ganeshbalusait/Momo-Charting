@@ -160,3 +160,7 @@
 
 /* A slow or busy list read (2026-12-01): a soft note under the title, not the red error. */
 .tt-busy { margin: 0 0 12px; }
+
+/* Active trades (2026-12-01): open trades and tickers buying now, in their own card above the Trade box. */
+.tt-active { border-color: var(--tt-line); }
+.tt-active .tt-card-head h4 { color: var(--tt-up, inherit); }
