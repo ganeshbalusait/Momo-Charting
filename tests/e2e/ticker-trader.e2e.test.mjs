@@ -505,7 +505,8 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
     const server = fakeServer([NVDA]);
     let reads = 0;
     const fakeReads = { ...server.fakeReads,
-      [READ]: () => (++reads === 1 ? { json: { warming: true, refreshing: true, pipelineDown: true, error: "" } } : server.fakeReads[READ]()) };
+      // Busy for both opening reads: the dev app mounts the panel twice (React StrictMode), so each mount reads once.
+      [READ]: () => (++reads <= 2 ? { json: { warming: true, refreshing: true, pipelineDown: true, error: "" } } : server.fakeReads[READ]()) };
     await withApp({ view: "Bot", ...(viewport ? { viewport } : {}), storage: OPEN_ON_IT, fakeReads, fakeWrites: server.fakeWrites }, async (app) => {
       const panel = app.page.locator(PANEL);
       const busy = panel.locator("[data-testid='tt-busy']");
