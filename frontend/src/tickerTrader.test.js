@@ -312,3 +312,16 @@ test("an open trade with no live price is flagged; one with a live price is not"
   assert.equal(quoteWarning({ open: null, quoteDead: true }), "");     // nothing held: nothing to warn about
   assert.equal(quoteWarning(null), "");
 });
+
+test("a ticker just started from the chart goes on top while it waits to buy (2026-12-01)", () => {
+  // Ganesh, 9:45 ET: "it should be top of the tickers because it's latest and didn't fill the order yet".
+  const nvda = { id: "NVDA-CALL", ticker: "NVDA", side: "CALL", open: null, status: "idle",
+    trades: [{ strike: 162.5, boughtAt: "2026-11-19T09:32:00-05:00", closedAt: "2026-11-19T10:31:00-05:00" }] };
+  const lly = { id: "LLY-CALL", ticker: "LLY", side: "CALL", open: null, trades: [], status: "idle", noteAt: "2026-11-25T10:30:00-05:00" };
+  const tsla = { id: "TSLA-PUT", ticker: "TSLA", side: "PUT", open: null, trades: [], status: "waiting",
+    createdAt: "2026-12-01T09:44:41-05:00", armedAt: "2026-12-01T09:44:41-05:00", noteAt: "2026-12-01T09:45:10-05:00" };
+  assert.deepEqual(sortRuns([nvda, lly, tsla]).map((r) => r.ticker), ["TSLA", "NVDA", "LLY"]);   // not-bought LLY still last
+  // Started again on a ticker with an older trade: on top too.
+  const again = { ...nvda, status: "waiting", armedAt: "2026-12-01T09:50:00-05:00" };
+  assert.equal(sortRuns([tsla, again])[0].ticker, "NVDA");
+});

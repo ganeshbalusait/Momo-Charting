@@ -477,3 +477,23 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
     });
   });
 }
+
+// 2026-12-01, Ganesh: "it should be top of the tickers because it's latest and didn't fill the order yet".
+// A ticker started after NVDA's trade (e.g. from the chart's Entry tap) is the first row while it waits to buy.
+const TSLA_WAITING = { ...waiting("TSLA", "PUT"), note: "Waiting for a fresh quote on TSLA (no quote under 60 s old)",
+  createdAt: "2026-11-13T10:44:00-05:00", armedAt: "2026-11-13T10:44:00-05:00", noteAt: "2026-11-13T10:44:20-05:00" };
+for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
+  e2eTest(`${name}: a ticker just started sits on top of the list while it waits to buy`, async () => {
+    const server = fakeServer([NVDA, TSLA_WAITING]);
+    await withApp({ view: "Bot", ...(viewport ? { viewport } : {}), storage: OPEN_ON_IT, fakeReads: server.fakeReads, fakeWrites: server.fakeWrites }, async (app) => {
+      const panel = app.page.locator(PANEL);
+      const rows = panel.locator("[data-testid='tt-row']");
+      await rows.nth(1).waitFor({ timeout: 60_000 });
+      assert.match(await rows.first().textContent(), /TSLA · Put.*Waiting for a fresh quote on TSLA/s);
+      assert.match(await rows.nth(1).textContent(), /NVDA · Call/);
+      assert.equal(await overflowsSideways(app.page), false);
+      assert.deepEqual(app.writes, []);
+      assert.deepEqual(app.pageErrors, []);
+    });
+  }, { timeout: 240_000 });
+}

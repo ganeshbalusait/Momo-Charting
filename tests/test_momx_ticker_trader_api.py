@@ -414,3 +414,33 @@ def test_the_charts_entry_tap_request_starts_the_trade_through_the_proxy(tmp_pat
     assert body == {"ticker": "NVDA", "side": "CALL"}
     assert status == 200 and started["ok"] is True and started["run"]["id"] == "NVDA-CALL"
     assert started["run"]["status"] == "waiting"
+
+
+def test_a_ticker_started_later_sorts_on_top_while_it_waits_to_buy(tmp_path, monkeypatch, trader):
+    """2026-12-01, Ganesh: a TSLA trade started from the chart's Entry sat under older tickers while it waited
+    ("it should be top of the tickers because it's latest"). The list route carries the start time, and the real
+    frontend sort (tickerTrader.js sortRuns) puts the waiting run above a run with an older closed trade."""
+    import subprocess
+    from pathlib import Path
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            api.post(ROUTE + "/start", {"ticker": "NVDA", "side": "CALL"}, headers=ADMIN)
+            trader.tick(); trader.tick(); trader.tick()
+            api.post(ROUTE + "/stop", {"id": "NVDA-CALL"}, headers=ADMIN)
+            trader.tick()                                        # NVDA: one closed trade at 10:00
+            later = datetime(2026, 11, 13, 10, 20, 0, tzinfo=ticker_trader.ET)
+            trader._clock = lambda: later
+            status, started = api.post(ROUTE + "/start", {"ticker": "NVDA", "side": "PUT"}, headers=ADMIN)
+            _, listed = api.get(ROUTE, headers=ADMIN)
+    assert status == 200 and started["run"]["status"] == "waiting", started
+    runs = listed["runs"]
+    assert [r["id"] for r in runs] == ["NVDA-CALL", "NVDA-PUT"]          # the server's own order: oldest first
+    put_run = runs[1]
+    assert put_run["trades"] == [] and put_run["armedAt"] == later.isoformat()
+    module = (Path(__file__).resolve().parents[1] / "frontend" / "src" / "tickerTrader.js").as_uri()
+    script = (f"import {{ sortRuns }} from {json.dumps(module)};"
+              f"console.log(JSON.stringify(sortRuns({json.dumps(runs)}).map((r) => r.id)));")
+    order = json.loads(subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True,
+                                      check=True, timeout=30).stdout)
+    assert order == ["NVDA-PUT", "NVDA-CALL"]

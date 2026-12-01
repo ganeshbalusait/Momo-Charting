@@ -77,19 +77,25 @@ export function latestTrade(run) {
   return trades.length ? trades[trades.length - 1] : null;
 }
 
-/** When the ticker last did something, for the newest-first order (2026-11-18 "show me latest trade top"). */
-export function latestAt(run) {
-  const trade = latestTrade(run);
-  return String(trade?.closedAt || trade?.boughtAt || run?.noteAt || "");
+/** A ticker started (or started again) and waiting to buy, e.g. from the chart's Entry tap. */
+function buying(run) {
+  return run?.status === "waiting" && !run?.open;
 }
 
-/** Your Tickers, newest trade first; tickers never bought go after the ones with a trade. ET stamps from one
+/** When the ticker last did something, for the newest-first order (2026-11-18 "show me latest trade top").
+ *  A ticker waiting to buy counts from when it was started (2026-12-01 "it should be top ... it's latest"). */
+export function latestAt(run) {
+  const trade = latestTrade(run);
+  const traded = String(trade?.closedAt || trade?.boughtAt || "");
+  const started = buying(run) ? String(run?.armedAt || run?.createdAt || "") : "";
+  return (started > traded ? started : traded) || String(run?.noteAt || "");
+}
+
+/** Your Tickers, newest first; tickers never bought (and not buying now) go after the rest. ET stamps from one
  *  server sort as text. */
 export function sortRuns(runs) {
-  return [...(runs || [])].sort((a, b) => {
-    const traded = Number(Boolean(latestTrade(b))) - Number(Boolean(latestTrade(a)));
-    return traded || latestAt(b).localeCompare(latestAt(a));
-  });
+  const active = (run) => Number(Boolean(latestTrade(run)) || buying(run));
+  return [...(runs || [])].sort((a, b) => (active(b) - active(a)) || latestAt(b).localeCompare(latestAt(a)));
 }
 
 /** The latest trade's contract and times for the list (2026-11-18 "with date and time and expiry, con[tract]"):
