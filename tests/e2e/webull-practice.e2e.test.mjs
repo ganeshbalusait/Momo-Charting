@@ -44,21 +44,32 @@ function view(mode) {
         held: 0, sold: 0, pl: -12, closeReason: "Closed in Webull", sim: { status: "closed", qty: 1, entry: 2.05, pl: 220 } },
     ],
     unsold: [{ entryId: "e1", account: "margin", name: "Margin", ticker: "NVDA", held: 2, text: "NVDA 104 Call: 2 left in Margin. Check Webull." }],
-    // Finished trades (2026-12-02): Your Tickers' tiles and the journal by day.
-    history: [
-      hist({ entryId: "e3", ticker: "TSLA", side: "PUT", strike: 340.5, paid: 2, filled: 1, pl: -12, closeReason: "Closed in Webull",
-        day: "2026-12-01", endedOn: "2026-12-01", openedAt: "2026-12-01T09:45:10-05:00", endedAt: "2026-12-01T11:01:40-05:00" }),
-      hist({ entryId: "e0", ticker: "SPY", side: "CALL", strike: 740, paid: 0.5, filled: 2, pl: 50, closeReason: "Sold at +100%",
-        day: "2026-11-27", endedOn: "2026-11-27", openedAt: "2026-11-27T09:32:00-05:00", endedAt: "2026-11-27T10:20:00-05:00" }),
-      hist({ entryId: "e9", ticker: "LLY", side: "CALL", strike: 900, paid: null, filled: 0, pl: null, status: "cancelled",
-        closeReason: "Refused by Webull", buyMessage: "Insufficient buying power",
-        day: "2026-11-27", endedOn: "2026-11-27", openedAt: "2026-11-27T09:40:00-05:00", endedAt: "2026-11-27T09:40:02-05:00" }),
-    ],
+    // The P&L journal (2026-12-02, "I want journal like Webull"): from Webull's own filled orders.
+    journal: {
+      error: null, asOf: "2026-12-02T08:30:00-05:00",
+      accounts: {
+        cash: { days: [], trades: [], open: [], unmatched: 0, readThrough: "2026-12-02", since: null },
+        margin: {
+          days: [
+            { day: "2026-11-27", pl: 50, fees: 0, byTicker: { AAPL: -30, SPY: 80 }, byClass: { options: 50 } },
+            { day: "2026-11-30", pl: 629.7, fees: 0.3, byTicker: { GOOGL: 629.7 }, byClass: { options: 629.7 } },
+            { day: "2026-12-01", pl: -12, fees: 0, byTicker: { TSLA: -12 }, byClass: { options: -12 } },
+          ],
+          trades: [
+            pnlTrade("TSLA261205P00340500", "TSLA", "PUT", 340.5, "2026-12-05", 1, 2, 1.88, -12, -6, 0, "2026-12-01T09:45:10-05:00", "2026-12-01T11:01:40-05:00"),
+            pnlTrade("GOOGL261130C00287500", "GOOGL", "CALL", 287.5, "2026-11-30", 3, 0.35, 2.45, 629.7, 599.7, 0.3, "2026-11-30T09:43:55-05:00", "2026-11-30T13:51:17-05:00"),
+            pnlTrade("SPY261127C00700000", "SPY", "CALL", 700, "2026-11-27", 1, 1, 1.8, 80, 80, 0, "2026-11-27T09:31:00-05:00", "2026-11-27T10:00:00-05:00"),
+            pnlTrade("AAPL261127P00250000", "AAPL", "PUT", 250, "2026-11-27", 1, 0.5, 0.2, -30, -60, 0, "2026-11-27T09:40:00-05:00", "2026-11-27T11:00:00-05:00"),
+          ],
+          open: [], unmatched: 0, readThrough: "2026-12-02", since: "2026-11-27",
+        },
+      },
+    },
   };
 }
 
-function hist(over) {
-  return { account: "margin", name: "Margin", expiry: "2026-12-05", qty: 1, sold: over.filled || 0, status: "closed", buyMessage: null, ...over };
+function pnlTrade(contract, ticker, kind, strike, expiry, qty, paid, sold, pl, pct, fees, openedAt, closedAt) {
+  return { contract, ticker, kind, strike, expiry, qty, paid, sold, pl, pct, fees, openedAt, closedAt, day: closedAt.slice(0, 10), how: "Sold" };
 }
 
 function fakes() {
@@ -139,23 +150,37 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.equal(await section.locator(tid("wb-target")).count(), 1);
       assert.equal(app.writes.length, 1, "the switch tap is the only write");
 
-      // Your Tickers, as on the Ticker trader page (his "See the ticker trade tab ... same page like that", 2026-12-02):
-      // four tiles, then the journal by day, newest first, with Webull's own words for a refused buy.
-      const tickers = section.locator(tid("wb-tickers"));
-      assert.equal(await text(tickers.locator(tid("wb-dash-win"))), "WIN RATE 50% 1 of 2 won");
-      assert.equal(await text(tickers.locator(tid("wb-dash-trades"))), "TRADES 3 2 closed · 1 open");
-      assert.equal(await text(tickers.locator(tid("wb-dash-best"))), "BEST TICKER SPY +$50.00 worst TSLA −$12.00");
-      assert.deepEqual((await tickers.locator(`${tid("wb-day")} .wb-day-head`).allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim()),
-        ["Tue, Dec 1 · −$12.00", "Fri, Nov 27 · +$50.00"]);
-      const rows = tickers.locator(tid("wb-trade"));
-      assert.equal(await rows.count(), 3);
-      const tsla = await text(rows.nth(0));
-      for (const bit of ["TSLA · Put", "340.5 Put · exp Dec 5 · Margin", "Dec 1, 9:45 → 11:01 ET", "Closed in Webull · 1 contract", "−$12.00", "−6%"]) {
-        assert.ok(tsla.includes(bit), `${bit} in ${tsla}`);
+      // The P&L journal, like Webull's P&L page (his "I want journal like Webull", 2026-12-02). Cash was just
+      // chosen above, so the card follows it to Cash (nothing closed there yet); Margin and All show the rest.
+      const pnl = section.locator(tid("wb-pnl"));
+      assert.equal(await pnl.locator(tid("wb-pnl-acct-cash")).getAttribute("aria-pressed"), "true");
+      assert.equal(await text(pnl.locator(tid("wb-pnl-money"))), "$0.00");
+      await pnl.locator(tid("wb-pnl-acct-margin")).click();
+      await pnl.locator(tid("wb-pnl-range-ALL")).click();
+      assert.equal(await text(pnl.locator(tid("wb-pnl-money"))), "+$667.70");
+      assert.equal(await text(pnl.locator(tid("wb-pnl-pct"))), "+15.19%");          // on the $4,394.96 before the range
+      assert.ok((await text(pnl.locator(tid("wb-pnl-overview")))).includes("Fees $0.30"));
+      assert.equal(await pnl.locator(`${tid("wb-pnl-trend")} svg rect`).count(), 3);
+      // the calendar opens on December, the month before is November with GOOGL's day green
+      assert.equal(await text(pnl.locator(tid("wb-cal-month"))), "December 2026");
+      await pnl.locator(tid("wb-cal-prev")).click();
+      assert.equal(await text(pnl.locator(tid("wb-cal-month"))), "November 2026");
+      assert.equal(await text(pnl.locator(tid("wb-cal-total"))), "+$679.70");
+      const nov30 = pnl.locator(".wb-pnl-cell[data-day='2026-11-30']");
+      assert.equal(await text(nov30), "30 +$629");
+      assert.match(await nov30.getAttribute("class"), /is-up/);
+      // the symbol scorecard
+      assert.equal(await text(pnl.locator(tid("wb-score-symbols"))), "SYMBOLS TRADED 4");
+      assert.equal(await text(pnl.locator(tid("wb-score-win"))), "WIN RATE 50%");
+      assert.deepEqual((await pnl.locator(`${tid("wb-score-row")} b:first-child`).allInnerTexts()), ["GOOGL", "SPY", "TSLA", "AAPL"]);
+      // the trades by day, newest first
+      assert.deepEqual((await pnl.locator(`${tid("wb-day")} .wb-day-head`).allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim()),
+        ["Tue, Dec 1 · −$12.00", "Mon, Nov 30 · +$629.70", "Fri, Nov 27 · +$50.00"]);
+      const googl = await text(pnl.locator(tid("wb-trade")).nth(1));
+      for (const bit of ["GOOGL · Call", "287.5 Call · exp Nov 30 · 3 contracts", "Nov 30, 9:43 → 1:51 ET", "Bought 0.35 · sold 2.45 · fees $0.30", "+$629.70", "+600%"]) {
+        assert.ok(googl.includes(bit), `${bit} in ${googl}`);
       }
-      const refusedTrade = await text(rows.nth(2));
-      assert.ok(refusedTrade.includes("Refused by Webull · Webull said: Insufficient buying power"), refusedTrade);
-      assert.ok(refusedTrade.includes("$0"), refusedTrade);
+      assert.equal(app.writes.length, 1, "the P&L card only reads");
 
       assert.equal(await overflowsSideways(page), false);
       assert.deepEqual(app.pageErrors, []);

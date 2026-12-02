@@ -2,6 +2,17 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-02T08:40:00-05:00",
+      "heading": "Webull practice: a P&L journal like Webull's",
+      "items": [
+        "The Bot page's Webull part now has a P&L card built from Webull's own filled orders, so it holds every trade in the practice account: the chart Entry ones and the ones you place in Webull yourself. Your GOOGL 287.5 call of Nov 30 shows +$629.70, the same as Webull.",
+        "Pick the account (Cash or Margin; it opens on the one chart trades go to) and the range: 1D, 5D, 1M, 3M, YTD or All. You see the P&L, the P&L %, the fees, the P&L by asset class and the trend chart.",
+        "The P&L calendar shows each day's P&L for a month, green and red, with the month's total; the arrows go back month by month.",
+        "Symbol P&L: symbols traded, win rate, winners, losers and break-even, then every ticker's P&L for the range. Under it, every finished trade by day: contract, times, bought and sold price, fees, money and percent.",
+        "An option you never sold counts as a full loss on its expiry day, as Webull counts it. Your Tickers' tiles and journal are replaced by this card."
+      ]
+    },
+    {
       "at": "2026-12-02T08:15:00-05:00",
       "heading": "Webull practice looks like the Ticker trader",
       "items": [

@@ -630,7 +630,9 @@ test("the Scorecard keeps its reading order; the long lists sit in one-tap secti
   // then the notes and the totals. The Scorecard's journal calendar is not inside a section either.
   assert.equal(panel.includes("<Fold"), false);
   assert.equal(desk.includes('<Fold id="journal"'), false);
-  const order2 = ['data-testid="bot-quick-trade"', 'aria-label="Range"', "</header>", "<TruthCheckCard />", 'aria-label="Totals"', 'aria-label="Bot views"'];
+  // 2026-12-02 ("Remove paper trade 3 and 5"): the Truth check card left Research with the Paper books.
+  const order2 = ['data-testid="bot-quick-trade"', 'aria-label="Range"', "</header>", 'aria-label="Totals"', 'aria-label="Bot views"'];
+  assert.equal(panel.includes("<TruthCheckCard"), false);
   const from = p("function BotResearch(");
   const places = order2.map((text) => { const i = panel.indexOf(text, from); assert.ok(i > 0, text); return i; });
   assert.deepEqual(places, [...places].sort((a, b) => a - b));

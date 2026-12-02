@@ -57,3 +57,56 @@
 .wb .wb-day { display: flex; flex-direction: column; gap: 8px; }
 .wb .wb-day-head { margin: 6px 0 0; font-size: 15px; font-weight: 600; color: var(--tt-soft); }
 @media (max-width: 380px) { .wb .wb-cards { grid-template-columns: minmax(0, 1fr); } }
+
+/* 2026-12-02 Webull P&L journal ("I want journal like Webull"): overview, trend, calendar, symbol scorecard. */
+.wb .wb-pnl h5 { margin: 4px 0 0; font-size: 14px; font-weight: 600; color: var(--tt-soft); }
+.wb .wb-pnl-switches { display: flex; flex-wrap: wrap; gap: 8px; }
+.wb .wb-pnl-switches .bh-seg { flex: 0 1 auto; }
+.wb .wb-pnl-ranges { flex: 1 1 320px; }
+.wb .wb-pnl-overview { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px 20px; }
+.wb .wb-pnl-main { display: flex; flex-direction: column; gap: 2px; }
+.wb .wb-pnl-money { font-size: 34px; font-weight: 700; line-height: 1.1; }
+.wb .wb-pnl-side { display: flex; flex-direction: column; gap: 4px; text-align: right; }
+.wb .wb-pnl-side b { margin-left: 6px; color: var(--tt-text); }
+.wb .wb-pnl-side b.is-up { color: var(--tt-up); }
+.wb .wb-pnl-side b.is-down { color: var(--tt-down); }
+.wb .wb-pnl-trend svg { display: block; width: 100%; height: 130px; background: var(--tt-inset); border-radius: 10px; }
+.wb .wb-pnl-zero { stroke: var(--tt-line-2); stroke-width: 1; }
+.wb .wb-pnl-line { fill: none; stroke: var(--tt-cyan); stroke-width: 2; }
+.wb .is-up-fill { fill: var(--tt-up); background: var(--tt-up); }
+.wb .is-down-fill { fill: var(--tt-down); background: var(--tt-down); }
+.wb .wb-pnl-axis { display: flex; justify-content: space-between; margin-top: 4px; }
+.wb .wb-pnl-cal-head { display: flex; align-items: center; gap: 8px; }
+.wb .wb-pnl-cal-head b { min-width: 130px; text-align: center; }
+.wb .wb-pnl-cal-total { margin-left: auto; font-weight: 700; white-space: nowrap; }
+.wb .wb-pnl-arrow { width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--tt-line-2); background: transparent;
+  color: var(--tt-text); font-size: 20px; cursor: pointer; }
+.wb .wb-pnl-arrow:disabled { opacity: 0.35; cursor: default; }
+.wb .wb-pnl-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin-top: 8px; }
+.wb .wb-pnl-wd { text-align: center; font-size: 12px; }
+.wb .wb-pnl-cell { min-height: 52px; border-radius: 8px; background: var(--tt-inset); padding: 4px 5px; display: flex; flex-direction: column;
+  justify-content: space-between; min-width: 0; overflow: hidden; }
+.wb .wb-pnl-cell.is-blank { background: transparent; }
+.wb .wb-pnl-cell i { font-style: normal; font-size: 12px; color: var(--tt-dim); }
+.wb .wb-pnl-cell b { font-size: 12px; font-weight: 700; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: clip; }
+.wb .wb-pnl-cell.has-pl.is-up { background: var(--tt-up-bg); }
+.wb .wb-pnl-cell.has-pl.is-down { background: var(--tt-down-bg); }
+.wb .wb-pnl-cell.is-today { box-shadow: inset 0 0 0 2px var(--tt-cyan); }
+.wb .wb-pnl-cal-foot { margin: 6px 0 0; }
+.wb .wb-pnl-score-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 8px 0; }
+.wb .wb-pnl-score-rows { display: flex; flex-direction: column; gap: 6px; }
+.wb .wb-score-row { display: grid; grid-template-columns: 70px 72px minmax(0, 1fr) auto; align-items: center; gap: 10px;
+  padding: 8px 10px; background: var(--tt-inset); border-radius: 8px; }
+.wb .wb-score-bar { height: 8px; background: var(--tt-line); border-radius: 4px; overflow: hidden; }
+.wb .wb-score-bar i { display: block; height: 100%; border-radius: 4px; }
+@media (max-width: 600px) {
+  .wb .wb-pnl-score-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wb .wb-pnl-side { text-align: left; }
+  .wb .wb-pnl-cal-head { gap: 6px; }
+  .wb .wb-pnl-cal-head b { min-width: 0; flex: 0 1 auto; font-size: 14px; white-space: nowrap; }
+  .wb .wb-pnl-arrow { width: 36px; height: 36px; flex: none; }
+  .wb .wb-pnl-cell { min-height: 44px; padding: 3px; }
+  .wb .wb-pnl-cell b { font-size: 10px; }
+  .wb .wb-score-row { grid-template-columns: 60px minmax(0, 1fr) auto; }
+  .wb .wb-score-row .tt-dim { display: none; }
+}
