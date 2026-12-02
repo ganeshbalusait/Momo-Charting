@@ -133,7 +133,10 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       // The P&L journal, like Webull's P&L page (his "I want journal like Webull", 2026-12-02): Margin chosen, so
       // it is Margin's P&L only, with no Cash / Margin buttons.
       const pnl = section.locator(tid("wb-pnl"));
-      assert.equal(await text(pnl.locator(tid("wb-pnl-title"))), "MARGIN P&L");
+      assert.equal(await text(pnl.locator(tid("wb-pnl-title"))), "MARGIN");
+      // P&L and Journal are separate tabs, as in Webull's app (his "Journal and pnl it will be different tab", 2026-12-02)
+      assert.equal(await pnl.locator(tid("wb-tab-pnl")).getAttribute("aria-selected"), "true");
+      assert.equal(await pnl.locator(tid("wb-pnl-trades")).count(), 0, "no trades list on the P&L tab");
       assert.equal(await pnl.locator(tid("wb-pnl-acct-cash")).count(), 0);
       await pnl.locator(tid("wb-pnl-range-ALL")).click();
       assert.equal(await text(pnl.locator(tid("wb-pnl-money"))), "+$667.70");
@@ -152,13 +155,20 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.equal(await text(pnl.locator(tid("wb-score-symbols"))), "SYMBOLS TRADED 4");
       assert.equal(await text(pnl.locator(tid("wb-score-win"))), "WIN RATE 50%");
       assert.deepEqual((await pnl.locator(`${tid("wb-score-row")} b:first-child`).allInnerTexts()), ["GOOGL", "SPY", "TSLA", "AAPL"]);
-      // the trades by day, newest first
+      // the Journal tab: the range's summary, then the trades by day, newest first; the P&L parts are not on it
+      await pnl.locator(tid("wb-tab-journal")).click();
+      assert.equal(await pnl.locator(tid("wb-pnl-overview")).count(), 0);
+      assert.equal(await pnl.locator(tid("wb-pnl-calendar")).count(), 0);
+      assert.equal(await text(pnl.locator(tid("wb-journal-trades"))), "TRADES 4");
+      assert.equal(await text(pnl.locator(tid("wb-journal-win"))), "WIN RATE 50%");
+      assert.equal(await text(pnl.locator(tid("wb-journal-best"))), "BEST GOOGL +$629.70");
       assert.deepEqual((await pnl.locator(`${tid("wb-day")} .wb-day-head`).allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim()),
         ["Tue, Dec 1 · −$12.00", "Mon, Nov 30 · +$629.70", "Fri, Nov 27 · +$50.00"]);
       const googl = await text(pnl.locator(tid("wb-trade")).nth(1));
       for (const bit of ["GOOGL · Call", "287.5 Call · exp Nov 30 · 3 contracts", "Nov 30, 9:43 → 1:51 ET", "Bought 0.35 · sold 2.45 · fees $0.30", "+$629.70", "+600%"]) {
         assert.ok(googl.includes(bit), `${bit} in ${googl}`);
       }
+      await pnl.locator(tid("wb-tab-pnl")).click();
       // Margin is the default; a tap on Cash sends {mode: "cash"} and Cash stays pressed after the re-read.
       assert.equal(await section.locator(tid("wb-mode-margin")).getAttribute("aria-pressed"), "true");
       // The chosen account is marked (his "It choose margin ... why I see cash", 2026-12-02).
@@ -181,7 +191,7 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.equal(await section.locator(tid("wb-target")).count(), 1);
       assert.equal(await section.locator(tid("wb-order")).count(), 4);
       // ... and the P&L card is Cash's now (nothing closed there yet)
-      assert.equal(await text(pnl.locator(tid("wb-pnl-title"))), "CASH P&L");
+      assert.equal(await text(pnl.locator(tid("wb-pnl-title"))), "CASH");
       assert.equal(await text(pnl.locator(tid("wb-pnl-money"))), "$0.00");
       assert.equal(app.writes.length, 1, "the switch tap is the only write");
 
@@ -206,9 +216,12 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.ok((await text(section.locator(tid("wb-account-margin")))).includes("$5,062.66"));
       assert.equal(await section.locator(tid("wb-account-cash")).count(), 0, "Margin chosen: no Cash box");
       const words = await text(root);
-      for (const gone of ["Paper 3", "Paper 5", "Rules bot", "AI bot", "Journal", "Learned", "Scorecard"]) {
+      for (const gone of ["Paper 3", "Paper 5", "Rules bot", "AI bot", "Learned", "Scorecard"]) {
         assert.ok(!words.includes(gone), `the Bot page still says ${gone}`);
       }
+      // The old Paper books' Journal is gone; the only Journal left is the Webull P&L card's tab (2026-12-02).
+      const outside = await root.evaluate((el, sel) => { const c = el.cloneNode(true); c.querySelector(sel)?.remove(); return c.textContent; }, "[data-testid='webull-practice']");
+      assert.ok(!outside.includes("Journal"), "a Journal outside the Webull section");
       assert.equal(await root.locator(".bh-sections, [aria-label='Which bot']").count(), 0);
       assert.deepEqual(await root.locator("[data-testid='bh-panels'] button").allInnerTexts(), ["Bot", "Paper", "Ticker", "Research", "Ask"]);
       assert.equal(app.reads.filter((r) => r.path === "/api/momx-scanner/bot-desk").length, 0, "Paper 3 / 5 numbers are not read");

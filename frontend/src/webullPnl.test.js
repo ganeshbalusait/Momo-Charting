@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  PNL_RANGES, pnlAccountChoices, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlTradeDays, rangeStart, shiftMonth,
+  PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlTradeDays, rangeStart, shiftMonth,
 } from "./webullPnl.js";
 
 const day = (d, pl, byTicker, byClass = { options: pl }, fees = 0.3) => ({ day: d, pl, fees, byTicker, byClass });
@@ -142,4 +142,20 @@ test("missing or empty journal reads as nothing, never a crash", () => {
     assert.deepEqual(pnlTradeDays(acct, "5D", TODAY), []);
     assert.equal(pnlCalendar(acct, "2026-12", TODAY).total, "$0.00");
   }
+});
+
+test("P&L and Journal are separate tabs, like Webull's app (2026-12-02)", () => {
+  assert.deepEqual(PNL_TABS, [["pnl", "P&L"], ["journal", "Journal"]]);
+});
+
+test("journal summary: trades, won, lost, win rate by trade, best and worst trade in the range", () => {
+  const j = pnlJournalSummary(ACCT, "5D", TODAY);
+  assert.deepEqual([j.trades, j.won, j.lost, j.winRate], [4, 3, 1, "75%"]);
+  assert.equal(j.best, "GOOGL +$629.70");
+  assert.equal(j.worst, "AAPL −$30.00");
+  const all = pnlJournalSummary(ACCT, "ALL", TODAY);
+  assert.deepEqual([all.trades, all.won, all.lost], [5, 3, 2]);
+  assert.equal(all.worst, "NVDA −$249.14");
+  const none = pnlJournalSummary(undefined, "5D", TODAY);
+  assert.deepEqual([none.trades, none.winRate, none.best, none.worst], [0, "–", "–", "–"]);
 });

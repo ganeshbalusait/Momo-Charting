@@ -6,6 +6,8 @@ import { webullSigned } from "./webullPractice.js";
 
 export const PNL_RANGES = [["1D", "1D"], ["5D", "5D"], ["1M", "1M"], ["3M", "3M"], ["YTD", "YTD"], ["ALL", "All"]];
 export const PNL_DEFAULT_RANGE = "5D";
+// 2026-12-02 (his "Journal and pnl it will be different tab see the Webull"): two tabs, as in Webull's app.
+export const PNL_TABS = [["pnl", "P&L"], ["journal", "Journal"]];
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
@@ -194,4 +196,18 @@ export function pnlAccountChoices(mode) {
 /** Which account the journal opens on: the one chart trades go to (Margin for Both / Off). */
 export function pnlAccountKey(mode) {
   return mode === "cash" ? "cash" : "margin";
+}
+
+/** The Journal tab's summary over the range: finished trades, won, lost, win rate by trade, best and worst trade. */
+export function pnlJournalSummary(acct, range, today) {
+  const start = rangeStart(range, today);
+  const list = trades(acct).filter((t) => inRange(String(t?.day || ""), start, today));
+  const won = list.filter((t) => Math.round((num(t.pl) || 0) * 100) > 0).length;
+  const lost = list.filter((t) => Math.round((num(t.pl) || 0) * 100) < 0).length;
+  const ranked = [...list].sort((a, b) => (num(b.pl) || 0) - (num(a.pl) || 0));
+  const name = (t) => (t ? `${t.ticker} ${webullSigned(num(t.pl) || 0)}` : "–");
+  return {
+    trades: list.length, won, lost, winRate: list.length ? `${Math.round((won / list.length) * 100)}%` : "–",
+    best: list.length ? name(ranked[0]) : "–", worst: list.length ? name(ranked.at(-1)) : "–",
+  };
 }

@@ -4,10 +4,12 @@
 // (the engine's `journal`), so his own Webull trades are in it too. Words and numbers: webullPnl.js.
 import { useState } from "react";
 import {
-  PNL_DEFAULT_RANGE, PNL_RANGES, pnlAccountChoices, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlTradeDays, shiftMonth,
+  PNL_DEFAULT_RANGE, PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlTradeDays, shiftMonth,
 } from "./webullPnl.js";
 
 const ACCOUNTS = [["cash", "Cash"], ["margin", "Margin"]];
+const TAB_KEY = "wb.pnlTab";   // the tab he left open (this browser only)
+const readTab = () => { try { return localStorage.getItem(TAB_KEY) === "journal" ? "journal" : "pnl"; } catch { return "pnl"; } };
 
 function Trend({ overview }) {
   const pts = overview.trend;
@@ -91,9 +93,17 @@ function Scorecard({ score }) {
   );
 }
 
+/** "AAPL −$2,504.53": the ticker, then the money kept on one line (never split after the minus sign). */
+function TickerMoney({ text }) {
+  const i = String(text).indexOf(" ");
+  return i < 0 ? text : <>{text.slice(0, i)} <span className="wb-nowrap">{text.slice(i + 1)}</span></>;
+}
+
 export default function WebullPnl({ view, mode, today }) {
   const [picked, setPicked] = useState(null);
   const [range, setRange] = useState(PNL_DEFAULT_RANGE);
+  const [tab, setTab] = useState(readTab);
+  const pickTab = (next) => { setTab(next); try { localStorage.setItem(TAB_KEY, next); } catch { /* private window */ } };
   const journal = view?.journal;
   const choices = pnlAccountChoices(mode);
   const key = picked && choices.includes(picked) ? picked : pnlAccountKey(mode);
@@ -102,10 +112,16 @@ export default function WebullPnl({ view, mode, today }) {
   const overview = pnlOverview(acct, range, today, value);
   const score = pnlScorecard(acct, range, today);
   const tradeDays = pnlTradeDays(acct, range, today);
+  const summary = pnlJournalSummary(acct, range, today);
   const readYet = !!acct?.readThrough;
   return (
     <div className="tt-card wb-pnl" data-testid="wb-pnl">
-      <div className="tt-card-head"><h4 data-testid="wb-pnl-title">{choices.length > 1 ? "P&L" : `${key.toUpperCase()} P&L`}</h4>{acct?.since ? <span className="tt-dim">since {acct.since}</span> : null}</div>
+      <div className="tt-card-head"><h4 data-testid="wb-pnl-title">{choices.length > 1 ? "WEBULL" : key.toUpperCase()}</h4>{acct?.since ? <span className="tt-dim">since {acct.since}</span> : null}</div>
+      <div className="wb-pnl-tabs" role="tablist" aria-label="P&L or Journal">
+        {PNL_TABS.map(([k, label]) => (
+          <button type="button" role="tab" key={k} data-testid={`wb-tab-${k}`} aria-selected={tab === k} onClick={() => pickTab(k)}>{label}</button>
+        ))}
+      </div>
       <div className="wb-pnl-switches">
         {choices.length > 1 ? (
           <div className="bh-seg" role="group" aria-label="P&L account">
@@ -125,6 +141,7 @@ export default function WebullPnl({ view, mode, today }) {
         <span className="tt-why" data-testid="wb-pnl-empty">Reading Webull's order history… the P&amp;L shows here in a minute or two.</span>
       ) : (
         <>
+          {tab === "pnl" ? (<>
           <div className="wb-pnl-overview" data-testid="wb-pnl-overview">
             <div className="wb-pnl-main">
               <span className="tt-dim">P&amp;L</span>
@@ -142,8 +159,16 @@ export default function WebullPnl({ view, mode, today }) {
           <Trend overview={overview} />
           <Calendar key={key} acct={acct} today={today} />
           <Scorecard score={score} />
-          <div className="wb-pnl-trades" data-testid="wb-pnl-trades">
-            <h5>Trades</h5>
+          </>) : (
+          <div className="wb-pnl-trades" role="tabpanel" data-testid="wb-pnl-trades">
+            <div className="wb-pnl-score-tiles wb-journal-tiles">
+              <div className="tt-tile" data-testid="wb-journal-trades"><span>TRADES</span><b>{summary.trades}</b></div>
+              <div className="tt-tile" data-testid="wb-journal-won"><span>WON</span><b className="is-up">{summary.won}</b></div>
+              <div className="tt-tile" data-testid="wb-journal-lost"><span>LOST</span><b className="is-down">{summary.lost}</b></div>
+              <div className="tt-tile" data-testid="wb-journal-win"><span>WIN RATE</span><b>{summary.winRate}</b></div>
+              <div className="tt-tile" data-testid="wb-journal-best"><span>BEST</span><b className="is-up"><TickerMoney text={summary.best} /></b></div>
+              <div className="tt-tile" data-testid="wb-journal-worst"><span>WORST</span><b className="is-down"><TickerMoney text={summary.worst} /></b></div>
+            </div>
             {!tradeDays.length ? <span className="tt-why">No closed trades in this range.</span> : null}
             {tradeDays.map((day) => (
               <div className="wb-day" key={day.day} data-testid="wb-day">
@@ -165,6 +190,7 @@ export default function WebullPnl({ view, mode, today }) {
               </div>
             ))}
           </div>
+          )}
         </>
       )}
     </div>
