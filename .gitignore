@@ -110,3 +110,4 @@ artifacts/ai_picks_data/
 
 # Webull SDK token file (written only if a client is built without token_dir)
 conf/
+webull_trade_sdk.log*
