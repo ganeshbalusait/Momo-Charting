@@ -151,6 +151,10 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       const nov30 = pnl.locator(".wb-pnl-cell[data-day='2026-11-30']");
       assert.equal(await text(nov30), "30 +$629");
       assert.match(await nov30.getAttribute("class"), /is-up/);
+      // the weekly column (his "I want weekly column also", 2026-12-02): Mon-Fri, then each week's total
+      assert.deepEqual(await pnl.locator(".wb-pnl-wd").allInnerTexts(), ["Mo", "Tu", "We", "Th", "Fr", "Week"]);
+      assert.deepEqual((await pnl.locator(tid("wb-cal-week")).allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim()),
+        ["Wk –", "Wk –", "Wk –", "Wk +$50", "Wk +$629"]);
       // the symbol scorecard
       assert.equal(await text(pnl.locator(tid("wb-score-symbols"))), "SYMBOLS TRADED 4");
       assert.equal(await text(pnl.locator(tid("wb-score-win"))), "WIN RATE 50%");

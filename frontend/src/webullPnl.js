@@ -120,8 +120,16 @@ export function pnlCalendar(acct, month, today) {
   const weeks = [];
   for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
   total = round2(total);
-  return { month, label: `${MONTH_NAMES[m - 1]} ${y}`, weeks, total: webullSigned(total), tone: tone(total), won, lost,
-    weekdays: WEEKDAYS };
+  // 2026-12-02 ("I want weekly column also"): rows of Mon-Fri plus the week's total (weekend P&L still counts in it).
+  // A row with no weekday of this month and no P&L (a month starting on Saturday) is left out.
+  const rows = weeks.map((week) => {
+    const has = week.filter((c) => c.pl !== null);
+    const pl = has.length ? round2(has.reduce((sum, c) => sum + c.pl, 0)) : null;
+    return { key: week.find((c) => c.key)?.key || "", days: week.slice(1, 6),
+      week: { pl, money: pl === null ? "" : webullSigned(pl), tone: pl === null ? "" : tone(pl) } };
+  }).filter((r) => r.days.some((d) => d.date) || r.week.pl !== null);
+  return { month, label: `${MONTH_NAMES[m - 1]} ${y}`, weeks, rows, columns: ["Mo", "Tu", "We", "Th", "Fr", "Week"],
+    total: webullSigned(total), tone: tone(total), won, lost, weekdays: WEEKDAYS };
 }
 
 /** Symbol scorecard over the range: symbols traded, win rate, winners / losers / break-even, P&L per symbol. */

@@ -2,6 +2,14 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-02T09:05:00-05:00",
+      "heading": "Webull P&L calendar: a weekly column",
+      "items": [
+        "The P&L calendar now has a Week column on the right with each week's total, green or red.",
+        "The calendar shows Monday to Friday, so the week column fits on a phone. A weekend day's P&L (rare) still counts in its week and in the month."
+      ]
+    },
+    {
       "at": "2026-12-02T09:00:00-05:00",
       "heading": "Webull practice: P&L and Journal are separate tabs",
       "items": [

@@ -49,14 +49,21 @@ function Calendar({ acct, today }) {
         <span className={"wb-pnl-cal-total " + cal.tone} data-testid="wb-cal-total">{cal.total}</span>
       </div>
       <div className="wb-pnl-grid" role="grid" aria-label={`P&L calendar, ${cal.label}`}>
-        {cal.weekdays.map((d) => <span key={d} className="wb-pnl-wd tt-dim">{d.slice(0, 2)}</span>)}
-        {cal.weeks.flat().map((c, i) => (
-          <span key={c.key || `x${i}`} role="gridcell" data-day={c.key || undefined}
-            className={"wb-pnl-cell" + (c.date ? "" : " is-blank") + (c.tone ? " " + c.tone + " has-pl" : "") + (c.isToday ? " is-today" : "")}>
-            {c.date ? <i>{c.date}</i> : null}
-            {c.money ? <b>{c.money.replace(/\.\d\d$/, "")}</b> : null}
-          </span>
-        ))}
+        {cal.columns.map((d) => <span key={d} className={"wb-pnl-wd tt-dim" + (d === "Week" ? " is-week" : "")}>{d}</span>)}
+        {cal.rows.map((row, r) => [
+          ...row.days.map((c, i) => (
+            <span key={c.key || `x${r}-${i}`} role="gridcell" data-day={c.key || undefined}
+              className={"wb-pnl-cell" + (c.date ? "" : " is-blank") + (c.tone ? " " + c.tone + " has-pl" : "") + (c.isToday ? " is-today" : "")}>
+              {c.date ? <i>{c.date}</i> : null}
+              {c.money ? <b>{c.money.replace(/\.\d\d$/, "")}</b> : null}
+            </span>
+          )),
+          <span key={`w${r}`} role="gridcell" data-week={row.key || undefined} data-testid="wb-cal-week"
+            className={"wb-pnl-cell wb-pnl-week" + (row.week.tone ? " " + row.week.tone : "")}>
+            <i>Wk</i>
+            {row.week.money ? <b>{row.week.money.replace(/\.\d\d$/, "")}</b> : <b className="tt-dim">–</b>}
+          </span>,
+        ])}
       </div>
       <p className="tt-dim wb-pnl-cal-foot">{cal.won} green day{cal.won === 1 ? "" : "s"} · {cal.lost} red day{cal.lost === 1 ? "" : "s"}</p>
     </div>

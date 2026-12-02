@@ -82,7 +82,7 @@
 .wb .wb-pnl-arrow { width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--tt-line-2); background: transparent;
   color: var(--tt-text); font-size: 20px; cursor: pointer; }
 .wb .wb-pnl-arrow:disabled { opacity: 0.35; cursor: default; }
-.wb .wb-pnl-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin-top: 8px; }
+.wb .wb-pnl-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(0, 1.15fr); gap: 4px; margin-top: 8px; }
 .wb .wb-pnl-wd { text-align: center; font-size: 12px; }
 .wb .wb-pnl-cell { min-height: 52px; border-radius: 8px; background: var(--tt-inset); padding: 4px 5px; display: flex; flex-direction: column;
   justify-content: space-between; min-width: 0; overflow: hidden; }
@@ -120,3 +120,11 @@
 .wb .wb-journal-tiles b { font-size: 16px; overflow-wrap: normal; word-break: normal; }
 @media (max-width: 600px) { .wb .wb-journal-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .wb .wb-nowrap { white-space: nowrap; }
+
+/* 2026-12-02 ("I want weekly column also"): the week's total, set apart on the right. */
+.wb .wb-pnl-wd.is-week { color: var(--tt-cyan); }
+.wb .wb-pnl-week { border: 1px solid var(--tt-line-2); background: transparent; }
+.wb .wb-pnl-week.is-up { border-color: var(--tt-up); }
+.wb .wb-pnl-week.is-down { border-color: var(--tt-down); }
+.wb .wb-pnl-week.is-up b { color: var(--tt-up); }
+.wb .wb-pnl-week.is-down b { color: var(--tt-down); }

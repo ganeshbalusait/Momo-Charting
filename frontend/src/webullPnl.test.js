@@ -81,6 +81,22 @@ test("calendar: a Sunday-first month grid with each day's P&L and the month's to
   assert.equal(dec.weeks[0][3].isToday, true);     // Wed Dec 2
 });
 
+test("calendar rows: Mon-Fri with the week's total in a last column (2026-12-02, \"I want weekly column also\")", () => {
+  const c = pnlCalendar(ACCT, "2026-11", TODAY);
+  assert.deepEqual(c.columns, ["Mo", "Tu", "We", "Th", "Fr", "Week"]);
+  assert.equal(c.rows.length, 5);
+  assert.deepEqual(c.rows.map((r) => r.days.map((d) => d.date)), [
+    [2, 3, 4, 5, 6], [9, 10, 11, 12, 13], [16, 17, 18, 19, 20], [23, 24, 25, 26, 27], [30, null, null, null, null]]);
+  assert.deepEqual(c.rows.map((r) => r.week.money), ["", "", "", "−$199.14", "+$629.70"]);
+  assert.deepEqual(c.rows.map((r) => r.week.tone), ["", "", "", "is-down", "is-up"]);
+  // a weekend day's P&L (never on options, but possible) still counts in its week and the month
+  const weekend = pnlCalendar({ days: [{ day: "2026-11-07", pl: 5 }, { day: "2026-11-06", pl: -2 }] }, "2026-11", TODAY);
+  assert.equal(weekend.rows[0].week.money, "+$3.00");
+  // a month that starts on a Saturday: its lone weekend row is dropped, nothing else is lost
+  const aug = pnlCalendar({ days: [] }, "2026-08", TODAY);
+  assert.deepEqual(aug.rows[0].days.map((d) => d.date), [3, 4, 5, 6, 7]);
+});
+
 test("calendar month: opens on the latest month with P&L; arrows step a month", () => {
   assert.equal(pnlDefaultMonth(ACCT, TODAY), "2026-12");
   assert.equal(pnlDefaultMonth({ days: [day("2026-11-30", 1, { A: 1 })] }, TODAY), "2026-11");
