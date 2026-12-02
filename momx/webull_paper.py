@@ -467,6 +467,27 @@ def _transient(exc: WebullError) -> bool:
     return exc.status in (0, 401, 403, 408, 429) or exc.status >= 500
 
 
+def _not_found(exc: WebullError) -> bool:
+    """Webull said plainly that it has no such order (HTTP 404 or a NOT_FOUND-type code)."""
+    code = exc.code.upper()
+    return exc.status == 404 or "NOT_FOUND" in code or "NOT_EXIST" in code
+
+
+def _duplicate(exc: WebullError) -> bool:
+    """A refusal because the client_order_id was used already: the first send got there."""
+    text = f"{exc.code} {exc.message}".lower()
+    return "duplicate" in text or ("already" in text and any(w in text for w in ("exist", "used", "submitted")))
+
+
+UNCONFIRMED = "Webull did not confirm this order \u2014 check it in Webull"
+
+
+def _unconfirmed_leg(leg: Mapping) -> bool:
+    """An order whose earlier send Webull has neither confirmed nor plainly denied."""
+    return bool(leg.get("error") == UNCONFIRMED
+                and any(o["status"] == "SENDING" and o.get("recheck") for o in _orders(leg)))
+
+
 def _unpriced(order: Mapping) -> bool:
     """Filled, but Webull has not given the fill price yet (or, for a sell, it is not booked yet)."""
     if int(order.get("filled") or 0) <= 0:
@@ -545,6 +566,10 @@ def _strike_text(strike: Any) -> str:
 
 def _unsold_text(leg: Mapping) -> str:
     word = "Put" if leg["side"] == "PUT" else "Call"
+    if _held(leg) <= 0 and _unconfirmed_leg(leg):
+        kind = next((o["kind"] for o in _orders(leg) if o["status"] == "SENDING"), "BUY")
+        return (f"{leg['ticker']} {_strike_text(leg['strike'])} {word}: Webull did not confirm the "
+                f"{'buy' if kind == 'BUY' else 'sell'} in {leg['name']}. Check Webull.")
     return f"{leg['ticker']} {_strike_text(leg['strike'])} {word}: {_held(leg)} left in {leg['name']}. Check Webull."
 
 
@@ -938,7 +963,7 @@ class WebullPaper:
             return []
         day, ts, alerts = now.date().isoformat(), now.timestamp(), []
         for leg in self._legs:
-            if not (_active(leg) and _held(leg) > 0) or leg.get("alerted") == day:
+            if not (_active(leg) and (_held(leg) > 0 or _unconfirmed_leg(leg))) or leg.get("alerted") == day:
                 continue
             if ts - float(leg.get("alertTriedAt") or 0) < ALERT_RETRY_SECONDS:
                 continue
@@ -989,27 +1014,31 @@ class WebullPaper:
                 self._save()
             return
         if order.get("recheck"):
-            try:
-                reply = client.detail(aid, order["id"])
-            except WebullError as exc:
-                if _transient(exc):
-                    return
-                reply = None
-            if isinstance(reply, Mapping) and reply.get("id"):
+            verdict, reply = self._read_sent(client, aid, order)
+            if verdict == "wait":
+                return
+            if verdict == "found":
                 self._found(leg, order, reply, now)       # it reached Webull before: never send it twice
                 return
-            if order.get("sentAt") and _et_day(order["sentAt"]) < now.date().isoformat():
-                with self._lock:          # sent on an earlier day and Webull does not have it
-                    self._drop_unsent(leg, order, now)
-                    self._derive(leg, now)
-                    self._save()
+            earlier = bool(order.get("sentAt")) and _et_day(order["sentAt"]) < now.date().isoformat()
+            if earlier or order.get("exists") or (order["kind"] == "BUY" and leg["sellAll"]):
+                # no re-send follows: drop it only on Webull's plain "no such order", and only when
+                # neither its order lists nor its positions show it
+                seen = self._cross_check(client, aid, leg, order, now)
+                if seen == "followed":
+                    return
+                if seen == "none" and verdict == "missing" and not order.get("exists"):
+                    with self._lock:
+                        if earlier:       # sent on an earlier day and Webull does not have it
+                            self._drop_unsent(leg, order, now)
+                        else:             # not at Webull, and Stop / 3:50 came first: never sent
+                            order["status"], order["cancelAsked"], order["recheck"] = "CANCELLED", True, False
+                        self._derive(leg, now)
+                        self._save()
+                    return
+                self._unconfirmed(leg, now)
                 return
             if read_only:
-                return
-            if order["kind"] == "BUY" and leg["sellAll"]:
-                with self._lock:          # not at Webull, and Stop / 3:50 came first: never sent
-                    order["status"], order["cancelAsked"], order["recheck"] = "CANCELLED", True, False
-                    self._save()
                 return
         resend = bool(order.get("sentAt"))
         with self._lock:
@@ -1019,6 +1048,16 @@ class WebullPaper:
             client.place(aid, option_order(leg, order["kind"], order["qty"], order["limit"], order["id"]))
             self._sample(client, "place")
         except WebullError as exc:
+            if _duplicate(exc):
+                # "already used": the first send got there. Follow it; never sent again, never REFUSED.
+                verdict, reply = self._read_sent(client, aid, order)
+                if verdict == "found":
+                    self._found(leg, order, reply, now)
+                    return
+                with self._lock:
+                    order["exists"] = True
+                self._unconfirmed(leg, now)
+                return
             if resend and not _transient(exc):
                 # A re-send after a lost answer: Webull may refuse it because the first one got there.
                 try:
@@ -1051,6 +1090,71 @@ class WebullPaper:
             leg.pop("error", None)
             self._event(leg, f"Sent to Webull: {word} {order['qty']} at ${order['limit']:.2f}"
                              + (f" (try {order['attempt']})." if order["kind"] == "SELL" else "."), now)
+            self._save()
+
+    def _read_sent(self, client: Any, aid: str, order: dict) -> tuple:
+        """Webull's detail for an order sent before: ("found", reply), ("missing", None) only on a plain
+        "no such order", ("wait", None) on no answer, else ("unclear", None)."""
+        try:
+            reply = client.detail(aid, order["id"])
+        except WebullError as exc:
+            if _transient(exc):
+                return "wait", None
+            return ("missing" if _not_found(exc) else "unclear"), None
+        if isinstance(reply, Mapping) and reply.get("id"):
+            return "found", reply
+        return "unclear", None
+
+    def _cross_check(self, client: Any, aid: str, leg: dict, order: dict, now: datetime) -> str:
+        """Before giving up on an order: Webull's order lists (the day it was sent and today) and, for a buy,
+        its position in the contract. "followed" when either shows it, "none" when both were read and
+        neither does, "unread" when they could not be read."""
+        days = sorted({_et_day(order.get("sentAt")), now.date().isoformat()} - {""})
+        unread = False
+        for day in days:
+            try:
+                rows = client.today_orders(aid, day)
+            except WebullError:
+                unread = True
+                continue
+            for row in rows or []:
+                if isinstance(row, Mapping) and row.get("id") == order["id"]:
+                    self._found(leg, order, row, now)
+                    return "followed"
+        if order["kind"] != "BUY":
+            return "unread" if unread else "none"
+        rows, _known = self._read_positions(client, aid)
+        if rows is None:
+            return "unread"
+        rows = [r for r in rows if isinstance(r, Mapping) and r.get("symbol") == leg["symbol"]]
+        have = sum(int(r.get("qty") or 0) for r in rows)
+        with self._lock:
+            others = sum(_held(l) for l in self._legs if l is not leg and _active(l)
+                         and l["account"] == leg["account"] and l.get("symbol") == leg["symbol"])
+            n = min(int(order["qty"]) - int(order["filled"]), have - others - _held(leg))
+            if n <= 0:
+                return "unread" if unread else "none"
+            order["filled"] = int(order["filled"]) + n
+            order["status"] = "FILLED" if order["filled"] >= int(order["qty"]) else "SUBMITTED"
+            order["recheck"] = False
+            leg["filled"] += n
+            if not leg["sellAll"]:
+                leg["keep"] += n
+            cost = next((_num(r.get("cost")) for r in rows if _num(r.get("cost"))), None)
+            if leg.get("paid") is None and cost and cost <= float(leg.get("limit") or 0) * 1.05:
+                leg["paid"] = order["price"] = round(cost, 2)
+            leg.pop("error", None)
+            self._event(leg, f"Webull did not confirm the buy, but it holds {n}: following them.", now)
+            self._derive(leg, now)
+            self._save()
+        return "followed"
+
+    def _unconfirmed(self, leg: dict, now: datetime) -> None:
+        """Kept as sent, read again next pass; shown on the row and, from 15:58, in the red banner."""
+        with self._lock:
+            if leg.get("error") != UNCONFIRMED:
+                leg["error"] = UNCONFIRMED
+                self._event(leg, UNCONFIRMED + ".", now)
             self._save()
 
     def _drop_unsent(self, leg: dict, order: dict, now: datetime) -> None:
@@ -1584,7 +1688,8 @@ class WebullPaper:
             unsold = [{"entryId": l["entryId"], "account": l["account"], "name": l["name"], "ticker": l["ticker"],
                        "contract": l["contract"], "held": _held(l), "text": _unsold_text(l),
                        "stuck": bool(l.get("stuck"))}
-                      for l in self._legs if _active(l) and _held(l) > 0 and (late or l.get("stuck"))]
+                      for l in self._legs if _active(l) and ((_held(l) > 0 and (late or l.get("stuck")))
+                                                             or (late and _unconfirmed_leg(l)))]
             return {"mode": mode, "keysSet": keys_set,
                     "asOf": datetime.fromtimestamp(self._refreshed_at, ET).isoformat(timespec="seconds")
                     if self._refreshed_at else None,

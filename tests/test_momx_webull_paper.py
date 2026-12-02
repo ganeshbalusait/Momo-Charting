@@ -1859,3 +1859,136 @@ def test_a_position_cost_far_above_the_limit_is_not_used(tmp_path):
     fake.lag(MARGIN_ID, 3, cost="1.20")              # over 1.05 x 1.05
     tick(eng, clock)
     assert leg_of(eng)["paid"] is None
+
+
+# ==== a lost Webull answer is checked, not dropped =================================================
+
+def sent_yesterday(tmp_path, filled=True):
+    """A 15:49 buy whose answer was lost; Webull filled it (or not); the app comes back next morning."""
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    clock.at(15, 49)
+    eng.open_trade(SPEC)
+    lost_send(fake)
+    eng.work()
+    if filled:
+        fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+    clock.now = datetime(2026, 12, 2, 9, 31, tzinfo=ET)
+    return eng, fake, clock, quotes, alerts
+
+
+def empty_detail(fake):
+    def detail(aid, oid):
+        fake.calls.append(("detail", aid, oid))
+        return wp.read_order({"orders": []})            # 200, but no order in it
+    fake.detail = detail
+
+
+def test_an_empty_answer_with_the_order_in_the_list_is_followed(tmp_path):
+    eng, fake, clock, quotes, alerts = sent_yesterday(tmp_path)
+    empty_detail(fake)
+    eng.work()
+    leg = leg_of(eng)
+    assert leg["buy"]["status"] == "FILLED" and leg["held"] == 3 and leg["status"] == "open"
+    assert len(fake.placed(MARGIN_ID, "BUY")) == 1
+
+
+def test_an_empty_answer_with_the_position_held_is_followed(tmp_path):
+    eng, fake, clock, quotes, alerts = sent_yesterday(tmp_path)
+    empty_detail(fake)
+    fake.today_orders = lambda aid, day: []              # not in Webull's lists either
+    fake.lag(MARGIN_ID, 3, cost="1.00")                 # ...but Webull holds the 3
+    eng.work()
+    leg = leg_of(eng)
+    assert leg["status"] == "open" and leg["held"] == 3 and leg["paid"] == 1.00
+    assert len(fake.placed(MARGIN_ID, "BUY")) == 1      # never sent twice
+    clock.at(15, 50)
+    quotes.bid = 1.20
+    eng.work()
+    assert [(o["quantity"], o["limit_price"]) for o in fake.placed(MARGIN_ID, "SELL")] == [("3", "1.20")]
+
+
+def test_an_unclear_answer_keeps_the_order_and_says_so(tmp_path):
+    eng, fake, clock, quotes, alerts = sent_yesterday(tmp_path, filled=False)
+
+    def detail(aid, oid):
+        fake.calls.append(("detail", aid, oid))
+        raise wp.WebullError(400, "BAD_REQUEST", "bad request")
+    fake.detail = detail
+    fake.orders.clear()                                  # nothing in the lists, no position
+    eng.work()
+    leg = leg_of(eng)
+    assert leg["buy"]["status"] == "SENDING" and leg["status"] == "buying"
+    assert leg["error"] == "Webull did not confirm this order — check it in Webull"
+    assert len(fake.placed(MARGIN_ID, "BUY")) == 1
+
+
+def test_not_found_but_in_webulls_list_is_followed(tmp_path):
+    eng, fake, clock, quotes, alerts = sent_yesterday(tmp_path)
+
+    def detail(aid, oid):
+        fake.calls.append(("detail", aid, oid))
+        raise wp.WebullError(404, "NOT_FOUND", "order not found")
+    fake.detail = detail
+    eng.work()
+    leg = leg_of(eng)
+    assert leg["buy"]["status"] == "FILLED" and leg["held"] == 3
+
+
+def test_not_found_and_not_held_is_dropped(tmp_path):
+    eng, fake, clock, quotes, alerts = sent_yesterday(tmp_path, filled=False)
+    fake.orders.clear()
+    eng.work()
+    leg = leg_of(eng)
+    assert leg["status"] == "cancelled" and leg["closeReason"] == "Not sent: day ended"
+
+
+def test_a_duplicate_id_refusal_means_webull_has_it(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+    lost_send(fake)
+    eng.work()                                            # reached Webull, answer lost
+    real_detail = fake.detail
+
+    def hidden(aid, oid):
+        fake.calls.append(("detail", aid, oid))
+        raise wp.WebullError(404, "NOT_FOUND", "order not found")   # Webull does not show it yet
+    fake.detail = hidden
+    real_place = fake.place
+
+    def dup(aid, order):
+        fake.calls.append(("place", aid, order))
+        raise wp.WebullError(417, "ORDER_REJECTED", "client_order_id already exists")
+    fake.place = dup
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert leg["buy"]["status"] == "SENDING" and leg["status"] == "buying"
+    assert not [t for t in texts(leg) if t.startswith("Webull refused")]
+    places = len([c for c in fake.calls if c[0] == "place"])
+    tick(eng, clock)                                      # not sent again and again
+    assert len([c for c in fake.calls if c[0] == "place"]) == places
+    fake.detail, fake.place = real_detail, real_place
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+    tick(eng, clock)
+    assert leg_of(eng)["buy"]["status"] == "FILLED" and leg_of(eng)["held"] == 3
+
+
+def test_an_unconfirmed_order_at_358_is_in_the_red_banner_and_alert(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    clock.at(15, 49)
+    eng.open_trade(SPEC)
+    eng.work()
+
+    def detail(aid, oid):
+        fake.calls.append(("detail", aid, oid))
+        raise wp.WebullError(400, "BAD_REQUEST", "bad request")
+    fake.detail = detail
+    eng._legs[0]["buy"].update(status="SENDING", recheck=True)
+    clock.now = datetime(2026, 12, 2, 15, 58, tzinfo=ET)
+    fake.today_orders = lambda aid, day: []
+    fake.pos_doc[MARGIN_ID] = []
+    eng.work()
+    tick(eng, clock)                                      # the next pass sees it unresolved
+    view = eng.view()
+    assert [u["entryId"] for u in view["unsold"]] == ["e1"]
+    assert "did not confirm" in view["unsold"][0]["text"]
+    assert alerts and "did not confirm" in alerts[-1][1]
