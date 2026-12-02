@@ -150,3 +150,59 @@ e2eTest("without Webull keys the cards say the keys are not set", async () => {
     assert.deepEqual(app.pageErrors, []);
   });
 });
+
+const STOP_WRITE = "POST /api/momx-scanner/ticker-trader/webull-stop";
+
+for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
+  e2eTest(`${label}: Stop on a live Webull trade sends its entry id; finished trades say why they ended`, async () => {
+    let stopped = false;
+    const refused = { entryId: "e4", account: "cash", name: "Cash", ticker: "AMD", side: "CALL", strike: 150, status: "cancelled", paid: null,
+      filled: 0, held: 0, sold: 0, pl: null, closeReason: "Refused by Webull", buy: { status: "REFUSED", message: "Insufficient buying power" },
+      events: [], sim: null };
+    const read = () => {
+      const v = view("margin");
+      v.legs = [...v.legs, refused];
+      if (stopped) v.legs[0] = { ...v.legs[0], stopAsked: true, sellAll: true };
+      return { json: v };
+    };
+    await withApp({ view: "Bot", ...(viewport ? { viewport } : {}), storage: HOME,
+      fakeReads: { [WEBULL_READ]: read, [DESK_READ]: { json: { asOf: "2026-12-01T23:00:00-05:00", accounts: {} } } },
+      fakeWrites: { [STOP_WRITE]: () => { stopped = true; return { json: { ok: true } }; } } }, async (app) => {
+      const { page } = app;
+      const section = page.locator(SECTION);
+      await section.locator(tid("wb-leg")).first().waitFor({ timeout: 60_000 });
+      const legs = section.locator(tid("wb-leg"));
+      assert.equal(await legs.count(), 3);
+      // Only the live NVDA leg offers Stop.
+      assert.equal(await section.locator(tid("wb-leg-stop")).count(), 1);
+      assert.equal(await legs.nth(0).locator(tid("wb-leg-stop")).count(), 1);
+      const refusedRow = await text(legs.nth(2));
+      assert.ok(refusedRow.includes("Refused by Webull"), refusedRow);
+      assert.ok(refusedRow.includes("Webull said: Insufficient buying power"), refusedRow);
+
+      await legs.nth(0).locator(tid("wb-leg-stop")).click();
+      await page.waitForFunction((sel) => !document.querySelector(sel), `${SECTION} ${tid("wb-leg-stop")}`, { timeout: 15_000 });
+      const sent = app.writes.filter((w) => w.path === "/api/momx-scanner/ticker-trader/webull-stop");
+      assert.equal(sent.length, 1);
+      assert.deepEqual(JSON.parse(sent[0].body), { entryId: "e1" });
+      assert.ok((await text(legs.nth(0))).includes("Selling all"));
+      assert.equal(app.writes.length, 1);
+      assert.equal(await overflowsSideways(page), false);
+      assert.deepEqual(app.pageErrors, []);
+    });
+  });
+}
+
+e2eTest("a refused Stop says why in plain words and keeps the button", async () => {
+  await withApp({ view: "Bot", storage: HOME,
+    fakeReads: { [WEBULL_READ]: { json: view("margin") }, [DESK_READ]: { json: { asOf: "2026-12-01T23:00:00-05:00", accounts: {} } } },
+    fakeWrites: { [STOP_WRITE]: { json: { ok: false, error: "That trade is already finished." } } } }, async (app) => {
+    const section = app.page.locator(SECTION);
+    await section.locator(tid("wb-leg-stop")).waitFor({ timeout: 60_000 });
+    await section.locator(tid("wb-leg-stop")).click();
+    await section.locator(tid("wb-stop-error")).waitFor({ timeout: 15_000 });
+    assert.equal(await text(section.locator(tid("wb-stop-error"))), "That trade is already finished.");
+    assert.equal(await section.locator(tid("wb-leg-stop")).isDisabled(), false);
+    assert.deepEqual(app.pageErrors, []);
+  });
+});

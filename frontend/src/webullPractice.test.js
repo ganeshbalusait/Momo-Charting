@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  WEBULL_STOP_URL, canStopLeg, stopFailText,
   WEBULL_MODES, WEBULL_MODE_URL, WEBULL_URL, accountTiles, asOfText, legRows, modeFailText, orderRows, positionRows,
   readFailText, unsoldBanner, webullMoney, webullPollMs, webullSigned,
 } from "./webullPractice.js";
@@ -125,7 +126,9 @@ test("trades from the app: Webull's result with the simulation under it", () => 
   assert.equal(closed.tone, "is-down");
   assert.equal(closed.sim, "Simulation: +$220.00");
   assert.equal(legRows({ legs: [{ ...VIEW.legs[0], status: "open" }] })[0].status, "Open");
-  assert.equal(legRows({ legs: [{ ...VIEW.legs[0], status: "closed", closeReason: "Exit rule" }] })[0].status, "Closed");
+  assert.equal(legRows({ legs: [{ ...VIEW.legs[0], status: "closed", closeReason: "Exit rule" }] })[0].status, "Exit rule");
+  assert.equal(legRows({ legs: [{ ...VIEW.legs[0], status: "closed", closeReason: null }] })[0].status, "Closed");
+  assert.equal(legRows({ legs: [{ ...VIEW.legs[0], status: "cancelled", closeReason: null }] })[0].status, "Cancelled");
   assert.equal(legRows({ legs: [{ ...VIEW.legs[0], status: "buying" }] })[0].status, "Buying");
   assert.equal(legRows({ legs: [{ ...VIEW.legs[0], sim: { status: "open", qty: 3, entry: 1.2, pl: null } }] })[0].sim, "Simulation: 3 bought at $1.20");
   assert.deepEqual(legRows(null), []);
@@ -152,4 +155,46 @@ test("as-of time, a failed read and a refused switch in plain words", () => {
   assert.equal(modeFailText(403, null), "Only the owner can change where chart trades go.");
   assert.equal(modeFailText(400, { error: "mode must be off, cash, margin or both" }), "mode must be off, cash, margin or both");
   assert.equal(modeFailText(0, null), "The switch did not save. Try again.");
+});
+
+test("every finished leg says why it ended; a refusal carries Webull's own words", () => {
+  const base = { ...VIEW.legs[1], status: "cancelled" };
+  for (const why of ["Refused by Webull", "Ended by Webull", "No Webull account", "Not filled by 3:50 PM", "Not sent: day ended"]) {
+    assert.equal(legRows({ legs: [{ ...base, closeReason: why }] })[0].status, why);
+  }
+  const refused = legRows({ legs: [{ ...base, closeReason: "Refused by Webull",
+    buy: { status: "REFUSED", message: "Insufficient buying power" },
+    events: [{ at: "x", text: "Webull refused the buy: Insufficient buying power" }] }] })[0];
+  assert.equal(refused.note, "Webull said: Insufficient buying power");
+  const fromEvent = legRows({ legs: [{ ...base, closeReason: "Refused by Webull", buy: { status: "CANCELLED" },
+    events: [{ at: "x", text: "Sent to Webull" }, { at: "y", text: "Webull refused the buy: market closed" }] }] })[0];
+  assert.equal(fromEvent.note, "Webull refused the buy: market closed");
+  assert.equal(legRows({ legs: [{ ...base, closeReason: "No Webull account",
+    buy: { status: "REFUSED", message: "No Webull Cash practice account on these keys." } }] })[0].note,
+    "Webull said: No Webull Cash practice account on these keys.");
+  assert.equal(legRows(VIEW)[0].note, "");
+});
+
+test("a send error shows in plain words under the row", () => {
+  assert.equal(legRows({ legs: [{ ...VIEW.legs[0], error: "Place order: timed out" }] })[0].error,
+    "Could not reach Webull just now (Place order: timed out). The app tries again.");
+  assert.equal(legRows(VIEW)[0].error, "");
+});
+
+test("Stop shows only on a live leg that is not already being sold off", () => {
+  assert.equal(WEBULL_STOP_URL, "/api/momx-scanner/ticker-trader/webull-stop");
+  for (const status of ["buying", "open", "selling"]) assert.equal(canStopLeg({ status, stopAsked: false, sellAll: false }), true, status);
+  for (const status of ["closed", "cancelled", "", undefined]) assert.equal(canStopLeg({ status }), false, String(status));
+  assert.equal(canStopLeg({ status: "open", stopAsked: true }), false);
+  assert.equal(canStopLeg({ status: "selling", sellAll: true }), false);
+  assert.equal(canStopLeg(null), false);
+  const rows = legRows(VIEW);
+  assert.equal(rows[0].canStop, true);
+  assert.equal(rows[0].entryId, "e1");
+  assert.equal(rows[1].canStop, false);
+  assert.equal(legRows({ legs: [{ ...VIEW.legs[0], sellAll: true }] })[0].stopping, "Selling all");
+  assert.equal(rows[0].stopping, "");
+  assert.equal(stopFailText(403, null), "Only the owner can stop a Webull trade.");
+  assert.equal(stopFailText(200, { ok: false, error: "No such trade" }), "No such trade");
+  assert.equal(stopFailText(0, null), "Stop did not reach the app. Try again.");
 });

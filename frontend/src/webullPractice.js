@@ -6,6 +6,7 @@
 
 export const WEBULL_URL = "/api/momx-scanner/ticker-trader/webull";
 export const WEBULL_MODE_URL = "/api/momx-scanner/ticker-trader/webull-mode";
+export const WEBULL_STOP_URL = "/api/momx-scanner/ticker-trader/webull-stop";
 export const WEBULL_MODES = [["off", "Off"], ["cash", "Cash"], ["margin", "Margin"], ["both", "Both"]];
 export const WEBULL_DEFAULT_MODE = "margin";
 export const NO_KEYS_TEXT = "Webull practice keys are not set.";
@@ -151,14 +152,39 @@ export function orderRows(account) {
     });
 }
 
+/** A finished leg says why it ended (the engine's closeReason); a live one says what it is doing. */
 function legStatus(leg) {
   const s = String(leg?.status || "");
-  const why = String(leg?.closeReason || "");
-  if (s === "closed" || s === "cancelled") {
-    if (why === "Cancelled in Webull" || why === "Closed in Webull") return why;
-    return s === "closed" ? "Closed" : "Cancelled";
-  }
+  const why = String(leg?.closeReason || "").trim();
+  if (s === "closed" || s === "cancelled") return why || (s === "closed" ? "Closed" : "Cancelled");
   return s === "buying" ? "Buying" : s === "selling" ? "Selling" : "Open";
+}
+
+const REFUSALS = new Set(["Refused by Webull", "No Webull account"]);
+
+/** Webull's own words for a refused buy: the buy order's message, else the newest refusal in the leg's events. */
+function refusalNote(leg) {
+  if (!REFUSALS.has(String(leg?.closeReason || ""))) return "";
+  const msg = String(leg?.buy?.message || "").trim();
+  if (msg) return `Webull said: ${msg}`;
+  const events = Array.isArray(leg?.events) ? leg.events : [];
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const text = String(events[i]?.text || "").trim();
+    if (/refus|no webull/i.test(text)) return text;
+  }
+  return "";
+}
+
+/** Stop is offered on a leg that is buying, open or selling, unless a stop or a sell-off is already under way. */
+export function canStopLeg(leg) {
+  return !!leg && ACTIVE.has(leg.status) && !leg.stopAsked && !leg.sellAll;
+}
+
+/** Why a Stop tap did not go through. */
+export function stopFailText(status, body) {
+  if (status === 403) return "Only the owner can stop a Webull trade.";
+  if (body && typeof body.error === "string" && body.error) return body.error;
+  return "Stop did not reach the app. Try again.";
 }
 
 function simText(sim) {
@@ -181,6 +207,11 @@ export function legRows(view) {
     status: legStatus(leg),
     sim: simText(leg.sim),
     waiting: leg.waiting === true ? "Waiting for a fresh bid" : "",
+    note: refusalNote(leg),
+    error: typeof leg.error === "string" && leg.error.trim() ? `Could not reach Webull just now (${leg.error.trim()}). The app tries again.` : "",
+    entryId: leg.entryId || "",
+    canStop: canStopLeg(leg),
+    stopping: ACTIVE.has(leg.status) && (leg.sellAll || leg.stopAsked) ? "Selling all" : "",
   }));
 }
 

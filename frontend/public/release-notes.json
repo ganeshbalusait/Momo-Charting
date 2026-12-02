@@ -2,115 +2,15 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
-      "at": "2026-12-02T00:53:08-05:00",
-      "heading": "Webull practice (building): market hours only, prices that come late, Stop per trade",
+      "at": "2026-12-02T00:54:15-05:00",
+      "heading": "Webull practice trading from the chart Entry",
       "items": [
-        "Groundwork for the Webull practice trader: it never sends an order at night or on a weekend, drops a buy that was never sent by the end of its day, picks up Webull's fill price when it arrives late so the 80% sale and the P&L still work, and the Bot page can now stop one Webull practice trade on its own."
-      ]
-    },
-    {
-      "at": "2026-12-02T00:38:16-05:00",
-      "heading": "Webull practice (building): your own Webull sales counted once",
-      "items": [
-        "Groundwork, nothing changes on screen yet: a sale you make yourself in Webull now accounts only for the contracts it actually sold, so a slow Webull update can no longer make the app forget a contract Webull still holds; contracts you buy back yourself in Webull stay yours."
-      ]
-    },
-    {
-      "at": "2026-12-02T00:03:15-05:00",
-      "heading": "Webull practice (building): Stop reaches every Webull trade of the ticker",
-      "items": [
-        "Pressing Stop on a ticker now also sells an older Webull practice trade of that ticker that is still open, even after the Ticker trader closed its own trade and you started a new one from the chart."
-      ]
-    },
-    {
-      "at": "2026-12-01T23:59:45-05:00",
-      "heading": "Webull practice (building): Bot page joined up",
-      "items": [
-        "Groundwork, nothing changes on screen yet: the Webull practice section of the Bot page is now in the same build."
-      ]
-    },
-    {
-      "at": "2026-12-01T23:53:54-05:00",
-      "heading": "Webull practice (building): Bot page fixes",
-      "items": [
-        "The Webull practice section reads again the moment you come back to the tab, says \"Not sold yet: Webull keeps refusing the sell\" when a sale is stuck before 3:58 PM, and shows \"Waiting for a fresh bid\" on a trade that is waiting to sell."
-      ]
-    },
-    {
-      "at": "2026-12-01T23:48:19-05:00",
-      "heading": "Webull practice (building): Webull on the Bot page",
-      "items": [
-        "The Bot home page gets a Webull practice section: a switch for where chart trades go (Off, Cash, Margin or Both; Margin to start), your two Webull practice accounts with their value, cash, buying power, P&L and positions, the app's trades in Webull with the simulation's result under each, today's orders (yours from the Webull app marked Placed in Webull), and a red banner if anything is still not sold at 3:58 PM. It fills in once the Webull part of the app is switched on."
-      ]
-    },
-    {
-      "at": "2026-12-01T23:59:05-05:00",
-      "heading": "Webull practice (building): Entry box joined up",
-      "items": [
-        "Groundwork, nothing changes on screen yet: the chart Entry box and the practice trader are now in the same build."
-      ]
-    },
-    {
-      "at": "2026-12-01T23:46:38-05:00",
-      "heading": "Webull practice (building): Entry box says only what is true",
-      "items": [
-        "The Entry box no longer shows a price time it does not know (it says Chain price (not live) instead), and after Trade it names Webull only when Webull took the order."
-      ]
-    },
-    {
-      "at": "2026-12-01T23:38:41-05:00",
-      "heading": "Webull practice (building): Entry box on the chart",
-      "items": [
-        "Tapping Entry on a chart now opens a box with the contract, the live price and the number of contracts, and says where the trade goes. Trade sends a limit buy at your price (the Webull side is still being built)."
-      ]
-    },
-    {
-      "at": "2026-12-01T23:57:06-05:00",
-      "heading": "Webull practice (building): steadier syncing with Webull",
-      "items": [
-        "Groundwork, nothing changes on screen yet: two trades on the same contract no longer mix up their counts, a trade you closed in Webull stays closed, a refused sale backs off and Stop or 3:50 PM always gets a fresh try, and a forced sale with no live bid uses Webull's own price only when it is believable."
-      ]
-    },
-    {
-      "at": "2026-12-01T23:49:28-05:00",
-      "heading": "Webull practice (building): the chart Entry reaches Webull",
-      "items": [
-        "Groundwork, nothing changes on screen yet: the server can now take a chart Entry trade into the Ticker trader and your Webull practice account together (Margin by default, switchable to Cash, Both or Off), stops the Webull trade when you press Stop, and gives the Bot page both practice accounts with the Ticker trader's numbers next to each trade."
-      ]
-    },
-    {
-      "at": "2026-12-01T23:48:27-05:00",
-      "heading": "Webull practice (building): safer selling",
-      "items": [
-        "Groundwork, nothing changes on screen yet: the practice trader no longer mistakes a slow Webull position update for you closing the trade, keeps trying to sell on Stop or at 3:50 PM even when Webull refuses or the bid goes quiet, asks Webull again when a cancel does not go through, and still sends the 3:58 PM warning when Webull cannot be reached."
-      ]
-    },
-    {
-      "at": "2026-12-01T23:35:23-05:00",
-      "heading": "Webull practice (building): the practice trader behind the scenes",
-      "items": [
-        "Groundwork, nothing changes on screen yet: the app can now send a chart Entry to your Webull practice account(s), follow what you do in Webull itself (cancels and closes), sell each account by your 80%-at-double rule on its own fill price, re-price unfilled sells every 30 seconds, sell everything at 3:50 PM and warn you at 3:58 PM if anything is left."
-      ]
-    },
-    {
-      "at": "2026-12-01T22:57:23-05:00",
-      "heading": "Webull practice (building): reading your practice accounts",
-      "items": [
-        "Groundwork, nothing changes on screen yet: the app can now read your Webull practice accounts (balance, positions, orders). Practice only: it cannot reach your real-money Webull account."
-      ]
-    },
-    {
-      "at": "2026-12-01T22:49:37-05:00",
-      "heading": "Webull practice (building): chart trades in the Ticker trader",
-      "items": [
-        "Groundwork, nothing changes on screen yet: chart trades can now be simulated in the Ticker trader at your own price and number of contracts, and they sell by your rule (80% when the trade doubles, then a trailing stop on the rest)."
-      ]
-    },
-    {
-      "at": "2026-12-01T22:42:16-05:00",
-      "heading": "Webull practice (building): exit rule for chart trades",
-      "items": [
-        "Groundwork only, nothing changes on screen yet: the rule that sells 80% when a trade doubles and trails the rest."
+        "Tap Entry on a chart: a box shows the chart's option, its live mid price (you can change it) and the number of contracts. Trade starts the Ticker trader on that option and sends the same limit buy to your Webull practice account.",
+        "Bot page, new Webull practice section: a switch Off / Cash / Margin / Both (Margin unless you change it) decides where the next chart trade goes. Trades already bought keep selling by the rule even if you switch it Off.",
+        "Both Webull practice accounts are mirrored on the Bot page: account value, cash, buying power, today's P&L, positions with P&L, open orders and today's orders. Trades you place yourself in Webull show as \"Placed in Webull\" and the app never sells them.",
+        "Your exit rule runs on each account's own fill: at +100% it sells 80% of the contracts (always keeps at least 1); the rest trails one entry price under the best bid; everything sells at 3:50 PM; Stop sells everything. An unfilled sell is re-priced every 30 s (bid, bid, then 5¢ and 10¢ under).",
+        "Cancel or close a trade in the Webull app and our app shows \"Cancelled in Webull\" / \"Closed in Webull\" within seconds and stops managing what you closed. Each Webull trade row has its own Stop, and a refused order shows Webull's reason.",
+        "Anything still unsold at 3:58 PM turns the Bot page banner red and sends a phone alert. Practice accounts only: nothing here can reach real money. Trade is greyed before 9:30 and after 3:50 PM."
       ]
     },
     {

@@ -33,6 +33,12 @@
 .bh .wb-status.is-up { color: var(--bh-up); }
 .bh .wb-status.is-down { color: var(--bh-down); }
 
+.bh .wb-leg-note { overflow-wrap: anywhere; }
+.bh .wb-leg-error { font-size: 13px; color: var(--bh-warn); overflow-wrap: anywhere; }
+.bh .wb-stop { min-height: 44px; min-width: 72px; padding: 0 14px; margin-top: 4px; border: 1px solid var(--bh-down); border-radius: 999px;
+  background: var(--bh-down-bg); color: var(--bh-down) !important; font-weight: 600; font-size: 14px; }
+.bh .wb-stop:disabled { opacity: 0.55; }
+
 @media (min-width: 560px) {
   .bh .wb-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

@@ -6,8 +6,8 @@
 // Words and numbers: webullPractice.js.
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  NO_KEYS_TEXT, WEBULL_DEFAULT_MODE, WEBULL_MODES, WEBULL_MODE_URL, WEBULL_URL, accountTiles, asOfText, legRows,
-  modeFailText, orderRows, positionRows, readFailText, unsoldBanner, webullPollMs,
+  NO_KEYS_TEXT, WEBULL_DEFAULT_MODE, WEBULL_MODES, WEBULL_MODE_URL, WEBULL_STOP_URL, WEBULL_URL, accountTiles, asOfText, legRows,
+  modeFailText, orderRows, stopFailText, positionRows, readFailText, unsoldBanner, webullPollMs,
 } from "./webullPractice.js";
 import "./webullPractice.css";
 
@@ -108,6 +108,7 @@ function AccountCard({ account }) {
 export default function WebullPractice() {
   const { view, failed, reload, setView } = useWebull();
   const [saving, setSaving] = useState({ mode: "", error: "" });
+  const [stopping, setStopping] = useState({ id: "", errorFor: "", error: "" });
 
   const mode = saving.mode || view?.mode || WEBULL_DEFAULT_MODE;
   const banner = unsoldBanner(view);
@@ -130,6 +131,21 @@ export default function WebullPractice() {
       reload();
     } catch {
       setSaving({ mode: "", error: modeFailText(0, null) });
+    }
+  };
+
+  const stop = async (entryId) => {
+    if (!entryId || stopping.id) return;
+    setStopping({ id: entryId, errorFor: "", error: "" });
+    try {
+      const res = await fetch(WEBULL_STOP_URL, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ entryId }), signal: AbortSignal.timeout(15000) });
+      const out = await readJson(res);
+      if (!res.ok || !out?.ok) { setStopping({ id: "", errorFor: entryId, error: stopFailText(res.status, out) }); return; }
+      setStopping({ id: "", errorFor: "", error: "" });
+      reload();
+    } catch {
+      setStopping({ id: "", errorFor: entryId, error: stopFailText(0, null) });
     }
   };
 
@@ -179,11 +195,19 @@ export default function WebullPractice() {
                   <span className="bh-row-t">{l.title}</span>
                   <span className="bh-row-s bh-num">{[l.paid ? `paid ${l.paid}` : "", l.held, l.sold].filter(Boolean).join(" · ")}</span>
                   {l.waiting ? <span className="bh-mute" data-testid="wb-leg-waiting">{l.waiting}</span> : null}
+                  {l.stopping ? <span className="bh-mute" data-testid="wb-leg-stopping">{l.stopping}</span> : null}
+                  {l.note ? <span className="bh-mute wb-leg-note" data-testid="wb-leg-note">{l.note}</span> : null}
+                  {l.error ? <span className="wb-leg-error" data-testid="wb-leg-error">{l.error}</span> : null}
+                  {stopping.error && stopping.errorFor === l.entryId ? <span className="wb-leg-error" data-testid="wb-stop-error" role="status">{stopping.error}</span> : null}
                   <span className={"bh-pill" + (l.status === "Open" || l.status === "Buying" || l.status === "Selling" ? "" : " is-grey")} data-testid="wb-leg-status">{l.status}</span>
                 </span>
                 <span className="bh-row-r">
                   {l.pl ? <b className={"bh-num " + l.tone}>{l.pl}</b> : null}
                   <span className="bh-row-s bh-num" data-testid="wb-leg-sim">{l.sim}</span>
+                  {l.canStop ? (
+                    <button type="button" className="wb-stop" data-testid="wb-leg-stop" disabled={!!stopping.id}
+                      aria-label={"Stop " + l.title} onClick={() => stop(l.entryId)}>{stopping.id === l.entryId ? "Stopping…" : "Stop"}</button>
+                  ) : null}
                 </span>
               </div>
             ))}
