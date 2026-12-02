@@ -274,14 +274,14 @@ e2eTest("the real Long Term link opens that company", async () => {
   });
 });
 
-e2eTest("the owner's real Scorecard link opens the Bot page's Scorecard", async () => {
+e2eTest("the owner's real Scorecard link opens the Bot page (the Scorecard left 2026-12-02)", async () => {
   const { writes } = server("owner");
   const fakeReads = { "GET /api/momx-scanner/bot-desk": { json: { available: false, accounts: {}, limits: {} } } };
   await withApp({ view: "Release Notes", storage: { "bot.view": "research" }, fakeReads, fakeWrites: writes }, async (app) => {
     const { page } = app;
     await ask(page, "scorecard");
     await follow(page, "Scorecard");
-    await page.locator("[data-testid='bh-panels'] button[aria-pressed='true']", { hasText: "Scorecard" }).waitFor({ timeout: 60_000 });
+    await page.locator("[data-testid='bh-panels'] button[aria-pressed='true']", { hasText: "Bot" }).waitFor({ timeout: 60_000 });
     assert.deepEqual(app.pageErrors, []);
   });
 });

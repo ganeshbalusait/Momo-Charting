@@ -605,7 +605,7 @@ export function homeFreshness(state) {
 // existed must not hide it, so the first visit after it shipped lands on the home page once; after that
 // a remembered older page is honoured (the older specs and the Ask dock open those pages that way).
 export const HOME_SEEN_KEY = "bot.homeSeen";
-export const HOME_OLD_VIEWS = ["desk", "research", "ask"];
+export const HOME_OLD_VIEWS = ["research", "ask"];   // "desk" (the Paper 3 / 5 Scorecard) left 2026-12-02
 
 export function botLanding(storedView, seen) {
   return HOME_OLD_VIEWS.includes(storedView) && seen === "1" ? storedView : "home";
@@ -628,11 +628,12 @@ export function homeStartSection(asked, stored) {
 
 // The panel row at the very top of every Bot screen (2026-11-25, his "it should be on top ... add panel top
 // that would be easy"): which page of the Bot this is, one tap to any other. "Bot" is the home page.
-export const BOT_PANELS = [["bot", "Bot"], ["accounts", "Paper"], ["ticker", "Ticker"], ["scorecard", "Scorecard"], ["research", "Research"], ["ask", "Ask"]];
+// 2026-12-02 (his "Remove paper trade 3 and 5"): no Scorecard, it judged only Paper 3 and Paper 5.
+export const BOT_PANELS = [["bot", "Bot"], ["accounts", "Paper"], ["ticker", "Ticker"], ["research", "Research"], ["ask", "Ask"]];
 
 /** The panel that is showing, from BotPanel's view and whether Research is on its Ticker trader side. */
 export function botPanelCurrent(view, tickerOn) {
-  if (view === "desk") return "scorecard";
+  // "desk" (the Scorecard, gone 2026-12-02) shows the Bot page, so Bot is lit.
   if (view === "accounts") return "accounts";
   if (view === "ask") return "ask";
   if (view === "research") return tickerOn ? "ticker" : "research";

@@ -49,14 +49,20 @@ test("a day and a time are read as written in the server's ET stamp, never shift
 });
 
 test("the account shown is the remembered one when the server lists it, else the first listed", () => {
-  const doc = { accounts: { paper3: {}, research: {} }, order: ["paper3", "paper5", "research", "ticker"] };
-  assert.deepEqual(accountOrder(doc), ["paper3", "research"]);          // an account the server did not send is not shown
-  assert.equal(pickAccount(doc, "research"), "research");
-  assert.equal(pickAccount(doc, "paper5"), "paper3");
-  assert.equal(pickAccount(doc, null), "paper3");
-  assert.equal(pickAccount(null, "paper3"), "");
-  assert.deepEqual(accountOrder({ accounts: { ticker: {}, paper5: {} } }), ["paper5", "ticker"]);   // our order when the server sends none
-  assert.deepEqual(ACCOUNT_ORDER, ["paper3", "paper5", "research", "ticker"]);
+  const doc = { accounts: { research: {}, ticker: {} }, order: ["research", "ticker"] };
+  assert.deepEqual(accountOrder({ accounts: { research: {} }, order: ["research", "ticker"] }), ["research"]);   // not sent, not shown
+  assert.equal(pickAccount(doc, "ticker"), "ticker");
+  assert.equal(pickAccount(doc, "nonsense"), "research");
+  assert.equal(pickAccount(doc, null), "research");
+  assert.equal(pickAccount(null, "research"), "");
+  assert.deepEqual(accountOrder({ accounts: { ticker: {}, research: {} } }), ["research", "ticker"]);   // our order when the server sends none
+  assert.deepEqual(ACCOUNT_ORDER, ["research", "ticker"]);
+  // 2026-12-02 (his "Remove paper trade 3 and 5"): Paper 3 and Paper 5 never show, even when the server sends them,
+  // and a remembered Paper 3 falls back to the first account shown.
+  const old = { accounts: { paper3: {}, paper5: {}, research: {}, ticker: {} }, order: ["paper3", "paper5", "research", "ticker"] };
+  assert.deepEqual(accountOrder(old), ["research", "ticker"]);
+  assert.equal(pickAccount(old, "paper3"), "research");
+  assert.equal(pickAccount({ accounts: { paper3: {}, paper5: {} } }, "paper3"), "");
   assert.deepEqual(ACCOUNT_TABS.map(([, label]) => label), ["Positions", "Orders", "Journal", "Past runs"]);
   assert.equal(pickTab("journal"), "journal");
   assert.equal(pickTab("nonsense"), "positions");

@@ -10,12 +10,11 @@ import { EXPERIMENT_DECISION_URL, awaitingLines } from "./botExperiment.js";
 import { RULE_LAB_URL, ruleLabRows, ruleLabSummary } from "./ruleLab.js";
 import { truthAccountLabel, truthGapLabel, truthHeadline, truthMoney, truthNewRulesLine, truthPct } from "./botTruth.js";
 import { Bot, RefreshCw, X } from "lucide-react";
-import BotDesk from "./BotDesk.jsx";
 import BotChat from "./BotChat.jsx";
 import TickerTrader from "./TickerTrader.jsx";
 import BotHome from "./BotHome.jsx";
 import BotAccounts from "./BotAccounts.jsx";
-import { BOT_PANELS, HOME_KEPT_SECTIONS, HOME_SECTIONS, HOME_SECTION_KEY, HOME_SEEN_KEY, botLanding, botMoreTarget, botPanelCurrent } from "./botHome.js";
+import { BOT_PANELS, HOME_SEEN_KEY, botLanding, botMoreTarget, botPanelCurrent } from "./botHome.js";
 import { TICKER_TRADER_KEY } from "./tickerTrader.js";
 import { captureEntryLegLines, captureReasonLines } from "./botCapture.js";
 import { DESK_VIEW_KEY, readDeskView, botTradePlanLine, deskPlan, paperRowPlan } from "./botDesk.js";
@@ -842,7 +841,8 @@ function BotResearch({ onTicker }) {
   const [levelStrategy, setLevelStrategy] = useState('all');
   // "Jev BOT" (2026-10-02): the whole page counts only the trades Jev would take.
   const [book, setBookState] = useState(() => {
-    try { const b = window.localStorage.getItem("bot.book"); return ["paper3", "paper5"].includes(b) ? b : "all"; } catch { return "all"; }
+    // 2026-12-02 (his "Remove paper trade 3 and 5"): the Paper 3 / Paper 5 books are off the screen; a saved one opens All.
+    return "all";
   });
   const [learningTeam, setLearningTeam] = useState(null);
   // Ticker trader (2026-11-13): the second button beside "All trades" (TickerTrader.jsx).
@@ -1046,13 +1046,7 @@ function BotResearch({ onTicker }) {
               {BOT_LEVEL_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </label> : null}
-          <select className={"bot-paper-select" + (paperMode ? " is-on" : "")} aria-label="Alpaca paper account"
-            value={paperMode ? book : ""} onChange={(e) => setBook(e.target.value || "all")}
-            title="Alpaca PAPER: trade first using existing rules and midpoint limits. ChatGPT/Ollama agents review completed trades afterward.">
-            <option value="">Paper trades ▾</option>
-            <option value="paper3">Paper 3 · Rules bot</option>
-            <option value="paper5">Paper 5 · AI bot</option>
-          </select>
+          {/* The "Paper trades" drop-down (Paper 3 / Paper 5 books) left 2026-12-02 with Paper 3 and Paper 5. */}
           <div className="bot-seg" role="group" aria-label="Board">
             {["bull", "bear"].map((s) => (
               <button key={s} type="button" className={side === s ? "is-on" : ""} onClick={() => { setSide(s); setRule(null); }}>
@@ -1088,7 +1082,7 @@ function BotResearch({ onTicker }) {
         </div>
       </header>
 
-      <TruthCheckCard />
+      {/* The Truth check card (Paper 3 / Paper 5 fills against the BOT's claim) left 2026-12-02. */}
       {book === 'all' ? <details className="bot-level-help">
         <summary>Level strategies · 3+ Setup types · MOM optional · AI review afterward</summary>
         <p>{BOT_LEVEL_HELP} The Bot records every Level signal from 09:30 to 15:30 ET. Once the servers run the chart plan, the signals from 9:35-11:30 AM and 1:00-3:30 PM go on the chart&apos;s Entry / Target / Stop plan (the Chart plan column shows its numbers); a midday or later signal is noted &quot;Not ordered&quot;. A dash in that column means the trade was recorded before the chart plan was running. New records start with valid future scanner updates.</p>
@@ -1600,11 +1594,8 @@ export default function BotPanel() {
   // 2026-11-25 (his "But add this also Home Journal Trades Learned Ready", on the Ticker trader): the older
   // pages carry the same six tabs as the home page, with More lit, so every Bot screen has one way around.
   // It replaces the lone "Bot" back button.
-  const landOn = useRef(null);
-  const goHome = (section) => {
+  const goHome = () => {
     fromHome.current = false;
-    landOn.current = section || null;
-    if (HOME_KEPT_SECTIONS.includes(section)) { try { window.localStorage.setItem(HOME_SECTION_KEY, section); } catch { /* private window */ } }
     setView("home");
   };
   // Later the same day ("I see more tab, it should be on top but try to add panel top that would be easy"):
@@ -1619,15 +1610,12 @@ export default function BotPanel() {
       ))}
     </nav>
   );
-  if (view === "home") return <BotHome onOpen={openMore} initialSection={landOn.current} top={panels} />;
+  // 2026-12-02: the Scorecard ("desk") judged only Paper 3 and Paper 5, which are gone; a link or a saved choice
+  // that still asks for it opens the Bot page.
+  if (view === "home" || view === "desk") return <BotHome top={panels} />;
   const backBar = (
     <div className="bh bh-oldnav" data-testid="bh-oldnav">
       {panels}
-      <nav className="bh-seg bh-sections" role="group" aria-label="Bot sections">
-        {HOME_SECTIONS.map(([key, label]) => (
-          <button type="button" key={key} data-testid={"bh-go-" + key} aria-pressed={false} onClick={() => goHome(key)}>{label}</button>
-        ))}
-      </nav>
     </div>
   );
   // 2026-11-26 (his "Page looks not good", a screenshot with five rows of buttons before any content): the
@@ -1643,11 +1631,11 @@ export default function BotPanel() {
       <header className="bot-head">
         <div className="bot-title">
           <Bot size={18} aria-hidden="true" />
-          <h2>{view === "ask" ? "Ask" : "Scorecard"}</h2>
-          <span className="bot-badge">{view === "ask" ? "ASK THE APP" : "REAL PAPER FILLS"}</span>
+          <h2>Ask</h2>
+          <span className="bot-badge">ASK THE APP</span>
         </div>
       </header>
-      {view === "ask" ? <BotChat /> : <BotDesk />}
+      <BotChat />
     </div>
   );
 }

@@ -44,7 +44,21 @@ function view(mode) {
         held: 0, sold: 0, pl: -12, closeReason: "Closed in Webull", sim: { status: "closed", qty: 1, entry: 2.05, pl: 220 } },
     ],
     unsold: [{ entryId: "e1", account: "margin", name: "Margin", ticker: "NVDA", held: 2, text: "NVDA 104 Call: 2 left in Margin. Check Webull." }],
+    // Finished trades (2026-12-02): Your Tickers' tiles and the journal by day.
+    history: [
+      hist({ entryId: "e3", ticker: "TSLA", side: "PUT", strike: 340.5, paid: 2, filled: 1, pl: -12, closeReason: "Closed in Webull",
+        day: "2026-12-01", endedOn: "2026-12-01", openedAt: "2026-12-01T09:45:10-05:00", endedAt: "2026-12-01T11:01:40-05:00" }),
+      hist({ entryId: "e0", ticker: "SPY", side: "CALL", strike: 740, paid: 0.5, filled: 2, pl: 50, closeReason: "Sold at +100%",
+        day: "2026-11-27", endedOn: "2026-11-27", openedAt: "2026-11-27T09:32:00-05:00", endedAt: "2026-11-27T10:20:00-05:00" }),
+      hist({ entryId: "e9", ticker: "LLY", side: "CALL", strike: 900, paid: null, filled: 0, pl: null, status: "cancelled",
+        closeReason: "Refused by Webull", buyMessage: "Insufficient buying power",
+        day: "2026-11-27", endedOn: "2026-11-27", openedAt: "2026-11-27T09:40:00-05:00", endedAt: "2026-11-27T09:40:02-05:00" }),
+    ],
   };
+}
+
+function hist(over) {
+  return { account: "margin", name: "Margin", expiry: "2026-12-05", qty: 1, sold: over.filled || 0, status: "closed", buyMessage: null, ...over };
 }
 
 function fakes() {
@@ -106,6 +120,11 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
 
       // Margin is the default; a tap on Cash sends {mode: "cash"} and Cash stays pressed after the re-read.
       assert.equal(await section.locator(tid("wb-mode-margin")).getAttribute("aria-pressed"), "true");
+      // The account chart trades go to comes first and is marked (his "It choose margin ... why I see cash", 2026-12-02).
+      const order = () => section.locator(".wb-cards > .wb-card").evaluateAll((els) => els.map((el) => el.dataset.testid));
+      assert.deepEqual(await order(), ["wb-account-margin", "wb-account-cash"]);
+      assert.equal(await section.locator(tid("wb-target")).count(), 1);
+      assert.equal((await text(section.locator(`${tid("wb-account-margin")} ${tid("wb-target")}`))), "Chart trades go here");
       await section.locator(tid("wb-mode-cash")).click();
       await page.waitForFunction((sel) => document.querySelector(sel)?.getAttribute("aria-pressed") === "true",
         `${SECTION} ${tid("wb-mode-cash")}`, { timeout: 15_000 });
@@ -115,7 +134,28 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       await page.waitForTimeout(600);
       assert.equal(await section.locator(tid("wb-mode-cash")).getAttribute("aria-pressed"), "true");
       assert.equal(await section.locator(tid("wb-mode-margin")).getAttribute("aria-pressed"), "false");
+      assert.deepEqual(await order(), ["wb-account-cash", "wb-account-margin"]);
+      assert.equal(await section.locator(`${tid("wb-account-cash")} ${tid("wb-target")}`).count(), 1);
+      assert.equal(await section.locator(tid("wb-target")).count(), 1);
       assert.equal(app.writes.length, 1, "the switch tap is the only write");
+
+      // Your Tickers, as on the Ticker trader page (his "See the ticker trade tab ... same page like that", 2026-12-02):
+      // four tiles, then the journal by day, newest first, with Webull's own words for a refused buy.
+      const tickers = section.locator(tid("wb-tickers"));
+      assert.equal(await text(tickers.locator(tid("wb-dash-win"))), "WIN RATE 50% 1 of 2 won");
+      assert.equal(await text(tickers.locator(tid("wb-dash-trades"))), "TRADES 3 2 closed · 1 open");
+      assert.equal(await text(tickers.locator(tid("wb-dash-best"))), "BEST TICKER SPY +$50.00 worst TSLA −$12.00");
+      assert.deepEqual((await tickers.locator(`${tid("wb-day")} .wb-day-head`).allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim()),
+        ["Tue, Dec 1 · −$12.00", "Fri, Nov 27 · +$50.00"]);
+      const rows = tickers.locator(tid("wb-trade"));
+      assert.equal(await rows.count(), 3);
+      const tsla = await text(rows.nth(0));
+      for (const bit of ["TSLA · Put", "340.5 Put · exp Dec 5 · Margin", "Dec 1, 9:45 → 11:01 ET", "Closed in Webull · 1 contract", "−$12.00", "−6%"]) {
+        assert.ok(tsla.includes(bit), `${bit} in ${tsla}`);
+      }
+      const refusedTrade = await text(rows.nth(2));
+      assert.ok(refusedTrade.includes("Refused by Webull · Webull said: Insufficient buying power"), refusedTrade);
+      assert.ok(refusedTrade.includes("$0"), refusedTrade);
 
       assert.equal(await overflowsSideways(page), false);
       assert.deepEqual(app.pageErrors, []);
@@ -123,19 +163,26 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
   });
 }
 
-// 2026-12-02: Ganesh's phone was on Bot -> Trades and the section was not there (it showed on Home only).
+// 2026-12-02: Ganesh's phone was on Bot -> Paper 5 -> Trades and the Webull section was not there; then his
+// "Remove paper trade 3 and 5". The Bot page is the panel row, the title and Webull practice, even when an old
+// saved choice says Trades, and the Paper 3 / Paper 5 numbers are not even read.
 for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
-  e2eTest(`${label}: Webull practice shows on the Trades and Journal sections too, not only Home`, async () => {
-    await withApp({ view: "Bot", ...(viewport ? { viewport } : {}), storage: { ...HOME, "bot.homeSection": "trades" },
+  e2eTest(`${label}: the Bot page is Webull practice only, no Paper 3 / Paper 5, even with Trades remembered`, async () => {
+    await withApp({ view: "Bot", ...(viewport ? { viewport } : {}), storage: { ...HOME, "bot.homeSection": "trades", "bot.deskAccount": "paper5" },
       ...fakes() }, async (app) => {
       const { page } = app;
+      const root = page.locator("[data-testid='bot-view'] [data-testid='bh-root']");
       const section = page.locator(SECTION);
-      await page.locator(`${tid("bh-tab-trades")}[aria-pressed='true']`).waitFor({ timeout: 60_000 });
       await section.locator(tid("wb-account-margin")).waitFor({ timeout: 60_000 });
       assert.ok((await text(section.locator(tid("wb-account-margin")))).includes("$5,062.66"));
-      await page.locator(tid("bh-tab-journal")).click();
-      await page.locator(`${tid("bh-tab-journal")}[aria-pressed='true']`).waitFor({ timeout: 15_000 });
-      assert.equal(await section.locator(tid("wb-account-cash")).count(), 1);
+      assert.ok((await text(section.locator(tid("wb-account-cash")))).includes("$2,010.58"));
+      const words = await text(root);
+      for (const gone of ["Paper 3", "Paper 5", "Rules bot", "AI bot", "Journal", "Learned", "Scorecard"]) {
+        assert.ok(!words.includes(gone), `the Bot page still says ${gone}`);
+      }
+      assert.equal(await root.locator(".bh-sections, [aria-label='Which bot']").count(), 0);
+      assert.deepEqual(await root.locator("[data-testid='bh-panels'] button").allInnerTexts(), ["Bot", "Paper", "Ticker", "Research", "Ask"]);
+      assert.equal(app.reads.filter((r) => r.path === "/api/momx-scanner/bot-desk").length, 0, "Paper 3 / 5 numbers are not read");
       assert.equal(await overflowsSideways(page), false);
       assert.deepEqual(app.writes, []);
       assert.deepEqual(app.pageErrors, []);

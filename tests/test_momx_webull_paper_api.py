@@ -222,6 +222,7 @@ def test_webull_view_shows_both_accounts_and_the_sim_next_to_each_leg(tmp_path, 
     assert [a["name"] for a in view["accounts"]] == ["Cash", "Margin"]
     assert all(a["value"] == 5000.0 for a in view["accounts"])
     assert sorted(leg["name"] for leg in view["legs"]) == ["Cash", "Margin"]
+    assert view["history"] == []          # 2026-12-02: finished trades only; both are still open here
     for leg in view["legs"]:
         assert leg["entryId"] == entry_id
         assert leg["sim"] == {"status": "open", "qty": 3, "entry": 1.1, "pl": -30.0}
@@ -359,3 +360,23 @@ def test_webull_stop_stops_one_entry_and_answers_in_plain_words(tmp_path, monkey
     world.work()
     sells = [o for o in world.places(MARGIN_ID) if o["side"] == "SELL"]
     assert len(sells) == 1 and sells[0]["quantity"] == "3"
+
+
+def test_webull_view_carries_the_pl_journal_from_webull_history(tmp_path, monkeypatch, world):
+    """2026-12-02, "I want journal like Webull": his own GOOGL trade of Nov 30, read from Webull's order
+    history, reaches the page as the margin journal (+$629.70, the same as Webull's P&L page)."""
+    from test_momx_webull_journal_engine import googl_rows
+
+    world.fake.order_history = lambda aid, start, end: [dict(r) for r in googl_rows()] if aid == MARGIN_ID else []
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            api.get(ROUTE + "/webull", headers=ADMIN)              # the page is open: history is read
+            world.work()
+            status, view = api.get(ROUTE + "/webull", headers=ADMIN)
+            denied, _ = api.get(ROUTE + "/webull", headers=USER)
+    assert status == 200 and denied in (401, 403)
+    margin = view["journal"]["accounts"]["margin"]
+    assert [(d["day"], d["pl"]) for d in margin["days"]] == [("2026-11-30", 629.70)]
+    assert margin["trades"][0]["ticker"] == "GOOGL" and margin["trades"][0]["how"] == "Sold"
+    assert view["journal"]["accounts"]["cash"]["days"] == [] and view["journal"]["error"] is None

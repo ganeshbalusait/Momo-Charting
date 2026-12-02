@@ -198,7 +198,7 @@ export default function BotAccounts({ onTradeTicker }) {
   if (!acct) {
     return (
       <div className="bh ba desk" data-testid="bot-accounts">
-        <p className="ba-dim" role="status">{loading ? "Loading the paper accounts…" : "The paper accounts could not be read. The app server did not answer; it is tried again every 30 seconds."}</p>
+        <p className="ba-dim" role="status">{loading ? "Loading the paper accounts…" : doc && doc.accounts ? "No Research or Ticker account yet." : "The paper accounts could not be read. The app server did not answer; it is tried again every 30 seconds."}</p>
       </div>
     );
   }

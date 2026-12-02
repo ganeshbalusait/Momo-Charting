@@ -1,6 +1,7 @@
 // Bot page -> Paper (2026-11-27, frontend/src/BotAccounts.jsx): his "See Webull paper trade page mobile I want
 // same how reset button pnl", "Use this journal for all" and "when I reset new money old journal save with money".
-// One account screen for Paper 3, Paper 5, Research and Ticker: value, day / open / total P&L, money for the
+// 2026-12-02 (his "Remove paper trade 3 and 5"): Research and Ticker only; the server may still send Paper 3 and
+// Paper 5 and the page must not show them. One account screen for Research and Ticker: value, day / open / total P&L, money for the
 // automatic trades, Reset, each account's own journal (the Scorecard's tiles and month calendar) and its past runs.
 //
 // The one read (GET /api/momx-scanner/bot-accounts) is canned and the reset is answered by the spec, so nothing
@@ -42,8 +43,12 @@ const DOC = { ok: true, asOf: "2026-11-27T01:10:00-05:00", order: ["paper3", "pa
     journal: { tiles: tiles(-1591, 8, 0, 8, { redDays: 3 }), days: [{ day: "2026-11-13", pnl: -1300, trades: 4 }] } }),
   paper5: account("paper5", "Paper 5", "paper", { error: "Paper 5 could not be read just now. The other accounts are not affected." }),
   research: RESEARCH,
-  ticker: account("ticker", "Ticker", "simulated"),
+  ticker: account("ticker", "Ticker", "simulated", { value: 8409, free: 8409, totalPnl: -1591,
+    journal: { tiles: tiles(-1591, 8, 0, 8, { redDays: 3 }), days: [{ day: "2026-11-13", pnl: -1300, trades: 4 }] } }),
 } };
+// The same read with the Ticker account failing: one account's trouble does not hide the other.
+const DOC_TICKER_DOWN = { ...DOC, accounts: { ...DOC.accounts,
+  ticker: account("ticker", "Ticker", "simulated", { error: "Ticker could not be read just now. The other accounts are not affected." }) } };
 
 async function openPaper(app) {
   const { page } = app;
@@ -57,23 +62,21 @@ for (const [label, viewport] of [["desktop", undefined], ["phone width", PHONE]]
   const size = viewport ? { viewport } : {};
 
   e2eTest(`${label}: Paper shows each account's value, P&L and money; one account's trouble does not hide the others`, async () => {
-    await withApp({ view: "Bot", storage: { "bot.view": "home" }, ...size, fakeReads: { [READ]: { json: DOC } } }, async (app) => {
+    await withApp({ view: "Bot", storage: { "bot.view": "home", "bot.account": "paper3" }, ...size, fakeReads: { [READ]: { json: DOC_TICKER_DOWN } } }, async (app) => {
       const { page } = app;
       const root = await openPaper(app);
       const panels = page.locator(`[data-testid='bot-view'] ${tid("bh-panels")}`);
-      assert.deepEqual(await texts(panels.locator("button")), ["Bot", "Paper", "Ticker", "Scorecard", "Research", "Ask"]);
+      assert.deepEqual(await texts(panels.locator("button")), ["Bot", "Paper", "Ticker", "Research", "Ask"]);
       assert.deepEqual(await texts(panels.locator("button[aria-pressed='true']")), ["Paper"]);
       assert.deepEqual(await panels.locator("button").evaluateAll((els) => els.filter((el) => el.getBoundingClientRect().width < 44
         || el.getBoundingClientRect().height < 44 || el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent)), [], "every page button fits");
-      assert.deepEqual(await texts(root.locator(".ba-accounts button")), ["Paper 3", "Paper 5", "Research", "Ticker"]);
-      // Paper 3 first: never reset, so no money limit yet and it says so.
-      assert.equal((await root.locator(tid("ba-value-number")).innerText()).trim(), "$8,409.00");
-      assert.equal((await root.locator(tid("ba-started")).innerText()).trim(), "Started with $10,000 on Nov 13 · run 1");
-      assert.match(await root.locator(tid("ba-money")).innerText(), /no limit/);
-      assert.equal(await root.locator(tid("ba-money-change")).count(), 0);
-      // Paper 5 could not be read: the page says so in words and still shows the account.
-      await root.locator(tid("ba-account-paper5")).click();
-      await root.locator(".ba-error", { hasText: "Paper 5 could not be read just now" }).waitFor({ timeout: 15_000 });
+      // The server still sends Paper 3 and Paper 5; the page shows neither, and a remembered Paper 3 falls back to Research.
+      assert.deepEqual(await texts(root.locator(".ba-accounts button")), ["Research", "Ticker"]);
+      assert.equal(await root.locator(`${tid("ba-account-paper3")}, ${tid("ba-account-paper5")}`).count(), 0);
+      assert.ok(!(await root.innerText()).includes("Paper 3") && !(await root.innerText()).includes("Paper 5"));
+      // Ticker could not be read: the page says so in words and still shows the account.
+      await root.locator(tid("ba-account-ticker")).click();
+      await root.locator(".ba-error", { hasText: "Ticker could not be read just now" }).waitFor({ timeout: 15_000 });
       // Research: its own money, its own numbers.
       await root.locator(tid("ba-account-research")).click();
       await root.locator(tid("ba-value-number"), { hasText: "$3,474.00" }).waitFor({ timeout: 15_000 });
@@ -112,8 +115,8 @@ for (const [label, viewport] of [["desktop", undefined], ["phone width", PHONE]]
       assert.equal((await journal.locator(tid("ba-cal-total")).innerText()).replace(/\s+/g, " ").trim(), "Month: +$412 · 5 days traded");
       assert.match(await journal.locator("[data-day='2026-11-19']").innerText(), /\+\$210[\s\S]*3 trades/);
       assert.equal((await journal.locator("[data-day='2026-11-13'] .desk-cal-pnl").count()), 0, "the run before traded Nov 13; this run did not");
-      // Paper 3 has a different journal.
-      await root.locator(tid("ba-account-paper3")).click();
+      // Ticker has a different journal.
+      await root.locator(tid("ba-account-ticker")).click();
       await root.locator(`${tid("ba-journal")} .desk-tile[data-tile='net'] .desk-tile-value`, { hasText: "−$1,591" }).waitFor({ timeout: 15_000 });
       assert.match(await root.locator(`${tid("ba-journal")} [data-day='2026-11-13']`).innerText(), /−\$1\.3k/);
       // Past runs: how many resets, the money of each, and the saved journal of the run before.
@@ -172,15 +175,14 @@ for (const [label, viewport] of [["desktop", undefined], ["phone width", PHONE]]
   });
 
   e2eTest(`${label}: a reset the server refuses changes nothing and says why`, async () => {
-    const fakeWrites = { [RESET]: { status: 409, json: { ok: false, error: "Paper 3 still has open trades. Close them or wait for them to close, then reset." } } };
-    await withApp({ view: "Bot", storage: { "bot.view": "home", "bot.account": "paper3" }, ...size, fakeReads: { [READ]: { json: DOC } }, fakeWrites }, async (app) => {
+    const fakeWrites = { [RESET]: { status: 409, json: { ok: false, error: "Research still has open trades. Close them or wait for them to close, then reset." } } };
+    await withApp({ view: "Bot", storage: { "bot.view": "home", "bot.account": "research" }, ...size, fakeReads: { [READ]: { json: DOC } }, fakeWrites }, async (app) => {
       const root = await openPaper(app);
       await root.locator(tid("ba-reset")).click();
       const sheet = root.locator(tid("ba-reset-sheet"));
       await sheet.locator(".ba-presets button", { hasText: "$3k" }).click();
-      assert.match(await sheet.innerText(), /The Alpaca paper account itself is not changed/);
       await sheet.locator(tid("ba-reset-go")).click();
-      await sheet.locator(".ba-error[role='alert']", { hasText: "Paper 3 still has open trades" }).waitFor({ timeout: 30_000 });
+      await sheet.locator(".ba-error[role='alert']", { hasText: "Research still has open trades" }).waitFor({ timeout: 30_000 });
       assert.equal(await sheet.isVisible(), true, "the sheet stays open so he can try again");
       assert.deepEqual(app.pageErrors, []);
     });

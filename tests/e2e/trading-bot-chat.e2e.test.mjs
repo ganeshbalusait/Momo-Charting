@@ -79,7 +79,7 @@ e2eTest("Ask: a starter question, a typed question and a follow-up each send one
   });
 });
 
-e2eTest("Ask: a refused or failed answer says so plainly, and the tab switches back to the Scorecard", async () => {
+e2eTest("Ask: a refused or failed answer says so plainly, and the tab switches back to the Bot page", async () => {
   const refuse = { "see SPY": { status: 403, json: { error: "admin only" } }, "why was NVDA missed": { status: 500, json: {} } };
   await withApp({ view: "Bot", storage: ASK, fakeWrites: answers(refuse), fakeReads: { [DESK_READ]: { json: { available: false, accounts: {}, limits: {} } } } }, async (app) => {
     const chat = app.page.locator(CHAT);
@@ -91,8 +91,8 @@ e2eTest("Ask: a refused or failed answer says so plainly, and the tab switches b
     await chat.locator("button.chat-send").click();
     await chat.locator("[data-testid='chat-answer']", { hasText: "The app could not answer that. Nothing was changed." }).waitFor({ timeout: 15_000 });
     assert.deepEqual(await texts(chat.locator(".chat-kind")), ["Could not answer", "Could not answer"]);
-    await app.page.locator("[data-testid='bh-panels'] button", { hasText: "Scorecard" }).click();
-    await app.page.locator("[data-testid='bot-desk']").waitFor({ timeout: 15_000 });
+    await app.page.locator("[data-testid='bh-panels'] [data-testid='bh-panel-bot']").click();
+    await app.page.locator("[data-testid='bot-view'] [data-testid='bh-root']").waitFor({ timeout: 15_000 });
     assert.equal(await app.page.locator(CHAT).count(), 0);
     assert.deepEqual(app.pageErrors, []);
   });

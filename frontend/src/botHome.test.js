@@ -529,8 +529,9 @@ test("the Bot opens on the home page; an older page remembered from before it ex
   assert.equal(HOME_SEEN_KEY, "bot.homeSeen");
   // First visit after the home page shipped: home, whatever was remembered.
   for (const stored of ["desk", "research", "ask", "home", null, undefined, "", "nonsense"]) assert.equal(botLanding(stored, null), "home", String(stored));
-  // Later visits: a page asked for by name is honoured; anything else is home.
-  assert.equal(botLanding("desk", "1"), "desk");
+  // Later visits: a page asked for by name is honoured; anything else is home. The Scorecard ("desk") judged only
+  // Paper 3 and Paper 5, which left the app 2026-12-02, so a remembered Scorecard opens the Bot page.
+  assert.equal(botLanding("desk", "1"), "home");
   assert.equal(botLanding("research", "1"), "research");
   assert.equal(botLanding("ask", "1"), "ask");
   for (const stored of ["home", null, "", "nonsense"]) assert.equal(botLanding(stored, "1"), "home", String(stored));
@@ -544,17 +545,18 @@ test("the Bot opens on the home page; an older page remembered from before it ex
 
 test("the panel row: six pages with Paper second, the one showing lit, and no More tab (2026-11-25, Paper 2026-11-27)", async () => {
   const { BOT_PANELS, HOME_KEPT_SECTIONS, botMoreTarget, botPanelCurrent, readHomeSection } = await import("./botHome.js");
-  assert.deepEqual(BOT_PANELS.map(([key, label]) => `${key}:${label}`), ["bot:Bot", "accounts:Paper", "ticker:Ticker", "scorecard:Scorecard", "research:Research", "ask:Ask"]);
+  // 2026-12-02: no Scorecard (Paper 3 and Paper 5 only).
+  assert.deepEqual(BOT_PANELS.map(([key, label]) => `${key}:${label}`), ["bot:Bot", "accounts:Paper", "ticker:Ticker", "research:Research", "ask:Ask"]);
   assert.deepEqual(HOME_KEPT_SECTIONS, HOME_SECTIONS.map(([key]) => key));
   assert.equal(readHomeSection("more"), "home");
   assert.equal(botPanelCurrent("home", true), "bot");
-  assert.equal(botPanelCurrent("desk", true), "scorecard");
+  assert.equal(botPanelCurrent("desk", true), "bot");   // the Scorecard left 2026-12-02; a "desk" link shows the Bot page
   assert.equal(botPanelCurrent("accounts", true), "accounts");
   assert.equal(botPanelCurrent("ask", false), "ask");
   assert.equal(botPanelCurrent("research", true), "ticker");
   assert.equal(botPanelCurrent("research", false), "research");
   // Every panel but Bot opens through the same targets as the More rows.
-  assert.deepEqual(BOT_PANELS.slice(1).map(([key]) => botMoreTarget(key).view), ["accounts", "research", "desk", "research", "ask"]);
+  assert.deepEqual(BOT_PANELS.slice(1).map(([key]) => botMoreTarget(key).view), ["accounts", "research", "research", "ask"]);
 });
 
 test("a tab tapped on an older page opens the home page on that section (2026-11-25)", async () => {
@@ -588,7 +590,9 @@ test("the older Bot pages have one way around: no second page switch, no BOT wor
     }
   }
   const panel = readFileSync(new URL("./BotPanel.jsx", import.meta.url), "utf8");
-  for (const title of ["<h2>Research</h2>", '"Ask" : "Scorecard"']) assert.ok(panel.includes(title), title);
+  for (const title of ["<h2>Research</h2>", "<h2>Ask</h2>"]) assert.ok(panel.includes(title), title);
+  // 2026-12-02: the Paper 3 / Paper 5 Scorecard and the Home / Journal / Trades row are gone from the Bot pages.
+  for (const gone of ["<BotDesk", 'data-testid={"bh-go-"', '"Scorecard"']) assert.ok(!panel.includes(gone), gone);
   assert.ok(readFileSync(new URL("./TickerTrader.jsx", import.meta.url), "utf8").includes("<h2>Ticker trader</h2>"));
 });
 

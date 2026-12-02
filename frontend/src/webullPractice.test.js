@@ -212,3 +212,84 @@ test("Stop names every account the entry went to", () => {
   const otherEnded = { legs: [{ ...VIEW.legs[0] }, { ...VIEW.legs[0], account: "cash", name: "Cash", status: "closed" }] };
   assert.equal(legRows(otherEnded)[0].stopLabel, "Stop");
 });
+
+// 2026-12-02 (his "It choose margin account but why I see cash account details?"): both cards stay (he asked for both
+// accounts in sync), but the account the switch sends chart trades to comes first and says so.
+test("the account chart trades go to comes first and is marked; Off marks none and keeps Webull's order", async () => {
+  const { tradeCards, TARGET_TEXT } = await import("./webullPractice.js");
+  const cash = { key: "cash", name: "Cash" };
+  const margin = { key: "margin", name: "Margin" };
+  const keys = (cards) => cards.map((c) => `${c.account.key}:${c.target ? "target" : "-"}`);
+  assert.equal(TARGET_TEXT, "Chart trades go here");
+  assert.deepEqual(keys(tradeCards([cash, margin], "margin")), ["margin:target", "cash:-"]);
+  assert.deepEqual(keys(tradeCards([cash, margin], "cash")), ["cash:target", "margin:-"]);
+  assert.deepEqual(keys(tradeCards([cash, margin], "both")), ["cash:target", "margin:target"]);
+  assert.deepEqual(keys(tradeCards([cash, margin], "off")), ["cash:-", "margin:-"]);
+  assert.deepEqual(keys(tradeCards([cash, margin], "nonsense")), ["cash:-", "margin:-"]);
+  assert.deepEqual(keys(tradeCards([margin], "cash")), ["margin:-"]);
+  assert.deepEqual(tradeCards(null, "margin"), []);
+});
+
+// 2026-12-02 (his "See the ticker trade tab, same thing I want same page like that ... journal, ticker boxes, trade
+// activities"): the Webull page's Your Tickers tiles and journal, from the finished trades (history) and today's open ones.
+const H = (over) => ({ entryId: "e1", account: "margin", name: "Margin", ticker: "TSLA", side: "PUT", strike: 405, expiry: "2026-12-02",
+  day: "2026-12-01", openedAt: "2026-12-01T09:45:10-05:00", endedOn: "2026-12-01", endedAt: "2026-12-01T11:01:40-05:00",
+  qty: 1, filled: 1, paid: 1.6, sold: 1, pl: -81, status: "closed", closeReason: "Sold at the trail", buyMessage: null, ...over });
+
+test("a finished Webull trade reads like a Ticker trader row: ticker and side, contract and account, times, money and percent", async () => {
+  const { webullTradeRow } = await import("./webullPractice.js");
+  const r = webullTradeRow(H());
+  assert.equal(r.title, "TSLA · Put");
+  assert.equal(r.contract, "405 Put · exp Dec 2 · Margin");
+  assert.equal(r.when, "Dec 1, 9:45 → 11:01 ET");
+  assert.equal(r.money, "−$81.00");
+  assert.equal(r.pct, "−51%");                                 // 81 of the 160 paid
+  assert.equal(r.tone, "is-down");
+  assert.equal(r.reason, "Sold at the trail · 1 contract");
+  assert.equal(r.notBought, false);
+  const refused = webullTradeRow(H({ filled: 0, paid: null, pl: null, status: "cancelled", closeReason: "Refused by Webull",
+    buyMessage: "Insufficient buying power", endedAt: "2026-12-01T09:45:12-05:00" }));
+  assert.equal(refused.notBought, true);
+  assert.equal(refused.money, "$0");
+  assert.equal(refused.pct, "");
+  assert.equal(refused.reason, "Refused by Webull · Webull said: Insufficient buying power");
+  const up = webullTradeRow(H({ ticker: "SPY", side: "CALL", strike: 740.5, filled: 2, paid: 0.5, pl: 30, closeReason: "Sold at +100%" }));
+  assert.equal(up.contract, "740.5 Call · exp Dec 2 · Margin");
+  assert.equal(up.pct, "+30%");
+  assert.equal(up.reason, "Sold at +100% · 2 contracts");
+});
+
+test("Your Tickers tiles: today, win rate, trades and best ticker from Webull trades; not-filled buys are not trades", async () => {
+  const { webullDashboard } = await import("./webullPractice.js");
+  const view = {
+    history: [
+      H({ entryId: "a", ticker: "TSLA", pl: -81, endedOn: "2026-12-02", day: "2026-12-02" }),
+      H({ entryId: "b", ticker: "SPY", pl: 5, endedOn: "2026-12-01" }),
+      H({ entryId: "c", ticker: "AVGO", pl: -183, endedOn: "2026-11-28", day: "2026-11-28" }),
+      H({ entryId: "d", ticker: "LLY", filled: 0, paid: null, pl: null, status: "cancelled", closeReason: "Not filled" }),
+    ],
+    legs: [{ entryId: "o1", account: "margin", ticker: "APP", side: "CALL", status: "open", filled: 2, held: 2, paid: 1.5, mark: 1.2, pl: null }],
+  };
+  const d = webullDashboard(view, "2026-12-02");
+  assert.deepEqual(d.today, { text: "−$141.00", tone: "is-down", note: "−$60.00 in 1 open" });   // −81 closed today, −60 open
+  assert.deepEqual(d.winRate, { text: "33%", tone: "", note: "1 of 3 won" });
+  assert.deepEqual(d.trades, { text: "4", tone: "", note: "3 closed · 1 open" });
+  assert.deepEqual(d.best, { text: "SPY +$5.00", tone: "is-up", note: "worst AVGO −$183.00" });
+  const empty = webullDashboard({ history: [], legs: [] }, "2026-12-02");
+  assert.deepEqual(empty.winRate, { text: "–", tone: "", note: "no closed trades" });
+  assert.deepEqual(empty.best, { text: "–", tone: "", note: "" });
+  assert.equal(empty.today.note, "nothing open");
+});
+
+test("the journal groups finished trades by day, newest first, each day with its total", async () => {
+  const { webullJournal } = await import("./webullPractice.js");
+  const days = webullJournal({ history: [
+    H({ entryId: "a", pl: -112, endedOn: "2026-11-17", endedAt: "2026-11-17T09:50:00-05:00" }),
+    H({ entryId: "b", pl: -100, endedOn: "2026-11-16", endedAt: "2026-11-16T13:50:00-05:00" }),
+    H({ entryId: "c", pl: -7, endedOn: "2026-11-16", endedAt: "2026-11-16T10:00:00-05:00" }),
+    H({ entryId: "d", filled: 0, paid: null, pl: null, status: "cancelled", closeReason: "Not filled", endedOn: "2026-11-16" }),
+  ] });
+  assert.deepEqual(days.map((d) => [d.label, d.total, d.tone, d.rows.length]), [
+    ["Tue, Nov 17", "−$112.00", "is-down", 1], ["Mon, Nov 16", "−$107.00", "is-down", 3]]);
+  assert.equal(webullJournal({}).length, 0);
+});

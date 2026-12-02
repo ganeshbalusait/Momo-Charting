@@ -100,7 +100,7 @@ e2eTest("Research shows All trades only: no News trade or AI pick, and an old sa
   });
 });
 
-e2eTest("the Level strategy select shows for All trades on both boards (bear Level puts, 2026-11-05) and hides for a paper account", async () => {
+e2eTest("the Level strategy select shows for All trades on both boards (bear Level puts, 2026-11-05)", async () => {
   await withApp({ view: "Bot", fakeReads: canned() }, async (app) => {
     await openBot(app);
     const level = app.page.locator("select.bot-paper-select[aria-label='Level strategy']");
@@ -110,8 +110,9 @@ e2eTest("the Level strategy select shows for All trades on both boards (bear Lev
     await level.waitFor({ state: "visible", timeout: 10_000 });
     await group(app.page, "Board").locator("button", { hasText: "BULL · calls" }).click();
     await level.waitFor({ state: "visible", timeout: 10_000 });
-    await app.page.locator("select.bot-paper-select[aria-label='Alpaca paper account']").selectOption("paper3");
-    await level.waitFor({ state: "detached", timeout: 10_000 });
+    // 2026-12-02: the Paper 3 / Paper 5 drop-down is gone from Research.
+    assert.equal(await app.page.locator("select.bot-paper-select[aria-label='Alpaca paper account']").count(), 0);
+    assert.equal(await app.page.locator(".bot-page h3", { hasText: /^Paper [35]/ }).count(), 0);
     assert.deepEqual(app.pageErrors, []);
   });
 });

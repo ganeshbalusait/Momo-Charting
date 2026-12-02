@@ -11,7 +11,8 @@ export const ACCOUNTS_RESET_URL = "/api/momx-scanner/bot-accounts/reset";
 export const ACCOUNTS_MONEY_URL = "/api/momx-scanner/bot-accounts/money";
 export const ACCOUNT_KEY = "bot.account";            // which account was showing
 export const ACCOUNT_TAB_KEY = "bot.accountTab";     // which list was showing
-export const ACCOUNT_ORDER = ["paper3", "paper5", "research", "ticker"];
+// 2026-12-02 (his "Remove paper trade 3 and 5"): Paper 3 and Paper 5 are not shown, even when the server sends them.
+export const ACCOUNT_ORDER = ["research", "ticker"];
 export const ACCOUNT_TABS = [["positions", "Positions"], ["orders", "Orders"], ["journal", "Journal"], ["runs", "Past runs"]];
 export const MONEY_PRESETS = [2000, 3000, 5000, 10000];
 export const MONEY_MIN = 500;
@@ -54,7 +55,7 @@ export function pickAccount(doc, stored) {
 export function accountOrder(doc) {
   const have = (doc && doc.accounts) || {};
   const order = Array.isArray(doc && doc.order) && doc.order.length ? doc.order : ACCOUNT_ORDER;
-  return order.filter((key) => have[key]);
+  return order.filter((key) => have[key] && ACCOUNT_ORDER.includes(key));
 }
 
 export function pickTab(stored) {

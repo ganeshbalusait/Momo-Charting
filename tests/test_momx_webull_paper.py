@@ -2010,3 +2010,51 @@ def test_an_unconfirmed_order_at_358_is_in_the_red_banner_and_alert(tmp_path):
     assert [u["entryId"] for u in view["unsold"]] == ["e1"]
     assert "did not confirm" in view["unsold"][0]["text"]
     assert alerts and "did not confirm" in alerts[-1][1]
+
+
+# 2026-12-02 (his "See the ticker trade tab, same thing I want same page like that ... journal, ticker boxes, trade
+# activities"): finished Webull trades are kept 90 days and sent as "history" for the page's journal and ticker tiles.
+def test_a_finished_trade_is_in_the_history_with_its_times_and_result_and_survives_a_restart(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    fake.pos[MARGIN_ID][SYM] = 0
+    fake.outside[MARGIN_ID].append({"id": "his-1", "symbol": SYM, "side": "SELL", "qty": 3, "status": "FILLED",
+                                    "filled": 3, "price": 1.40, "at": "2026-12-01 10:00:05"})
+    tick(eng, clock)
+    tick(eng, clock, 10)
+    assert leg_of(eng)["status"] == "closed"
+    view = eng.view()
+    assert len(view["history"]) == 1
+    row = view["history"][0]
+    assert (row["entryId"], row["account"], row["name"], row["ticker"], row["side"], row["strike"]) == \
+        ("e1", "margin", "Margin", "NVDA", "CALL", 104)
+    assert (row["status"], row["closeReason"], row["filled"], row["paid"], row["pl"]) == ("closed", "Closed in Webull", 3, 1.0, 120.0)
+    assert row["expiry"] == "2026-11-20" and row["day"] == "2026-12-01" and row["endedOn"] == "2026-12-01"
+    assert row["openedAt"].startswith("2026-12-01T10:00") and row["endedAt"].startswith("2026-12-01T10:00")
+    assert "events" not in row and "exit" not in row and "buy" not in row     # a short row, not the whole record
+    assert "buyMessage" in row                                               # Webull's words when it refused the buy
+    # The next day it is no longer in "legs" (today's trades) but still in the history, after a restart too.
+    clock.now = clock.now + timedelta(days=1)
+    again = wp.WebullPaper(tmp_path, client=fake, quotes_fetch=quotes, alert=lambda t, b: None, clock=clock)
+    view = again.view()
+    assert view["legs"] == []
+    assert [r["entryId"] for r in view["history"]] == ["e1"]
+
+
+def test_finished_trades_are_kept_90_days_then_dropped(tmp_path):
+    assert wp.KEEP_DAYS == 90
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    fake.pos[MARGIN_ID][SYM] = 0
+    fake.outside[MARGIN_ID].append({"id": "his-1", "symbol": SYM, "side": "SELL", "qty": 3, "status": "FILLED",
+                                    "filled": 3, "price": 0.80, "at": "2026-12-01 10:00:05"})
+    tick(eng, clock)
+    tick(eng, clock, 10)
+    assert eng.view()["history"][0]["status"] == "closed"
+    clock.now = clock.now + timedelta(days=90)
+    assert len(wp.WebullPaper(tmp_path, client=fake, clock=clock).view()["history"]) == 1
+    clock.now = clock.now + timedelta(days=1)
+    assert wp.WebullPaper(tmp_path, client=fake, clock=clock).view()["history"] == []
+
+
+def test_an_active_trade_is_not_in_the_history(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    assert eng.view()["history"] == []

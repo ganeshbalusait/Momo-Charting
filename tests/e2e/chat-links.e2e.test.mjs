@@ -402,7 +402,9 @@ e2eTest("the owner's Bot link opens the part it names, whether or not the page i
     await ask(page, "go");
     await follow(page, "Desk");
     const switcher = "[data-testid='bh-panels'] button";
-    await page.locator(`${switcher}[aria-pressed='true']`, { hasText: "Scorecard" }).waitFor({ timeout: 60_000 });
+    // A Scorecard ("desk") link opens the Bot page since the Scorecard left with Paper 3 / Paper 5 (2026-12-02).
+    await page.locator(`${switcher}[aria-pressed='true']`, { hasText: "Bot" }).waitFor({ timeout: 60_000 });
+    await page.locator("[data-testid='bot-view'] [data-testid='webull-practice']").waitFor({ timeout: 60_000 });
     await follow(page, "Research");
     await page.locator(`${switcher}[aria-pressed='true']`, { hasText: "Research" }).waitFor({ timeout: 15_000 });
     assert.deepEqual(app.pageErrors, []);

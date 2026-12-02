@@ -7,8 +7,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   NO_KEYS_TEXT, WEBULL_DEFAULT_MODE, WEBULL_MODES, WEBULL_MODE_URL, WEBULL_STOP_URL, WEBULL_URL, accountTiles, asOfText, legRows,
-  modeFailText, orderRows, stopFailText, positionRows, readFailText, unsoldBanner, webullPollMs,
+  modeFailText, orderRows, TARGET_TEXT, tradeCards, webullDashboard, webullJournal, stopFailText, positionRows, readFailText, unsoldBanner, webullPollMs,
 } from "./webullPractice.js";
+import "./tickerTrader.css";   // 2026-12-02: the same boxes as the Ticker trader page
 import "./webullPractice.css";
 
 async function readJson(res) {
@@ -68,21 +69,22 @@ function useWebull() {
   }) };
 }
 
-function AccountCard({ account }) {
+function AccountCard({ account, target }) {
   const tiles = accountTiles(account);
   const positions = positionRows(account);
   const asOf = asOfText(account.asOf);
   return (
-    <div className="bh-card wb-card" data-testid={"wb-account-" + account.key}>
-      <div className="wb-card-head">
-        <h3>{account.name}{account.idTail ? <span className="bh-mute wb-tail"> ···{account.idTail}</span> : null}</h3>
-        {asOf ? <span className="bh-mute bh-num" data-testid="wb-asof">{asOf}</span> : null}
+    <div className={"tt-card wb-card" + (target ? " is-target" : "")} data-testid={"wb-account-" + account.key}>
+      <div className="tt-card-head wb-card-head">
+        <h4>{String(account.name || "").toUpperCase()}{account.idTail ? <span className="wb-tail"> ···{account.idTail}</span> : null}</h4>
+        {target ? <span className="bh-pill wb-target" data-testid="wb-target">{TARGET_TEXT}</span> : null}
+        {asOf ? <span className="tt-dim" data-testid="wb-asof">{asOf}</span> : null}
       </div>
       <div className="wb-tiles">
         {tiles.map((t) => (
-          <div className={"wb-tile" + (t.key === "value" ? " is-main" : "")} key={t.key} data-tile={t.key}>
-            <span className="wb-tile-label">{t.label}</span>
-            <b className={"bh-num " + t.tone}>{t.value}</b>
+          <div className={"tt-tile wb-tile" + (t.key === "value" ? " is-main" : "")} key={t.key} data-tile={t.key}>
+            <span>{t.label.toUpperCase()}</span>
+            <b className={t.tone}>{t.value}</b>
           </div>
         ))}
       </div>
@@ -100,9 +102,58 @@ function AccountCard({ account }) {
             </div>
           ))}
         </div>
-      ) : <p className="bh-mute">No positions.</p>}
+      ) : <p className="tt-why">No positions.</p>}
     </div>
   );
+}
+
+/** Your Tickers (2026-12-02, his "See the ticker trade tab, same thing I want same page like that"): the Ticker
+ *  trader's four tiles, then the journal: every finished Webull trade by day, newest first. */
+function YourTickers({ view }) {
+  const today = /^\d{4}-\d{2}-\d{2}/.test(String(view?.asOf || "")) ? String(view.asOf).slice(0, 10) : etToday();
+  const d = webullDashboard(view, today);
+  const days = webullJournal(view);
+  const tile = (key, label, item) => (
+    <div className="tt-tile" data-testid={`wb-dash-${key}`}>
+      <span>{label}</span><b className={item.tone || ""}>{item.text}</b>{item.note ? <small className="tt-dim">{item.note}</small> : null}
+    </div>
+  );
+  return (
+    <div className="tt-card" data-testid="wb-tickers">
+      <div className="tt-card-head"><h4>YOUR TICKERS</h4><span className="tt-dim">{d.trades.text === "0" ? "" : `${d.trades.text} trades`}</span></div>
+      <div className="tt-dash">
+        {tile("today", "TODAY", d.today)}
+        {tile("win", "WIN RATE", d.winRate)}
+        {tile("trades", "TRADES", d.trades)}
+        {tile("best", "BEST TICKER", d.best)}
+      </div>
+      {!days.length ? <span className="tt-why" data-testid="wb-journal-empty">No finished Webull trades yet. They show here, by day, after a chart Entry trade ends.</span> : null}
+      {days.map((day) => (
+        <div className="wb-day" key={day.day} data-testid="wb-day">
+          <h5 className="wb-day-head">{day.label} · <span className={day.tone}>{day.total}</span></h5>
+          <div className="tt-grid">
+            {day.rows.map((r) => (
+              <div className="tt-row" key={r.key} data-testid="wb-trade">
+                <span className="tt-row-main">
+                  <b>{r.title}</b>
+                  <span className="tt-row-trade"><em>{r.contract}</em><em>{r.when}</em></span>
+                  <small>{r.reason}</small>
+                </span>
+                <span className="tt-row-right">
+                  <span className={"tt-row-money " + r.tone}>{r.money}{r.pct ? <small className="tt-row-pct">{r.pct}</small> : null}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** "YYYY-MM-DD" on the ET clock. */
+function etToday() {
+  try { return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date()); } catch { return ""; }
 }
 
 export default function WebullPractice() {
@@ -150,7 +201,7 @@ export default function WebullPractice() {
   };
 
   return (
-    <section className="wb" data-testid="webull-practice" aria-label="Webull practice">
+    <section className="wb tt" data-testid="webull-practice" aria-label="Webull practice">
       <div className="wb-head">
         <h3>Webull practice</h3>
         {failed ? <span className="wb-fail" data-testid="wb-read-error" role="status">{failed}</span> : null}
@@ -180,14 +231,14 @@ export default function WebullPractice() {
         <>
           {otherError ? <p className="wb-note" data-testid="wb-error">{otherError}</p> : null}
           <div className="wb-cards">
-            {accounts.map((a) => <AccountCard key={a.key} account={a} />)}
+            {tradeCards(accounts, mode).map(({ account: a, target }) => <AccountCard key={a.key} account={a} target={target} />)}
           </div>
         </>
       )}
 
       {legs.length ? (
-        <>
-          <h4 className="wb-h4">Trades from the app</h4>
+        <div className="tt-card" data-testid="wb-today">
+          <div className="tt-card-head"><h4>TODAY'S TRADES</h4><span className="tt-dim">{legs.length}</span></div>
           <div className="bh-rows">
             {legs.map((l) => (
               <div className="bh-row wb-row" key={l.key} data-testid="wb-leg">
@@ -212,12 +263,14 @@ export default function WebullPractice() {
               </div>
             ))}
           </div>
-        </>
+        </div>
       ) : null}
 
+      {view && !noKeys ? <YourTickers view={view} /> : null}
+
       {orders.length ? (
-        <>
-          <h4 className="wb-h4">Today's orders</h4>
+        <div className="tt-card" data-testid="wb-orders">
+          <div className="tt-card-head"><h4>TODAY'S ORDERS</h4><span className="tt-dim">{orders.length}</span></div>
           <div className="bh-rows">
             {orders.map((o) => (
               <div className="bh-row wb-row" key={o.key} data-testid="wb-order">
@@ -230,7 +283,7 @@ export default function WebullPractice() {
               </div>
             ))}
           </div>
-        </>
+        </div>
       ) : null}
     </section>
   );

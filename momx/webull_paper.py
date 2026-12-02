@@ -19,12 +19,12 @@ import re
 import sys
 import threading
 import time
-from datetime import datetime, time as dtime, timedelta, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 from zoneinfo import ZoneInfo
 
-from momx import runner_exit, ticker_journal
+from momx import runner_exit, ticker_journal, webull_pnl
 from momx.ticker_trader import _default_quotes, fresh
 
 log = logging.getLogger(__name__)
@@ -263,6 +263,16 @@ def _day_bounds(day: str) -> tuple[str, str]:
             end.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") + ".999Z")
 
 
+def _windows(start_day: str, end_day: str) -> list[tuple[str, str]]:
+    """start..end (ET days, both included) in JOURNAL_WINDOW_DAYS steps."""
+    start, end, out = date.fromisoformat(start_day), date.fromisoformat(end_day), []
+    while start <= end:
+        stop = min(end, start + timedelta(days=JOURNAL_WINDOW_DAYS - 1))
+        out.append((start.isoformat(), stop.isoformat()))
+        start = stop + timedelta(days=1)
+    return out
+
+
 def _next_day(day: str) -> str:
     """The practice server refuses start_date == end_date on the older history call."""
     return (datetime.fromisoformat(str(day)[:10]) + timedelta(days=1)).date().isoformat()
@@ -403,6 +413,17 @@ class SandboxClient:
                 account_id, page_size=PAGE_SIZE, last_client_order_id=last)))
         return [read_order(r) for r in rows if isinstance(r, Mapping)]
 
+    def order_history(self, account_id: str, start_day: str, end_day: str) -> list[dict]:
+        """Every order from start_day to end_day (ET days, both included), each with Webull's fees: the P&L journal."""
+        start, end = _day_bounds(start_day)[0], _day_bounds(end_day)[1]
+        rows = self._newer_or_older(
+            lambda: self._keyed_pages("history", lambda key: self._trade.order_v3.list_order_history(
+                account_id, start_time=start, end_time=end, pagination_key=key)),
+            lambda: self._pages("history", lambda last: self._trade.order_v3.get_order_history(
+                account_id, page_size=PAGE_SIZE, start_date=start_day, end_date=_next_day(end_day),
+                last_client_order_id=last)))
+        return [{**read_order(r), "fees": webull_pnl.fees_of(r)} for r in rows if isinstance(r, Mapping)]
+
     def today_orders(self, account_id: str, day: str) -> list[dict]:
         """Every order of that day (yyyy-MM-dd, an ET day), open or done."""
         start, end = _day_bounds(day)
@@ -452,8 +473,17 @@ ALERT_RETRY_SECONDS = 60.0   # a 3:58 PM push that failed is tried again after t
 DAY_ENDED = "Not sent: day ended"
 OPEN_AT, SELL_OFF_AT, ALERT_AT, CLOSE_AT = dtime(9, 30), dtime(15, 50), dtime(15, 58), dtime(16, 0)
 DONE = frozenset({"FILLED", "CANCELLED", "REJECTED", "FAILED", "EXPIRED", "REFUSED"})
-KEEP_DAYS = 5                # finished legs kept in state.json this many days
+KEEP_DAYS = 90               # finished legs kept in state.json this many days (2026-12-02: 5 -> 90 for the journal)
+HISTORY_MAX = 500            # finished legs sent to the page as "history", newest first
+HISTORY_FIELDS = ("entryId", "account", "name", "ticker", "side", "strike", "expiry", "contract", "day",
+                  "openedAt", "endedOn", "endedAt", "qty", "filled", "paid", "sold", "pl", "status", "closeReason")
 MAX_EVENTS = 80
+# The P&L journal (2026-12-02, "I want journal like Webull"): Webull's own order history, kept in JOURNAL_FILE.
+JOURNAL_FILE = "journal.json"
+JOURNAL_START = "2026-01-01"  # first orders: Cash 2026-07-31, Margin 2026-10-23 (read 2026-12-02)
+JOURNAL_WINDOW_DAYS = 30      # one history read covers at most this many days
+JOURNAL_OVERLAP_DAYS = 3      # later reads go back this far before the last day read (late fills, his own trades)
+JOURNAL_SECONDS = 120.0       # history is read again at most this often, and only while the Bot page is open
 _ROW_KEYS = ("orders", "data", "items", "list", "positions", "holdings", "records")
 
 
@@ -655,6 +685,10 @@ class WebullPaper:
         self._refreshed_at: float | None = None
         self._samples = ticker_journal.read_json(self.directory / SAMPLES_FILE, {})
         self._legs: list[dict] = self._load()
+        doc = ticker_journal.read_json(self.directory / JOURNAL_FILE, {})
+        self._history: dict = doc.get("accounts") if isinstance(doc, dict) and isinstance(doc.get("accounts"), dict) else {}
+        self._history_read_at: float | None = None
+        self._history_error: str | None = None
 
     # ---- files ----------------------------------------------------------------------------------
     def _load(self) -> list[dict]:
@@ -916,6 +950,7 @@ class WebullPaper:
             today: dict[str, list | None] = {}
             if refresh:
                 self._refresh(client, ids, positions, today, now)
+                self._read_history(client, ids, now)
             details = []
             for leg in busy:
                 aid = leg.get("accountId")
@@ -1253,6 +1288,67 @@ class WebullPaper:
         with self._lock:
             self._cards.update(cards)
             self._refreshed_at = now.timestamp()
+
+    def _read_history(self, client: Any, ids: Mapping, now: datetime) -> None:
+        """The P&L journal's orders: the first time from JOURNAL_START, then from JOURNAL_OVERLAP_DAYS before
+        the last day read; at most every JOURNAL_SECONDS and only while the Bot page is open. A failed read
+        keeps what was read before and is shown on the page."""
+        fetch = getattr(client, "order_history", None)
+        ts = now.timestamp()
+        looking = self._viewed_at is not None and ts - self._viewed_at <= VIEW_SECONDS
+        if fetch is None or not looking:
+            return
+        if self._history_read_at is not None and ts - self._history_read_at < JOURNAL_SECONDS - 0.5:
+            return
+        self._history_read_at = ts
+        today = now.date().isoformat()
+        got: dict[str, list] = {}
+        errors = []
+        for key, _cls, name in ACCOUNTS:
+            aid = ids.get(key)
+            if not aid:
+                continue
+            with self._lock:
+                last = (self._history.get(key) or {}).get("readThrough")
+            start = (date.fromisoformat(last) - timedelta(days=JOURNAL_OVERLAP_DAYS)).isoformat() if last else JOURNAL_START
+            rows: list = []
+            try:
+                for a, b in _windows(start, today):
+                    rows.extend(fetch(aid, a, b))
+            except WebullError as exc:
+                errors.append(f"{name}: {exc}")
+                continue
+            got[key] = rows
+        with self._lock:
+            for key, rows in got.items():
+                acct = self._history.setdefault(key, {"orders": {}, "readThrough": None})
+                for row in rows:
+                    if isinstance(row, Mapping):
+                        oid = row.get("id") or f"{row.get('symbol')}|{row.get('side')}|{row.get('at')}"
+                        acct["orders"][str(oid)] = dict(row)
+                acct["readThrough"] = today
+            self._history_error = ("Could not read Webull's order history just now (" + "; ".join(errors) + ")."
+                                   if errors else None)
+            doc = copy.deepcopy({"accounts": self._history})
+        if got:
+            try:
+                ticker_journal.write_json(self.directory / JOURNAL_FILE, doc)
+            except OSError:
+                pass
+
+    def _journal_view(self, today: str) -> dict:
+        """Per account: webull_pnl.journal of the kept orders, plus readThrough and since (first day with a fill)."""
+        accounts = {}
+        for key, _cls, _name in ACCOUNTS:
+            acct = self._history.get(key) or {}
+            orders = list((acct.get("orders") or {}).values())
+            held = {p.get("symbol") for p in (self._cards.get(key) or {}).get("positions") or [] if p.get("symbol")}
+            j = webull_pnl.journal(orders, today=today, held=held)
+            days = [d["day"] for d in j["days"]] + [t["openedAt"][:10] for t in j["trades"] + j["open"]]
+            accounts[key] = {**j, "readThrough": acct.get("readThrough"), "since": min(days) if days else None}
+        return {"accounts": accounts, "error": self._history_error,
+                "asOf": datetime.fromtimestamp(self._history_read_at, ET).isoformat(timespec="seconds")
+                if self._history_read_at else None}
 
     def _apply(self, leg: dict, order: dict, reply: Mapping, now: datetime) -> None:
         """One order as Webull sees it: new fills, and how it ended."""
@@ -1652,7 +1748,9 @@ class WebullPaper:
         if status in ("closed", "cancelled") and not leg.get("closeReason"):
             leg["closeReason"] = leg.get("reason") or ("Sold" if status == "closed" else "Not filled")
         if status in ("closed", "cancelled") and not leg.get("endedOn"):
-            leg["endedOn"] = (now or self._clock()).astimezone(ET).date().isoformat()
+            ended = (now or self._clock()).astimezone(ET)
+            leg["endedOn"] = ended.date().isoformat()
+            leg["endedAt"] = ended.isoformat(timespec="seconds")
 
     # ---- the screen -----------------------------------------------------------------------------
     def _blank_card(self, key: str, name: str) -> dict:
@@ -1692,6 +1790,12 @@ class WebullPaper:
                 row["trailStop"] = runner_exit.trail_stop(leg["exit"], leg["paid"]) if leg["paid"] else None
                 row["sim"] = (sims or {}).get(leg["entryId"])
                 legs.append(row)
+            # Finished trades of the last KEEP_DAYS, short rows, newest first: the page's journal and ticker tiles.
+            done = [leg for leg in self._legs if not _active(leg)]
+            done.sort(key=lambda l: (str(l.get("endedAt") or l.get("endedOn") or l.get("day") or ""),
+                                     str(l.get("openedAt") or "")), reverse=True)
+            history = [{**{k: copy.deepcopy(leg.get(k)) for k in HISTORY_FIELDS},
+                        "buyMessage": (leg.get("buy") or {}).get("message")} for leg in done[:HISTORY_MAX]]
             late = now.time() >= ALERT_AT
             unsold = [{"entryId": l["entryId"], "account": l["account"], "name": l["name"], "ticker": l["ticker"],
                        "contract": l["contract"], "held": _held(l), "text": _unsold_text(l),
@@ -1702,7 +1806,8 @@ class WebullPaper:
                     "asOf": datetime.fromtimestamp(self._refreshed_at, ET).isoformat(timespec="seconds")
                     if self._refreshed_at else None,
                     "accounts": [self._card_view(key, name, ours) for key, _cls, name in ACCOUNTS],
-                    "legs": legs, "unsold": unsold, "error": NO_KEYS if not keys_set else self._error}
+                    "legs": legs, "history": history, "journal": self._journal_view(today), "unsold": unsold,
+                    "error": NO_KEYS if not keys_set else self._error}
 
 
 _ENGINES: list[WebullPaper] = []
