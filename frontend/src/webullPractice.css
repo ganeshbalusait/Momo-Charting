@@ -1,0 +1,38 @@
+/* Bot page "Webull practice" section (2026-12-01). Lives inside .bh and uses its tokens. Dark only, phone
+   first: the two account cards stack at 375 px and sit side by side from 560 px. Every class starts wb-. */
+.bh .wb { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.bh .wb-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.bh .wb-head h3 { font-size: 18px; font-weight: 700; }
+.bh .wb-fail { font-size: 13px; color: var(--bh-warn); }
+.bh .wb-note { background: var(--bh-warn-bg); border-radius: 10px; padding: 10px 12px; font-size: 13px; color: #f3e3b0; margin: 0; overflow-wrap: anywhere; }
+.bh .wb > p.bh-mute { margin-top: -4px; }
+
+.bh .wb-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.bh .wb-card { gap: 12px; }
+.bh .wb-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.bh .wb-card-head h3 { font-size: 16px; font-weight: 700; }
+.bh .wb-tail { font-weight: 500; }
+.bh .wb-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.bh .wb-tile { background: var(--bh-well); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bh .wb-tile.is-main { grid-column: 1 / -1; }
+.bh .wb-tile.is-main b { font-size: 24px; }
+.bh .wb-tile-label { font-size: 12px; color: var(--bh-mute); }
+.bh .wb-tile b { font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
+
+.bh .wb-list { display: flex; flex-direction: column; }
+.bh .wb-line { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--bh-line); min-width: 0; }
+.bh .wb-line-l { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.bh .wb-line-l b { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.bh .wb-line > b { flex: none; }
+
+.bh .wb-h4 { margin: 6px 0 0; font-size: 13px; font-weight: 600; color: var(--bh-mute); }
+.bh .wb-row { cursor: default; }
+.bh .wb-row .bh-row-t { overflow-wrap: anywhere; }
+.bh .wb-row .bh-row-r { max-width: 48%; }
+.bh .wb-status { font-size: 13px; font-weight: 600; color: var(--bh-soft); }
+.bh .wb-status.is-up { color: var(--bh-up); }
+.bh .wb-status.is-down { color: var(--bh-down); }
+
+@media (min-width: 560px) {
+  .bh .wb-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

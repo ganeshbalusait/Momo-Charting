@@ -1,0 +1,195 @@
+// Bot page "Webull practice" section (2026-12-01): the switch for where chart trades go (Off / Cash /
+// Margin / Both, default Margin), the red banner when something is unsold at 3:58 PM, both Webull practice
+// accounts as Webull shows them, the app's trades there next to the simulation, and today's orders.
+// Reads GET /api/momx-scanner/ticker-trader/webull every 3 s with an open trade, else 10 s, never while the
+// tab is hidden. The only thing it sends is a switch tap (POST .../webull-mode), then it reads again.
+// Words and numbers: webullPractice.js.
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  NO_KEYS_TEXT, WEBULL_DEFAULT_MODE, WEBULL_MODES, WEBULL_MODE_URL, WEBULL_URL, accountTiles, asOfText, legRows,
+  modeFailText, orderRows, positionRows, readFailText, unsoldBanner, webullPollMs,
+} from "./webullPractice.js";
+import "./webullPractice.css";
+
+async function readJson(res) {
+  try { return await res.json(); } catch { return null; }
+}
+
+function useWebull() {
+  const [state, setState] = useState({ view: null, failed: "" });
+  const alive = useRef(true);
+  const timer = useRef(0);
+  const viewRef = useRef(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch(WEBULL_URL, { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) });
+      const body = await readJson(res);
+      if (!alive.current) return;
+      if (!res.ok || !body || typeof body !== "object" || !Array.isArray(body.accounts)) throw new Error("no view");
+      viewRef.current = body;
+      setState({ view: body, failed: "" });
+    } catch {
+      if (alive.current) setState((s) => ({ view: s.view, failed: readFailText(new Date()) }));
+    }
+  }, []);
+
+  useEffect(() => {
+    alive.current = true;
+    const tick = async () => {
+      if (!document.hidden) await load();
+      if (alive.current) timer.current = window.setTimeout(tick, webullPollMs(viewRef.current));
+    };
+    tick();
+    return () => { alive.current = false; window.clearTimeout(timer.current); };
+  }, [load]);
+
+  return { ...state, reload: load, setView: (fn) => setState((s) => {
+    const view = s.view ? fn(s.view) : s.view;
+    viewRef.current = view;
+    return { ...s, view };
+  }) };
+}
+
+function AccountCard({ account }) {
+  const tiles = accountTiles(account);
+  const positions = positionRows(account);
+  const asOf = asOfText(account.asOf);
+  return (
+    <div className="bh-card wb-card" data-testid={"wb-account-" + account.key}>
+      <div className="wb-card-head">
+        <h3>{account.name}{account.idTail ? <span className="bh-mute wb-tail"> ···{account.idTail}</span> : null}</h3>
+        {asOf ? <span className="bh-mute bh-num" data-testid="wb-asof">{asOf}</span> : null}
+      </div>
+      <div className="wb-tiles">
+        {tiles.map((t) => (
+          <div className={"wb-tile" + (t.key === "value" ? " is-main" : "")} key={t.key} data-tile={t.key}>
+            <span className="wb-tile-label">{t.label}</span>
+            <b className={"bh-num " + t.tone}>{t.value}</b>
+          </div>
+        ))}
+      </div>
+      {account.error ? <p className="wb-note">{account.error}</p> : null}
+      {positions.length ? (
+        <div className="wb-list" aria-label={account.name + " positions"}>
+          {positions.map((p) => (
+            <div className="wb-line" key={p.key} data-testid="wb-position">
+              <span className="wb-line-l">
+                <b>{p.title}</b>
+                <span className="bh-mute bh-num">{p.sub}</span>
+                {p.placedInWebull ? <span className="bh-pill is-grey">Placed in Webull</span> : null}
+              </span>
+              {p.pl ? <b className={"bh-num " + p.tone}>{p.pl}</b> : null}
+            </div>
+          ))}
+        </div>
+      ) : <p className="bh-mute">No positions.</p>}
+    </div>
+  );
+}
+
+export default function WebullPractice() {
+  const { view, failed, reload, setView } = useWebull();
+  const [saving, setSaving] = useState({ mode: "", error: "" });
+
+  const mode = saving.mode || view?.mode || WEBULL_DEFAULT_MODE;
+  const banner = unsoldBanner(view);
+  const legs = legRows(view);
+  const accounts = Array.isArray(view?.accounts) ? view.accounts : [];
+  const orders = accounts.flatMap((a) => orderRows(a).map((o) => ({ ...o, key: `${a.key}-${o.key}`, account: a.name })));
+  const noKeys = view && view.keysSet === false;
+  const otherError = view && view.keysSet !== false && typeof view.error === "string" && view.error ? view.error : "";
+
+  const pick = async (next) => {
+    if (!view || saving.mode || next === mode) return;
+    setSaving({ mode: next, error: "" });
+    try {
+      const res = await fetch(WEBULL_MODE_URL, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: next }), signal: AbortSignal.timeout(15000) });
+      const out = await readJson(res);
+      if (!res.ok || !out?.ok) { setSaving({ mode: "", error: modeFailText(res.status, out) }); return; }
+      setView((v) => ({ ...v, mode: out.mode || next }));
+      setSaving({ mode: "", error: "" });
+      reload();
+    } catch {
+      setSaving({ mode: "", error: modeFailText(0, null) });
+    }
+  };
+
+  return (
+    <section className="wb" data-testid="webull-practice" aria-label="Webull practice">
+      <div className="wb-head">
+        <h3>Webull practice</h3>
+        {failed ? <span className="wb-fail" data-testid="wb-read-error" role="status">{failed}</span> : null}
+      </div>
+
+      {banner ? (
+        <div className="bh-state is-cannot" data-testid="wb-unsold" role="alert">
+          <b>Sell in Webull now</b>
+          <span>{banner}</span>
+        </div>
+      ) : null}
+
+      <div className="bh-seg" role="group" aria-label="Where chart trades go">
+        {WEBULL_MODES.map(([key, label]) => (
+          <button type="button" key={key} data-testid={"wb-mode-" + key} aria-pressed={mode === key} disabled={!view || !!saving.mode}
+            onClick={() => pick(key)}>{label}</button>
+        ))}
+      </div>
+      <p className="bh-mute">Where the chart's Entry trades go. A change counts for new trades only.</p>
+      {saving.error ? <p className="wb-note" data-testid="wb-mode-error" role="status">{saving.error}</p> : null}
+
+      {!view ? (
+        failed ? null : <p className="bh-mute">Reading Webull…</p>
+      ) : noKeys ? (
+        <div className="bh-card" data-testid="wb-nokeys"><p className="bh-soft">{NO_KEYS_TEXT}</p></div>
+      ) : (
+        <>
+          {otherError ? <p className="wb-note" data-testid="wb-error">{otherError}</p> : null}
+          <div className="wb-cards">
+            {accounts.map((a) => <AccountCard key={a.key} account={a} />)}
+          </div>
+        </>
+      )}
+
+      {legs.length ? (
+        <>
+          <h4 className="wb-h4">Trades from the app</h4>
+          <div className="bh-rows">
+            {legs.map((l) => (
+              <div className="bh-row wb-row" key={l.key} data-testid="wb-leg">
+                <span className="bh-row-l">
+                  <span className="bh-row-t">{l.title}</span>
+                  <span className="bh-row-s bh-num">{[l.paid ? `paid ${l.paid}` : "", l.held, l.sold].filter(Boolean).join(" · ")}</span>
+                  <span className={"bh-pill" + (l.status === "Open" || l.status === "Buying" || l.status === "Selling" ? "" : " is-grey")} data-testid="wb-leg-status">{l.status}</span>
+                </span>
+                <span className="bh-row-r">
+                  {l.pl ? <b className={"bh-num " + l.tone}>{l.pl}</b> : null}
+                  <span className="bh-row-s bh-num" data-testid="wb-leg-sim">{l.sim}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : null}
+
+      {orders.length ? (
+        <>
+          <h4 className="wb-h4">Today's orders</h4>
+          <div className="bh-rows">
+            {orders.map((o) => (
+              <div className="bh-row wb-row" key={o.key} data-testid="wb-order">
+                <span className="bh-row-l">
+                  <span className="bh-row-t">{o.title}</span>
+                  <span className="bh-row-s bh-num">{[o.account, o.sub].filter(Boolean).join(" · ")}</span>
+                  {o.placedInWebull ? <span className="bh-pill is-grey" data-testid="wb-placed">Placed in Webull</span> : null}
+                </span>
+                <span className="bh-row-r"><b className={"wb-status " + o.tone}>{o.status}</b></span>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : null}
+    </section>
+  );
+}

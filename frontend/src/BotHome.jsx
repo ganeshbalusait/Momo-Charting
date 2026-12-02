@@ -3,7 +3,8 @@
 // Trades, what the review Learned, and the Ready checks. Built because the old
 // Bot page hid the one fact that mattered (the paper account was out of money)
 // behind 22 cards. Data: GET /api/momx-scanner/bot-desk (momx/bot_desk.py),
-// the Scorecard's own read. Read-only: this page sends nothing.
+// the Scorecard's own read. The Scorecard part sends nothing; the Webull practice section on the home
+// screen (WebullPractice.jsx, 2026-12-01) sends one thing: a tap on its switch for where chart trades go.
 // All words and numbers come from botHome.js so they can be tested without a browser.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DESK_ACCOUNT_KEY, DESK_SAVED_KEY, DESK_URL, deskAccountLabel, readSavedDesk } from "./botDesk.js";
@@ -14,6 +15,7 @@ import {
   homeMonths, homeNewestDay, homePeriodRows, homeResult, homeSpark, homeState, homeTiles, homeTopLesson, homeTrades,
   homeVerdict, readHomeAccount, readHomeSection,
 } from "./botHome.js";
+import WebullPractice from "./WebullPractice.jsx";
 import "./botHome.css";
 
 const stored = (key) => { try { return window.localStorage.getItem(key); } catch { return null; } };
@@ -356,6 +358,8 @@ export default function BotHome({ onOpen, initialSection, top }) {
         <h2>Bot</h2>
         {fresh.text ? <span className={"bh-fresh bh-num is-" + (fresh.tone || "plain")} data-testid="bh-fresh" role="status">{fresh.text}</span> : null}
       </header>
+
+      {section === "home" ? <WebullPractice /> : null}
 
       {hasAccounts && names.length > 1 ? (
         <div className="bh-seg" role="group" aria-label="Which bot">
