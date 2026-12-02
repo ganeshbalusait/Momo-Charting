@@ -198,3 +198,17 @@ test("Stop shows only on a live leg that is not already being sold off", () => {
   assert.equal(stopFailText(200, { ok: false, error: "No such trade" }), "No such trade");
   assert.equal(stopFailText(0, null), "Stop did not reach the app. Try again.");
 });
+
+test("a send error shows only while the trade is live", () => {
+  for (const status of ["closed", "cancelled"]) {
+    assert.equal(legRows({ legs: [{ ...VIEW.legs[0], status, error: "Place order: timed out" }] })[0].error, "", status);
+  }
+});
+
+test("Stop names every account the entry went to", () => {
+  const both = { legs: [{ ...VIEW.legs[0] }, { ...VIEW.legs[0], account: "cash", name: "Cash", status: "buying" }] };
+  assert.deepEqual(legRows(both).map((r) => r.stopLabel), ["Stop (Cash + Margin)", "Stop (Cash + Margin)"]);
+  assert.equal(legRows(VIEW)[0].stopLabel, "Stop");
+  const otherEnded = { legs: [{ ...VIEW.legs[0] }, { ...VIEW.legs[0], account: "cash", name: "Cash", status: "closed" }] };
+  assert.equal(legRows(otherEnded)[0].stopLabel, "Stop");
+});

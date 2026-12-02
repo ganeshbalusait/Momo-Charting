@@ -206,7 +206,7 @@ export default function WebullPractice() {
                   <span className="bh-row-s bh-num" data-testid="wb-leg-sim">{l.sim}</span>
                   {l.canStop ? (
                     <button type="button" className="wb-stop" data-testid="wb-leg-stop" disabled={!!stopping.id}
-                      aria-label={"Stop " + l.title} onClick={() => stop(l.entryId)}>{stopping.id === l.entryId ? "Stopping…" : "Stop"}</button>
+                      aria-label={"Stop " + l.title} onClick={() => stop(l.entryId)}>{stopping.id === l.entryId ? "Stopping…" : l.stopLabel}</button>
                   ) : null}
                 </span>
               </div>

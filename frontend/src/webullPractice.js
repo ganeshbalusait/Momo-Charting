@@ -196,7 +196,14 @@ function simText(sim) {
 
 /** The app's own trades in Webull, one row per account, with the simulation's result under the P&L. */
 export function legRows(view) {
-  return (view?.legs || []).map((leg, i) => ({
+  const legs = view?.legs || [];
+  // Stop stops the whole entry: name every account it is still live in when that is more than one
+  const stopLabel = (leg) => {
+    const names = new Set(legs.filter((l) => l && l.entryId && l.entryId === leg.entryId && ACTIVE.has(l.status))
+      .map((l) => l.account));
+    return names.has("cash") && names.has("margin") ? "Stop (Cash + Margin)" : "Stop";
+  };
+  return legs.map((leg, i) => ({
     key: `${leg.entryId || "leg"}-${leg.account || i}`,
     title: `${leg.ticker || ""} ${strikeText(leg.strike)} ${sideWord(leg.side)} · ${leg.name || leg.account || ""}`.replace(/\s+/g, " ").trim(),
     paid: num(leg.paid) === null ? "" : webullMoney(leg.paid),
@@ -208,9 +215,10 @@ export function legRows(view) {
     sim: simText(leg.sim),
     waiting: leg.waiting === true ? "Waiting for a fresh bid" : "",
     note: refusalNote(leg),
-    error: typeof leg.error === "string" && leg.error.trim() ? `Could not reach Webull just now (${leg.error.trim()}). The app tries again.` : "",
+    error: ACTIVE.has(leg.status) && typeof leg.error === "string" && leg.error.trim() ? `Could not reach Webull just now (${leg.error.trim()}). The app tries again.` : "",
     entryId: leg.entryId || "",
     canStop: canStopLeg(leg),
+    stopLabel: stopLabel(leg),
     stopping: ACTIVE.has(leg.status) && (leg.sellAll || leg.stopAsked) ? "Selling all" : "",
   }));
 }

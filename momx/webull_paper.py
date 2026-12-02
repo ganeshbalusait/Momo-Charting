@@ -531,6 +531,14 @@ def _active(leg: Mapping) -> bool:
     return leg.get("status") not in ("closed", "cancelled")
 
 
+def _et_day(ts: Any) -> str:
+    """The ET date (YYYY-MM-DD) of a timestamp; "" when there is none."""
+    try:
+        return datetime.fromtimestamp(float(ts), ET).date().isoformat() if ts else ""
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
 def _strike_text(strike: Any) -> str:
     return f"{float(strike):g}"
 
@@ -699,7 +707,7 @@ class WebullPaper:
                             f"a contract of the chart's own ticker.")
             return out
         now = self._clock().astimezone(ET)
-        if not OPEN_AT <= now.time() < SELL_OFF_AT:
+        if now.weekday() >= 5 or not OPEN_AT <= now.time() < SELL_OFF_AT:
             out["error"] = "Webull practice trades are sent between 9:30 AM and 3:50 PM ET."
             return out
         with self._lock:
@@ -780,12 +788,16 @@ class WebullPaper:
         -> sell everything held, cancel the open buy."""
         today = now.date().isoformat()
         for leg in self._legs:
-            buy = leg["buy"]
-            if _active(leg) and buy["status"] == "SENDING" and str(leg.get("day") or today) < today:
-                buy["status"], buy["cancelAsked"], buy["recheck"] = "CANCELLED", True, False
-                leg["reason"] = DAY_ENDED
-                self._event(leg, DAY_ENDED + ".", now)
-                self._derive(leg)
+            if not _active(leg):
+                continue
+            dropped = False
+            for order in _orders(leg):          # never sent (no sentAt): nothing at Webull to read
+                if (order["status"] == "SENDING" and not order.get("sentAt")
+                        and str(order.get("day") or leg.get("day") or today) < today):
+                    self._drop_unsent(leg, order, now)
+                    dropped = True
+            if dropped:
+                self._derive(leg, now)
         for leg in self._legs:
             if not _active(leg) or leg["sellAll"]:
                 continue
@@ -857,12 +869,11 @@ class WebullPaper:
                 for leg in busy:
                     self._attach(leg, ids, now)
 
-            # 1. queued sends (and a restart's SENDING orders, read first)
-            if can_send:
-                for leg in busy:
-                    for order in _orders(leg):
-                        if order["status"] == "SENDING":
-                            self._send(client, leg, order, now)
+            # 1. queued sends (and a restart's SENDING orders, read first; outside the session only read)
+            for leg in busy:
+                for order in _orders(leg):
+                    if order["status"] == "SENDING" and (can_send or order.get("recheck")):
+                        self._send(client, leg, order, now, read_only=not can_send)
 
             # 2. reads: positions first (so a fill seen in an order is never older than the position)
             accounts = {l["account"] for l in busy if l.get("accountId")}
@@ -917,7 +928,7 @@ class WebullPaper:
             # 6. what is left (the 15:58 warning is checked at the start of every pass)
             with self._lock:
                 for leg in busy:
-                    self._derive(leg)
+                    self._derive(leg, now)
                 self._save()
 
     def _late_check(self, now: datetime) -> list:
@@ -962,9 +973,12 @@ class WebullPaper:
             buy["status"], buy["message"] = "REFUSED", f"No Webull {leg['name']} practice account on these keys."
             leg["reason"] = "No Webull account"
             self._event(leg, buy["message"], now)
-            self._derive(leg)
+            self._derive(leg, now)
 
-    def _send(self, client: Any, leg: dict, order: dict, now: datetime) -> None:
+    def _send(self, client: Any, leg: dict, order: dict, now: datetime, *, read_only: bool = False) -> None:
+        """Send one order. One with an earlier send whose answer was lost is read first and never sent twice;
+        one sent on an earlier day that Webull does not have is dropped, never sent again. read_only
+        (outside the session): only that read."""
         aid = leg.get("accountId")
         if not aid:
             return
@@ -984,6 +998,14 @@ class WebullPaper:
             if isinstance(reply, Mapping) and reply.get("id"):
                 self._found(leg, order, reply, now)       # it reached Webull before: never send it twice
                 return
+            if order.get("sentAt") and _et_day(order["sentAt"]) < now.date().isoformat():
+                with self._lock:          # sent on an earlier day and Webull does not have it
+                    self._drop_unsent(leg, order, now)
+                    self._derive(leg, now)
+                    self._save()
+                return
+            if read_only:
+                return
             if order["kind"] == "BUY" and leg["sellAll"]:
                 with self._lock:          # not at Webull, and Stop / 3:50 came first: never sent
                     order["status"], order["cancelAsked"], order["recheck"] = "CANCELLED", True, False
@@ -1001,7 +1023,12 @@ class WebullPaper:
                 # A re-send after a lost answer: Webull may refuse it because the first one got there.
                 try:
                     reply = client.detail(aid, order["id"])
-                except WebullError:
+                except WebullError as check:
+                    if _transient(check):         # no answer either way: still SENDING, read again next pass
+                        with self._lock:
+                            leg["error"] = str(check)
+                            self._save()
+                        return
                     reply = None
                 if isinstance(reply, Mapping) and reply.get("id"):
                     self._found(leg, order, reply, now)
@@ -1026,8 +1053,19 @@ class WebullPaper:
                              + (f" (try {order['attempt']})." if order["kind"] == "SELL" else "."), now)
             self._save()
 
+    def _drop_unsent(self, leg: dict, order: dict, now: datetime) -> None:
+        """An order from an earlier day that never reached Webull: never sent now. A buy ends the trade
+        ("Not sent: day ended"); a sell is made again by the exit rule at today's price."""
+        order["status"], order["cancelAsked"], order["recheck"] = "CANCELLED", True, False
+        if order["kind"] == "BUY":
+            leg["reason"] = DAY_ENDED
+            self._event(leg, DAY_ENDED + ".", now)
+        else:
+            self._event(leg, "A sell from an earlier day never reached Webull: selling at today's price.", now)
+
     def _found(self, leg: dict, order: dict, reply: Mapping, now: datetime) -> None:
         with self._lock:
+            leg.pop("error", None)
             order["recheck"] = False
             order["sentAt"] = order.get("sentAt") or now.timestamp()
             order["status"] = "SUBMITTED"
@@ -1219,7 +1257,8 @@ class WebullPaper:
             for leg in legs:
                 if count > 0 and value > 0:          # Webull's market value is in dollars
                     leg["mark"], leg["markTs"] = round(value / (count * 100), 2), ts
-                if leg.get("paid") is None and costs and len(legs) == 1:
+                if (leg.get("paid") is None and costs and len(legs) == 1
+                        and costs[0] <= float(leg.get("limit") or 0) * 1.05):
                     leg["paid"] = round(costs[0], 2)      # no fill price from the order: Webull's cost
                     self._event(leg, f"Using Webull's cost ${leg['paid']:.2f} as the price paid.", now)
                     for sell in leg["sells"]:
@@ -1412,11 +1451,14 @@ class WebullPaper:
         if bid:
             leg["noBidSince"], leg["waiting"] = None, False
         elif leg["sellAll"] and held > 0:
-            leg["noBidSince"] = leg.get("noBidSince") or ts
+            since = leg.get("noBidSince")
+            if not can_send or _et_day(since) != now.date().isoformat():
+                since = None                     # the wait starts again each session
+            leg["noBidSince"] = since or (ts if can_send else None)
             if not leg.get("waiting"):
                 leg["waiting"] = True
                 self._event(leg, f"Waiting for a fresh bid to sell {held}.", now)
-            if ts - leg["noBidSince"] >= NO_BID_SECONDS:
+            if leg["noBidSince"] and ts - leg["noBidSince"] >= NO_BID_SECONDS:
                 price = self._fallback_price(leg, ts)
 
         buy = leg["buy"]
@@ -1455,6 +1497,7 @@ class WebullPaper:
         attempt = int(leg["attempt"])
         order = _order("SELL", qty, sell_price(price, attempt),
                        client_order_id(leg["entryId"], leg["account"], "SELL", len(leg["sells"]) + 1), attempt)
+        order["day"] = now.date().isoformat()
         leg["sells"].append(order)
         sends.append((leg, order))
 
@@ -1464,6 +1507,8 @@ class WebullPaper:
         the position when recent and believable (1/100 to 10 times what was paid); else an older last bid;
         else none (keep waiting)."""
         bid, bid_ts = leg.get("lastBid"), float(leg.get("lastBidTs") or 0)
+        if _et_day(bid_ts) != _et_day(ts):
+            bid = None                           # a bid from an earlier day is not a price
         if bid and ts - bid_ts <= PRICE_FRESH_SECONDS:
             return bid
         mark, paid = leg.get("mark"), leg.get("paid")
@@ -1476,7 +1521,7 @@ class WebullPaper:
         order["cancelAsked"], order["cancelAskedAt"] = True, ts
         cancels.append((leg, order))
 
-    def _derive(self, leg: dict) -> None:
+    def _derive(self, leg: dict, now: datetime | None = None) -> None:
         held = _held(leg)
         leg["held"] = held
         buy_open = not _done(leg["buy"])
@@ -1494,6 +1539,8 @@ class WebullPaper:
             leg["pl"] = round(leg["realized"], 2)
         if status in ("closed", "cancelled") and not leg.get("closeReason"):
             leg["closeReason"] = leg.get("reason") or ("Sold" if status == "closed" else "Not filled")
+        if status in ("closed", "cancelled") and not leg.get("endedOn"):
+            leg["endedOn"] = (now or self._clock()).astimezone(ET).date().isoformat()
 
     # ---- the screen -----------------------------------------------------------------------------
     def _blank_card(self, key: str, name: str) -> dict:
@@ -1527,7 +1574,7 @@ class WebullPaper:
             today = now.date().isoformat()
             legs = []
             for leg in self._legs:
-                if not (_active(leg) or leg.get("day") == today):
+                if not (_active(leg) or today in (leg.get("day"), leg.get("endedOn"))):
                     continue
                 row = copy.deepcopy(leg)
                 row["trailStop"] = runner_exit.trail_stop(leg["exit"], leg["paid"]) if leg["paid"] else None

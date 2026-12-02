@@ -2,6 +2,13 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-02T01:07:27-05:00",
+      "heading": "Webull practice: safer restarts",
+      "items": [
+        "If the app restarts or the day ends mid-trade, it now checks Webull before doing anything: a buy that did reach Webull is followed and sold as usual, one that never got there is shown as \"Not sent: day ended\" instead of being sent again the next day, a leftover sell goes out at today's bid, and the Stop button says \"Stop (Cash + Margin)\" when the trade is in both accounts."
+      ]
+    },
+    {
       "at": "2026-12-02T00:54:15-05:00",
       "heading": "Webull practice trading from the chart Entry",
       "items": [

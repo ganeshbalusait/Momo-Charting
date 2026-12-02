@@ -1702,3 +1702,160 @@ def test_a_buy_back_is_judged_by_its_fill_time(tmp_path):
     for seconds in (3, 10, 10):
         tick(eng, clock, seconds)
     assert leg_of(eng)["held"] == 2
+
+
+# ==== safer restarts (re-review of the final fix wave) ============================================
+
+def lost_send(fake):
+    """The first place reaches Webull but its answer is lost."""
+    real = fake.place
+
+    def place(aid, order):
+        real(aid, order)
+        fake.place = real
+        raise wp.WebullError(0, "SDK.HttpError", "timed out")
+    fake.place = place
+
+
+def test_a_sent_buy_from_yesterday_is_read_not_dropped(tmp_path):
+    """1: sent at 15:49, answer lost, app down until the next morning; Webull filled it."""
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    clock.at(15, 49)
+    eng.open_trade(SPEC)
+    lost_send(fake)
+    eng.work()
+    assert leg_of(eng)["buy"]["status"] == "SENDING" and leg_of(eng)["buy"]["sentAt"]
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+    clock.now = datetime(2026, 12, 2, 8, 0, tzinfo=ET)             # before the open: read only
+    fake.calls.clear()
+    eng.work()
+    leg = leg_of(eng)
+    assert ("detail", MARGIN_ID, wp.client_order_id("e1", "margin", "BUY", 1)) in fake.calls
+    assert "place" not in fake.kinds() and leg["held"] == 3 and leg["status"] == "open"
+    clock.at(15, 50)
+    quotes.bid = 1.20
+    eng.work()
+    assert [(o["quantity"], o["limit_price"]) for o in fake.placed(MARGIN_ID, "SELL")] == [("3", "1.20")]
+
+
+def test_a_sent_buy_webull_never_got_is_dropped_next_day_without_resending(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+
+    def lost(aid, order):
+        fake.calls.append(("place", aid, order))
+        raise wp.WebullError(0, "SDK.HttpError", "timed out")     # never reached Webull
+    real, fake.place = fake.place, lost
+    eng.work()
+    fake.place = real
+    clock.now = datetime(2026, 12, 2, 10, 0, tzinfo=ET)
+    fake.calls.clear()
+    eng.work()
+    leg = leg_of(eng)
+    assert "place" not in fake.kinds()
+    assert leg["buy"]["status"] == "CANCELLED" and leg["status"] == "cancelled"
+    assert leg["closeReason"] == "Not sent: day ended"
+
+
+def test_a_never_sent_buy_from_yesterday_shows_today(tmp_path):
+    """7: a dropped trade is listed on the day it was dropped."""
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+    clock.now = datetime(2026, 12, 2, 10, 0, tzinfo=ET)
+    eng.work()
+    leg = leg_of(eng)
+    assert leg["status"] == "cancelled" and "Not sent: day ended." in texts(leg)
+
+
+def test_a_refused_resend_whose_check_fails_stays_sending(tmp_path):
+    """2: the re-send is refused and the follow-up read fails too: no verdict, try again next pass."""
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+    real_place, real_detail, state = fake.place, fake.detail, {"n": 0}
+
+    def place(aid, order):
+        fake.calls.append(("place", aid, order))
+        state["n"] += 1
+        if state["n"] == 1:
+            raise wp.WebullError(0, "SDK.HttpError", "timed out")
+        raise wp.WebullError(417, "DUPLICATE", "client_order_id already used")
+
+    def detail(aid, oid):
+        fake.calls.append(("detail", aid, oid))
+        if state["n"] <= 1:
+            raise wp.WebullError(404, "NOT_FOUND", "order not found")
+        raise wp.WebullError(0, "SDK.HttpError", "timed out")
+    fake.place, fake.detail = place, detail
+    eng.work()
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert leg["buy"]["status"] == "SENDING" and not [t for t in texts(leg) if t.startswith("Webull refused")]
+
+
+def test_a_found_order_clears_the_send_error(tmp_path):
+    """3"""
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+    lost_send(fake)
+    eng.work()
+    assert leg_of(eng)["error"]
+    tick(eng, clock)
+    assert "error" not in leg_of(eng) or not leg_of(eng)["error"]
+
+
+def test_a_bid_from_an_earlier_day_is_not_used(tmp_path):
+    """5: Stop with no fresh bid next morning: yesterday's last bid is not a price."""
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 1.20
+    tick(eng, clock)
+    quotes.stale = True
+    clock.now = datetime(2026, 12, 2, 10, 0, tzinfo=ET)
+    eng.stop_entry("e1")
+    for _ in range(4):
+        tick(eng, clock, 10)
+    assert fake.placed(MARGIN_ID, "SELL") == [] and leg_of(eng)["waiting"] is True
+
+
+def test_the_no_bid_wait_starts_again_each_session(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    eng.stop_entry("e1")
+    quotes.stale = True
+    clock.at(15, 59, 50)
+    eng.work()                                        # the wait starts at 15:59:50
+    clock.now = datetime(2026, 12, 2, 9, 30, tzinfo=ET)
+    quotes.bid = 1.10
+    fake.lag(MARGIN_ID, 3, value="330")              # Webull's price $1.10
+    eng.work()
+    assert fake.placed(MARGIN_ID, "SELL") == []       # a new 10 s wait, not yesterday's
+    tick(eng, clock, 10)
+    assert [o["limit_price"] for o in fake.placed(MARGIN_ID, "SELL")] == ["1.10"]
+
+
+def test_weekend_trades_are_refused(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    clock.now = datetime(2026, 12, 5, 10, 0, tzinfo=ET)            # Saturday
+    out = eng.open_trade(SPEC)
+    assert out["accounts"] == [] and "9:30 AM and 3:50 PM ET" in out["error"]
+
+
+def test_an_unsent_sell_from_yesterday_goes_out_at_todays_bid(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    leg = eng._legs[0]
+    leg["sellAll"], leg["keep"] = True, 0
+    leg["sells"].append(wp._order("SELL", 3, 1.50, wp.client_order_id("e1", "margin", "SELL", 1), 1))
+    eng._save()                                       # saved, then the app stopped before sending it
+    clock.now = datetime(2026, 12, 2, 10, 0, tzinfo=ET)
+    quotes.bid = 0.90
+    eng.work()
+    assert [(o["quantity"], o["limit_price"]) for o in fake.placed(MARGIN_ID, "SELL")] == [("3", "0.90")]
+
+
+def test_a_position_cost_far_above_the_limit_is_not_used(tmp_path):
+    """6"""
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)                              # limit 1.05
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, None)
+    fake.lag(MARGIN_ID, 3, cost="1.20")              # over 1.05 x 1.05
+    tick(eng, clock)
+    assert leg_of(eng)["paid"] is None
