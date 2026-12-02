@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlSideTable, pnlTradeDays, rangeStart, shiftMonth,
+  PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, holdMinutes, pnlTradeDays, rangeStart, shiftMonth,
 } from "./webullPnl.js";
 
 const day = (d, pl, byTicker, byClass = { options: pl }, fees = 0.3) => ({ day: d, pl, fees, byTicker, byClass });
@@ -101,17 +101,36 @@ test("calendar: weekend P&L still counts in its week and the month; an empty mon
   assert.deepEqual([empty.pnl, empty.tone, empty.days], ["$0", "", 0]);
 });
 
-test("Call vs Put: trades, win rate and net for calls and puts over the range", () => {
-  const t = pnlSideTable(ACCT, "ALL", TODAY);
-  assert.deepEqual(t.map((r) => [r.label, r.trades, r.win, r.net, r.tone]), [
-    ["Calls", 2, "100%", "+$709.70", "is-up"],
-    ["Puts", 2, "0%", "−$279.14", "is-down"],
-    ["Shares", 1, "100%", "+$10.00", "is-up"],
-  ]);
-  // no shares in the range: no Shares row; no puts: a row of dashes
-  assert.deepEqual(pnlSideTable(ACCT, "1M", "2026-11-30").map((r) => r.label), ["Calls", "Puts"]);
-  assert.deepEqual(pnlSideTable({ trades: [] }, "ALL", TODAY).map((r) => [r.label, r.trades, r.win, r.net]),
-    [["Calls", 0, "–", "–"], ["Puts", 0, "–", "–"]]);
+test("breakdowns: the Ticker trader's four tables over the range (2026-12-02)", () => {
+  const tables = pnlBreakdowns(ACCT, "ALL", TODAY);
+  assert.deepEqual(tables.map((x) => x.title), ["Call vs Put", "Time of day bought (ET)", "Hold time", "By ticker"]);
+  const rows = (key) => tables.find((x) => x.key === key).rows.map((r) => [r.label, r.trades, r.win, r.net, r.tone]);
+  // whole dollars, as on the Ticker trader page
+  assert.deepEqual(rows("side"), [["Calls", 2, "100%", "+$710", "is-up"], ["Puts", 2, "0%", "−$279", "is-down"], ["Shares", 1, "100%", "+$10", "is-up"]]);
+  // bought 9:31, 9:31:59, 9:40, 9:43 (open) and 10:00 (TSLA shares: morning)
+  assert.deepEqual(rows("time"), [["9:30-10:00", 4, "50%", "+$431", "is-up"], ["10:00-11:00", 1, "100%", "+$10", "is-up"],
+    ["11:00-13:00", 0, "–", "–", ""], ["13:00-15:00", 0, "–", "–", ""], ["15:00-16:00", 0, "–", "–", ""]]);
+  // SPY 29 min, TSLA 30 min, AAPL 80 min, GOOGL 4 h 7 min, NVDA expired: held to 4 PM on Nov 25 (6 h 28 min)
+  assert.deepEqual(rows("hold"), [["Under 5 min", 0, "–", "–", ""], ["5-15 min", 0, "–", "–", ""], ["15-60 min", 2, "100%", "+$90", "is-up"],
+    ["1-3 hours", 1, "0%", "−$30", "is-down"], ["Over 3 hours", 2, "50%", "+$381", "is-up"]]);
+  assert.deepEqual(rows("ticker").map((r) => r[0]), ["AAPL", "GOOGL", "NVDA", "SPY", "TSLA"]);
+  assert.deepEqual(rows("ticker")[1], ["GOOGL", 1, "100%", "+$630", "is-up"]);
+  // no shares in the range: no Shares row; an empty range: dashes, and no tickers
+  assert.deepEqual(pnlBreakdowns(ACCT, "1M", "2026-11-30")[0].rows.map((r) => r.label), ["Calls", "Puts"]);
+  const empty = pnlBreakdowns({ trades: [] }, "ALL", TODAY);
+  assert.deepEqual(empty[0].rows.map((r) => [r.label, r.trades, r.win, r.net]), [["Calls", 0, "–", "–"], ["Puts", 0, "–", "–"]]);
+  assert.deepEqual(empty[3].rows, []);
+});
+
+test("hold time: sold trades by their two stamps; an expired option held to 4 PM ET on expiry day; no stamp, no bucket", () => {
+  assert.equal(holdMinutes({ openedAt: "2026-11-30T09:43:55-05:00", closedAt: "2026-11-30T13:51:17-05:00" }), 247.36666666666667);
+  assert.equal(holdMinutes({ openedAt: "2026-11-25T15:30:00-05:00", closedAt: null, how: "Expired", day: "2026-11-25" }), 30);
+  assert.equal(holdMinutes({ openedAt: "2026-07-01T15:30:00-04:00", closedAt: null, how: "Expired", day: "2026-07-01" }), 30);
+  assert.equal(holdMinutes({ openedAt: "", closedAt: "2026-11-30T13:51:17-05:00" }), null);
+  assert.equal(holdMinutes({ openedAt: "2026-11-30T09:43:55-05:00", closedAt: null, how: "Sold" }), null);
+  // the Ticker trader rounds to 0.1 minute before bucketing: 4 min 57 s counts as 5-15 min
+  const edge = { trades: [{ ticker: "X", kind: "CALL", pl: 1, day: "2026-11-30", openedAt: "2026-11-30T09:43:00-05:00", closedAt: "2026-11-30T09:47:57-05:00" }] };
+  assert.deepEqual(pnlBreakdowns(edge, "ALL", TODAY)[2].rows.map((r) => r.trades), [0, 1, 0, 0, 0]);
 });
 
 test("calendar month: opens on the latest month with P&L; arrows step a month", () => {
@@ -174,7 +193,7 @@ test("missing or empty journal reads as nothing, never a crash", () => {
     assert.equal(pnlScorecard(acct, "5D", TODAY).symbols, 0);
     assert.deepEqual(pnlTradeDays(acct, "5D", TODAY), []);
     assert.equal(pnlCalendar(acct, "2026-12", TODAY).pnl, "$0");
-    assert.deepEqual(pnlSideTable(acct, "5D", TODAY).map((r) => r.trades), [0, 0]);
+    assert.deepEqual(pnlBreakdowns(acct, "5D", TODAY).map((x) => x.rows.length), [2, 5, 5, 0]);
   }
 });
 

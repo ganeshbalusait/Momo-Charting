@@ -138,20 +138,64 @@ export function pnlCalendar(acct, month, today) {
     pnl: tradedDays ? deskMoney(total) : "$0", tone: tradedDays ? tone(total) : "", days: tradedDays, trades: tradeCount };
 }
 
+// The Ticker trader journal's tables (momx/ticker_journal.py SIDES, TIME_BUCKETS, HOLD_BUCKETS; 2026-12-02, his
+// "I want CALL VS PUT, TIME OF DAY BOUGHT (ET), HOLD TIME, BY TICKER"). Same buckets, words and whole-dollar net.
 const SIDES = [["CALL", "Calls"], ["PUT", "Puts"], ["STOCK", "Shares"]];
+const TIME_BUCKETS = [["open", "9:30-10:00", 570, 600], ["morning", "10:00-11:00", 600, 660], ["midday", "11:00-13:00", 660, 780],
+  ["afternoon", "13:00-15:00", 780, 900], ["late", "15:00-16:00", 900, 1440]];
+const HOLD_BUCKETS = [["under5", "Under 5 min", 0, 5], ["to15", "5-15 min", 5, 15], ["to60", "15-60 min", 15, 60],
+  ["to180", "1-3 hours", 60, 180], ["over180", "Over 3 hours", 180, Infinity]];
 
-/** The Ticker trader's "Call vs Put" table over the range: trades, win rate and net for calls and puts (shares too
- *  when there are any). */
-export function pnlSideTable(acct, range, today) {
-  const start = rangeStart(range, today);
-  const list = trades(acct).filter((t) => inRange(String(t?.day || ""), start, today));
-  return SIDES.map(([kind, label]) => {
-    const mine = list.filter((t) => (t.kind === kind));
+/** Minutes after midnight ET of a stamp ("…T09:43:55-05:00" is already ET). */
+const etMinute = (stamp) => { const m = /T(\d{2}):(\d{2})/.exec(String(stamp || "")); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+
+/** Minutes held. An option that expired unsold was held to 4:00 PM ET on its expiry day. */
+export function holdMinutes(t) {
+  const opened = Date.parse(String(t?.openedAt || ""));
+  if (!Number.isFinite(opened)) return null;
+  let closed = Date.parse(String(t?.closedAt || ""));
+  if (!Number.isFinite(closed) && t?.how === "Expired" && t?.day) {
+    const zone = /([+-]\d{2}:\d{2}|Z)$/.exec(String(t.openedAt))?.[1] || "-05:00";
+    closed = Date.parse(`${t.day}T16:00:00${zone}`);
+  }
+  if (!Number.isFinite(closed) || closed < opened) return null;
+  return (closed - opened) / 60000;
+}
+
+const bucketOf = (value, buckets) => {
+  if (value === null) return null;
+  return (buckets.find(([, , lo, hi]) => value >= lo && value < hi) || [])[0] ?? null;
+};
+
+function group(list, keyOf, order) {
+  return order.map(([key, label]) => {
+    const mine = list.filter((t) => keyOf(t) === key);
     const pl = round2(mine.reduce((s, t) => s + (num(t.pl) || 0), 0));
     const won = mine.filter((t) => Math.round((num(t.pl) || 0) * 100) > 0).length;
-    return { key: kind, label, trades: mine.length, win: mine.length ? `${Math.round((won / mine.length) * 100)}%` : "–",
-      net: mine.length ? webullSigned(pl) : "–", tone: mine.length ? tone(pl) : "" };
-  }).filter((r) => r.key !== "STOCK" || r.trades);
+    return { key, label, trades: mine.length, win: mine.length ? `${Math.round((won / mine.length) * 100)}%` : "–",
+      net: mine.length ? signedWhole(pl) : "–", tone: mine.length ? tone(pl) : "" };
+  });
+}
+
+const signedWhole = (n) => { const w = Math.round(n); return (w > 0 ? "+$" : w < 0 ? "−$" : "$") + Math.abs(w).toLocaleString("en-US"); };
+
+/** The Ticker trader's breakdown tables over the range: Call vs Put (Shares too when any), Time of day bought (ET),
+ *  Hold time, By ticker. Each row: trades, win rate, net. Empty buckets stay as rows of dashes, as on that page. */
+export function pnlBreakdowns(acct, range, today) {
+  const start = rangeStart(range, today);
+  const list = trades(acct).filter((t) => inRange(String(t?.day || ""), start, today));
+  const side = group(list, (t) => t.kind, SIDES).filter((r) => r.key !== "STOCK" || r.trades);
+  const time = group(list, (t) => { const m = etMinute(t.openedAt); return m === null ? null : bucketOf(m, TIME_BUCKETS) || "open"; }, TIME_BUCKETS);
+  // rounded to 0.1 minute first, as ticker_journal.trade_card does (4 min 57 s is "5-15 min" there too)
+  const hold = group(list, (t) => { const h = holdMinutes(t); return bucketOf(h === null ? null : Math.round(h * 10) / 10, HOLD_BUCKETS); }, HOLD_BUCKETS);
+  const tickers = [...new Set(list.map((t) => String(t.ticker || "")).filter(Boolean))].sort();
+  const ticker = group(list, (t) => String(t.ticker || ""), tickers.map((k) => [k, k]));
+  return [
+    { key: "side", title: "Call vs Put", rows: side },
+    { key: "time", title: "Time of day bought (ET)", rows: time },
+    { key: "hold", title: "Hold time", rows: hold },
+    { key: "ticker", title: "By ticker", rows: ticker },
+  ];
 }
 
 /** Symbol scorecard over the range: symbols traded, win rate, winners / losers / break-even, P&L per symbol. */

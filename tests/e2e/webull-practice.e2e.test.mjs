@@ -164,9 +164,16 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.equal(await pnl.locator(tid("wb-cal-this")).isDisabled(), true);
       assert.equal(await pnl.locator(tid("wb-cal-next")).isDisabled(), true);
       assert.equal(await text(pnl.locator(tid("wb-cal-total"))), "Month: −$12 · 1 day traded");
-      // CALL VS PUT under the calendar, over the chosen range (All)
-      assert.equal(await text(pnl.locator(tid("wb-side-call"))), "Calls 2 100% +$709.70");
-      assert.equal(await text(pnl.locator(tid("wb-side-put"))), "Puts 2 0% −$42.00");
+      // under the calendar, the Ticker trader's tables over the chosen range (All) (his "I want CALL VS PUT, TIME OF
+      // DAY BOUGHT (ET), HOLD TIME, BY TICKER", 2026-12-02)
+      const rows = async (key) => (await pnl.locator(`${tid(`wb-breakdown-${key}`)} .tj-tr:not(.is-head)`).allInnerTexts())
+        .map((t) => t.replace(/\s+/g, " ").trim());
+      assert.deepEqual(await pnl.locator(`${tid("wb-pnl-breakdowns")} h5`).allInnerTexts(),
+        ["CALL VS PUT", "TIME OF DAY BOUGHT (ET)", "HOLD TIME", "BY TICKER"]);
+      assert.deepEqual(await rows("side"), ["Calls 2 100% +$710", "Puts 2 0% −$42"]);
+      assert.deepEqual(await rows("time"), ["9:30-10:00 4 50% +$668", "10:00-11:00 0 – –", "11:00-13:00 0 – –", "13:00-15:00 0 – –", "15:00-16:00 0 – –"]);
+      assert.deepEqual(await rows("hold"), ["Under 5 min 0 – –", "5-15 min 0 – –", "15-60 min 1 100% +$80", "1-3 hours 2 0% −$42", "Over 3 hours 1 100% +$630"]);
+      assert.deepEqual(await rows("ticker"), ["AAPL 1 0% −$30", "GOOGL 1 100% +$630", "SPY 1 100% +$80", "TSLA 1 0% −$12"]);
       // the symbol scorecard
       assert.equal(await text(pnl.locator(tid("wb-score-symbols"))), "SYMBOLS TRADED 4");
       assert.equal(await text(pnl.locator(tid("wb-score-win"))), "WIN RATE 50%");

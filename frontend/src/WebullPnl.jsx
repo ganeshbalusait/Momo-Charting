@@ -4,7 +4,7 @@
 // (the engine's `journal`), so his own Webull trades are in it too. Words and numbers: webullPnl.js.
 import { useState } from "react";
 import {
-  PNL_DEFAULT_RANGE, PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlSideTable, pnlTradeDays,
+  PNL_DEFAULT_RANGE, PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, pnlTradeDays,
 } from "./webullPnl.js";
 
 const ACCOUNTS = [["cash", "Cash"], ["margin", "Margin"]];
@@ -77,21 +77,27 @@ function Calendar({ acct, today }) {
   );
 }
 
-/** The Ticker trader's CALL VS PUT table, over the chosen range. */
-function SideTable({ rows }) {
+/** The Ticker trader's tables (Call vs Put, Time of day bought, Hold time, By ticker), over the chosen range. */
+function Breakdowns({ tables }) {
   return (
-    <div className="wb-pnl-side-table" data-testid="wb-pnl-side">
-      <h5>CALL VS PUT</h5>
-      <div className="tj-table" role="table" aria-label="Call vs Put">
-        <div className="tj-tr is-head" role="row"><span role="columnheader" /><span role="columnheader">Trades</span>
-          <span role="columnheader">Win</span><span role="columnheader">Net</span></div>
-        {rows.map((r) => (
-          <div key={r.key} className={"tj-tr" + (r.trades ? "" : " is-empty")} role="row" data-testid={`wb-side-${r.key.toLowerCase()}`}>
-            <span role="cell">{r.label}</span><span role="cell">{r.trades}</span><span role="cell">{r.win}</span>
-            <b role="cell" className={r.tone}>{r.net}</b>
-          </div>
-        ))}
-      </div>
+    <div className="tj-breakdowns wb-pnl-breakdowns" data-testid="wb-pnl-breakdowns">
+      {tables.map((table) => (
+        <div key={table.key} className="wb-pnl-side-table" data-testid={`wb-breakdown-${table.key}`}>
+          <h5>{table.title.toUpperCase()}</h5>
+          {table.rows.length ? (
+            <div className="tj-table" role="table" aria-label={table.title}>
+              <div className="tj-tr is-head" role="row"><span role="columnheader" /><span role="columnheader">Trades</span>
+                <span role="columnheader">Win</span><span role="columnheader">Net</span></div>
+              {table.rows.map((r) => (
+                <div key={r.key} className={"tj-tr" + (r.trades ? "" : " is-empty")} role="row">
+                  <span role="cell">{r.label}</span><span role="cell">{r.trades}</span><span role="cell">{r.win}</span>
+                  <b role="cell" className={r.tone}>{r.net}</b>
+                </div>
+              ))}
+            </div>
+          ) : <span className="tt-why">No closed trades in this range.</span>}
+        </div>
+      ))}
     </div>
   );
 }
@@ -191,7 +197,7 @@ export default function WebullPnl({ view, mode, today }) {
           </div>
           <Trend overview={overview} />
           <Calendar key={key} acct={acct} today={today} />
-          <SideTable rows={pnlSideTable(acct, range, today)} />
+          <Breakdowns tables={pnlBreakdowns(acct, range, today)} />
           <Scorecard score={score} />
           </>) : (
           <div className="wb-pnl-trades" role="tabpanel" data-testid="wb-pnl-trades">

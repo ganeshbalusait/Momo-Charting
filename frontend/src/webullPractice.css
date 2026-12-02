@@ -106,3 +106,4 @@
 .wb .wb-pnl-cal .is-down { color: var(--desk-down); }
 .wb .wb-pnl-cal .desk-cal-total { white-space: nowrap; }
 .wb .wb-pnl-side-table h5 { margin: 4px 0 6px; font-size: 13px; letter-spacing: 0.08em; color: var(--tt-dim); }
+.wb .wb-pnl-breakdowns { margin-top: 4px; }
