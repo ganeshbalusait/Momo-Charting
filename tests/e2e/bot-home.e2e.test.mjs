@@ -121,6 +121,8 @@ function canned(desk = { json: DESK_DOC }) {
     [LEARNING_READ]: { json: TEAM },
     [AI_READ]: { json: AI_REPORT },
     [MIRROR_READ]: { json: MIRRORS },
+    // The Webull practice section on the home screen (2026-12-01): its own spec covers it; here it only must not reach the server.
+    "GET /api/momx-scanner/ticker-trader/webull": { status: 503, json: { error: "not in this spec" } },
   };
 }
 
