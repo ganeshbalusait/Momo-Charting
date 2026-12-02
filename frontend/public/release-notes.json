@@ -2,6 +2,13 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-01T23:57:06-05:00",
+      "heading": "Webull practice (building): steadier syncing with Webull",
+      "items": [
+        "Groundwork, nothing changes on screen yet: two trades on the same contract no longer mix up their counts, a trade you closed in Webull stays closed, a refused sale backs off and Stop or 3:50 PM always gets a fresh try, and a forced sale with no live bid uses Webull's own price only when it is believable."
+      ]
+    },
+    {
       "at": "2026-12-01T23:49:28-05:00",
       "heading": "Webull practice (building): the chart Entry reaches Webull",
       "items": [

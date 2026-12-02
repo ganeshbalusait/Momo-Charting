@@ -436,6 +436,8 @@ CLOSE_CHECKS = 2             # reads in a row that must show fewer contracts bef
 CLOSE_SECONDS = 10.0         # ... and for at least this long (Webull's position can lag a fill)
 NO_BID_SECONDS = 10.0        # a forced sale (Stop / 3:50) waits this long for a fresh bid, then uses the last price
 MAX_REFUSALS = 10            # a sale Webull refuses this many times stops and says so
+STUCK_RETRY_SECONDS = 300.0  # ... but a forced sale (Stop / 3:50) still tries once every 5 minutes
+PRICE_FRESH_SECONDS = 60.0   # a last bid (or Webull's position price) older than this is not preferred
 OPEN_AT, SELL_OFF_AT, ALERT_AT, CLOSE_AT = dtime(9, 30), dtime(15, 50), dtime(15, 58), dtime(16, 0)
 DONE = frozenset({"FILLED", "CANCELLED", "REJECTED", "FAILED", "EXPIRED", "REFUSED"})
 KEEP_DAYS = 5                # finished legs kept in state.json this many days
@@ -475,6 +477,11 @@ def _held(leg: Mapping) -> int:
 
 def _selling(leg: Mapping) -> int:
     return sum(max(0, int(o["qty"]) - int(o["filled"])) for o in leg["sells"] if not _done(o))
+
+
+def _unproven(leg: Mapping) -> int:
+    """Contracts marked "Closed in Webull" without his own order in Webull to prove it."""
+    return sum(int(c.get("n") or 0) for c in leg.get("outsideCloses") or [] if not c.get("evidence"))
 
 
 def _active(leg: Mapping) -> bool:
@@ -664,7 +671,8 @@ class WebullPaper:
                        "reason": None, "webullQty": None, "posSeen": False, "shortChecks": 0, "lastBid": None,
                        "stopAsked": False, "sellAll": False, "webullClosed": False, "alerted": None,
                        "outsideCloses": [], "shortSince": None, "filledSeen": None, "mark": None,
-                       "noBidSince": None, "waiting": False, "refusals": 0, "retryAt": None, "stuck": False}
+                       "noBidSince": None, "waiting": False, "refusals": 0, "retryAt": None, "stuck": False,
+                       "soldSeen": 0, "extraChecks": 0, "extraSince": None, "markTs": None, "lastBidTs": None}
                 self._event(leg, f"Buy {clean['qty']} at ${clean['price']:.2f} limit going to Webull {name}.", now)
                 self._legs.append(leg)
             self._save()                     # saved before anything is sent
@@ -707,6 +715,7 @@ class WebullPaper:
             else:
                 continue
             leg["sellAll"], leg["keep"], leg["reason"] = True, 0, reason
+            leg["stuck"], leg["refusals"], leg["retryAt"], leg["attempt"] = False, 0, None, 1
 
     def _get_client(self, ts: float) -> Any:
         if self._client is not None:
@@ -916,8 +925,11 @@ class WebullPaper:
             with self._lock:
                 if _transient(exc):
                     order["cancelAsked"] = False      # asked again next pass
-                else:                                 # shown; asked again CHASE_SECONDS later (_decide)
-                    self._event(leg, f"Webull would not cancel: {exc.message or exc.code}", now)
+                else:                                 # shown once per reason; asked again CHASE_SECONDS later
+                    why = exc.message or exc.code
+                    if order.get("cancelError") != why:
+                        order["cancelError"] = why
+                        self._event(leg, f"Webull would not cancel: {why}", now)
                 self._save()
 
     def _read_positions(self, client: Any, aid: str) -> tuple[list | None, bool]:
@@ -1027,73 +1039,104 @@ class WebullPaper:
             self._sell_refused(leg, order, now)
 
     def _sell_refused(self, leg: dict, order: dict, now: datetime) -> None:
-        """A sell Webull refused or ended stays due: sent again on the next pass (the rule's own sale) or at
-        the next chase step (Stop / 3:50), at most MAX_REFUSALS times."""
+        """A sell Webull refused or ended stays due and is sent again CHASE_SECONDS later, one step cheaper.
+        After MAX_REFUSALS it is "stuck": the rule's own sales stop; a forced sale (Stop / 3:50) still tries
+        once every STUCK_RETRY_SECONDS. Stop or 3:50 clears it (_rules)."""
         leg["refusals"] = int(leg.get("refusals") or 0) + 1
         leg["attempt"] = int(order["attempt"]) + 1
-        leg["retryAt"] = now.timestamp() + (CHASE_SECONDS if leg["sellAll"] else 0)
-        if leg["refusals"] >= MAX_REFUSALS and not leg.get("stuck"):
-            leg["stuck"] = True
-            self._event(leg, "Webull keeps refusing the sale: check Webull.", now)
+        leg["retryAt"] = now.timestamp() + CHASE_SECONDS
+        if leg["refusals"] >= MAX_REFUSALS:
+            leg["retryAt"] = now.timestamp() + STUCK_RETRY_SECONDS
+            if not leg.get("stuck"):
+                leg["stuck"] = True
+                self._event(leg, "Webull keeps refusing the sale: check Webull.", now)
 
     def _sync_positions(self, busy: list, positions: Mapping, now: datetime) -> list:
-        """Webull's own count for each leg's contract. Returns the legs whose shortfall has shown on
-        CLOSE_CHECKS reads in a row over at least CLOSE_SECONDS, with no new fill in between (Webull's
-        position can lag a fill). Contracts marked "Closed in Webull" that Webull shows again come back."""
-        short, pools, ts = [], {}, now.timestamp()
+        """Webull's own count for each contract, shared out over every leg on that contract in that account.
+        Returns the legs whose shortfall has shown on CLOSE_CHECKS reads in a row over at least
+        CLOSE_SECONDS, with no new fill in between (Webull's position can lag a fill). A close we only
+        inferred (no order of his seen) comes back when Webull shows more than all the legs hold, on the
+        same 2 reads / 10 s, on a pass with no new fill of ours."""
+        short, ts, groups, moved = [], now.timestamp(), {}, set()
         for leg in busy:
             if leg["filled"] <= 0 or not leg.get("accountId"):
                 continue
-            changed = leg.get("filledSeen") != leg["filled"]
-            leg["filledSeen"] = leg["filled"]
+            if leg.get("filledSeen") != leg["filled"] or int(leg.get("soldSeen") or 0) != leg["sold"]:
+                moved.add(id(leg))
+            leg["filledSeen"], leg["soldSeen"] = leg["filled"], leg["sold"]
             rows, known = positions.get(leg["account"], (None, False))
-            if rows is None or not known:
-                leg["shortChecks"], leg["shortSince"] = 0, None   # unknown: keep the last known count
+            if rows is None or not known:            # unknown: keep the last known count, decide nothing
+                leg["shortChecks"], leg["shortSince"], leg["extraChecks"], leg["extraSince"] = 0, None, 0, None
                 continue
-            pool = pools.setdefault(leg["account"], {})
-            if leg["symbol"] not in pool:
-                mine_rows = [r for r in rows if isinstance(r, Mapping) and r.get("symbol") == leg["symbol"]]
-                count = sum(int(r.get("qty") or 0) for r in mine_rows)
-                value = sum(_num(r.get("value")) or 0 for r in mine_rows)
-                pool[leg["symbol"]] = count
-                if count > 0 and value > 0:
-                    leg["mark"] = round(value / (count * 100), 2)    # Webull's market value is in dollars
-            if pool[leg["symbol"]] > _held(leg) and leg["outside"] > 0:
-                self._shown_again(leg, min(leg["outside"], pool[leg["symbol"]] - _held(leg)), now)
-            held = _held(leg)
-            mine = max(0, min(held, pool[leg["symbol"]]))
-            pool[leg["symbol"]] -= mine
-            leg["webullQty"] = mine
-            if mine > 0:
-                leg["posSeen"] = True
-            if held > mine and leg["posSeen"] and not changed:
-                leg["shortChecks"] += 1
-                leg["shortSince"] = leg.get("shortSince") or ts
-                if leg["shortChecks"] >= CLOSE_CHECKS and ts - leg["shortSince"] >= CLOSE_SECONDS:
-                    short.append(leg)
-            else:
-                leg["shortChecks"], leg["shortSince"] = 0, None
+            groups.setdefault((leg["account"], leg["symbol"]), []).append(leg)
+        for (account, symbol), legs in groups.items():
+            rows = [r for r in positions[account][0] if isinstance(r, Mapping) and r.get("symbol") == symbol]
+            count = sum(int(r.get("qty") or 0) for r in rows)
+            value = sum(_num(r.get("value")) or 0 for r in rows)
+            for leg in legs:
+                if count > 0 and value > 0:          # Webull's market value is in dollars
+                    leg["mark"], leg["markTs"] = round(value / (count * 100), 2), ts
+            self._maybe_shown_again(legs, count - sum(_held(l) for l in legs),
+                                    any(id(l) in moved for l in legs), now)
+            pool = count
+            for leg in legs:
+                held = _held(leg)
+                mine = max(0, min(held, pool))
+                pool -= mine
+                leg["webullQty"] = mine
+                if mine > 0:
+                    leg["posSeen"] = True
+                if held > mine and leg["posSeen"] and id(leg) not in moved:
+                    leg["shortChecks"] += 1
+                    leg["shortSince"] = leg.get("shortSince") or ts
+                    if leg["shortChecks"] >= CLOSE_CHECKS and ts - leg["shortSince"] >= CLOSE_SECONDS:
+                        short.append(leg)
+                else:
+                    leg["shortChecks"], leg["shortSince"] = 0, None
         return short
 
+    def _maybe_shown_again(self, legs: list, extra: int, moved: bool, now: datetime) -> None:
+        ts = now.timestamp()
+        loose = [l for l in legs if _unproven(l) > 0]
+        if extra <= 0 or not loose or moved:
+            for leg in legs:
+                leg["extraChecks"], leg["extraSince"] = 0, None
+            return
+        for leg in loose:
+            leg["extraChecks"] = int(leg.get("extraChecks") or 0) + 1
+            leg["extraSince"] = leg.get("extraSince") or ts
+        if not all(l["extraChecks"] >= CLOSE_CHECKS and ts - l["extraSince"] >= CLOSE_SECONDS for l in loose):
+            return
+        for leg in loose:
+            count = min(extra, _unproven(leg))
+            if count > 0:
+                self._shown_again(leg, count, now)
+                extra -= count
+            leg["extraChecks"], leg["extraSince"] = 0, None
+
     def _shown_again(self, leg: dict, count: int, now: datetime) -> None:
-        """Webull shows contracts we had marked "Closed in Webull": undo that (latest close first)."""
+        """Webull shows contracts we had marked "Closed in Webull" without proof: undo that (latest first).
+        A close backed by his own order in Webull is never undone."""
         closes, left = leg.setdefault("outsideCloses", []), count
-        while left > 0 and closes:
-            last = closes[-1]
-            take = min(left, int(last["n"]))
-            if last.get("price") and leg["paid"]:
-                leg["realized"] -= (last["price"] - leg["paid"]) * take * 100
-            last["n"] -= take
+        for close in reversed(closes):
+            if left <= 0:
+                break
+            if close.get("evidence"):
+                continue
+            take = min(left, int(close["n"]))
+            if close.get("price") and leg["paid"]:
+                leg["realized"] -= (close["price"] - leg["paid"]) * take * 100
+            close["n"] -= take
             left -= take
-            if last["n"] <= 0:
-                closes.pop()
-        leg["outside"] -= count
+        leg["outsideCloses"] = [c for c in closes if int(c["n"]) > 0]
+        undone = count - left
+        leg["outside"] -= undone
         if not leg["sellAll"]:
-            leg["keep"] += count
+            leg["keep"] += undone
         leg["webullClosed"] = False
         if leg.get("reason") == "Closed in Webull":
             leg["reason"] = None
-        self._event(leg, f"Webull shows them again: managing {count} again.", now)
+        self._event(leg, f"Webull shows them again: managing {undone} again.", now)
 
     def _our_ids(self) -> set:
         return {o["id"] for leg in self._legs for o in _orders(leg)}
@@ -1109,7 +1152,7 @@ class WebullPaper:
                   and str(r.get("side") or "").upper() == "SELL" and r.get("id") not in ours and _num(r.get("price"))]
         price = max(theirs)[2] if theirs else leg.get("lastBid")
         leg["outside"] += count
-        leg.setdefault("outsideCloses", []).append({"n": count, "price": price})
+        leg.setdefault("outsideCloses", []).append({"n": count, "price": price, "evidence": bool(theirs)})
         if price and leg["paid"]:
             leg["realized"] += (price - leg["paid"]) * count * 100
         self._event(leg, f"Closed in Webull: {count} at ${price:.2f}." if price else f"Closed in Webull: {count}.", now)
@@ -1133,7 +1176,7 @@ class WebullPaper:
         bid = _num(quote.get("bid")) if fresh(quote, now) else None
         bid = bid if bid and bid > 0 else None
         if bid:
-            leg["lastBid"], leg["bidAt"] = bid, now.isoformat(timespec="seconds")
+            leg["lastBid"], leg["bidAt"], leg["lastBidTs"] = bid, now.isoformat(timespec="seconds"), now.timestamp()
         stock_quote = quotes.get(leg["ticker"])
         stock = _num(stock_quote.get("last")) if fresh(stock_quote, now) else None   # no time on it: not used
 
@@ -1162,7 +1205,7 @@ class WebullPaper:
                 leg["waiting"] = True
                 self._event(leg, f"Waiting for a fresh bid to sell {held}.", now)
             if ts - leg["noBidSince"] >= NO_BID_SECONDS:
-                price = leg.get("lastBid") or leg.get("mark")
+                price = self._fallback_price(leg, ts)
 
         buy = leg["buy"]
         if not _done(buy) and not buy["cancelAsked"] and (due > 0 or leg["sellAll"] or leg["webullClosed"]):
@@ -1177,20 +1220,22 @@ class WebullPaper:
             if (not _done(order) and order["status"] != "SENDING" and order["cancelAsked"]
                     and ts - float(order.get("cancelAskedAt") or ts) >= CHASE_SECONDS):
                 self._ask_cancel(leg, order, ts, cancels)
-                self._event(leg, "Webull has not cancelled it yet: asking again.", now)
+                if not order.get("reasked"):
+                    order["reasked"] = True
+                    self._event(leg, "Webull has not cancelled it yet: asking again.", now)
         cap = leg["webullQty"] if leg["webullQty"] is not None else held
         for order in leg["sells"]:
             if _done(order) or order["status"] == "SENDING" or order["cancelAsked"]:
                 continue
             if leg["webullClosed"] and held == 0:
                 self._ask_cancel(leg, order, ts, cancels)
-            elif selling > cap:
+            elif selling > held:                 # only after "Closed in Webull" was confirmed
                 self._ask_cancel(leg, order, ts, cancels)
                 self._event(leg, "Webull holds fewer than the open sell: sending it again, smaller.", now)
             elif price and order.get("sentAt") and ts - order["sentAt"] >= CHASE_SECONDS:
                 self._ask_cancel(leg, order, ts, cancels)
                 self._event(leg, f"Sell not filled in {int(CHASE_SECONDS)} s: cancelling it to re-price.", now)
-        if due <= 0 or not price or leg.get("stuck") or ts < float(leg.get("retryAt") or 0):
+        if due <= 0 or not price or (leg.get("stuck") and not leg["sellAll"]) or ts < float(leg.get("retryAt") or 0):
             return
         qty = min(due, cap - selling)        # never more than Webull holds, nor than is not already selling
         if qty <= 0:
@@ -1200,6 +1245,20 @@ class WebullPaper:
                        client_order_id(leg["entryId"], leg["account"], "SELL", len(leg["sells"]) + 1), attempt)
         leg["sells"].append(order)
         sends.append((leg, order))
+
+    @staticmethod
+    def _fallback_price(leg: Mapping, ts: float) -> float | None:
+        """A forced sale's price with no fresh bid: a last bid under a minute old; else Webull's own price for
+        the position when recent and believable (1/100 to 10 times what was paid); else an older last bid;
+        else none (keep waiting)."""
+        bid, bid_ts = leg.get("lastBid"), float(leg.get("lastBidTs") or 0)
+        if bid and ts - bid_ts <= PRICE_FRESH_SECONDS:
+            return bid
+        mark, paid = leg.get("mark"), leg.get("paid")
+        if (mark and paid and paid / 100 <= mark <= paid * 10
+                and ts - float(leg.get("markTs") or 0) <= PRICE_FRESH_SECONDS):
+            return mark
+        return bid or None
 
     def _ask_cancel(self, leg: dict, order: dict, ts: float, cancels: list) -> None:
         order["cancelAsked"], order["cancelAskedAt"] = True, ts
