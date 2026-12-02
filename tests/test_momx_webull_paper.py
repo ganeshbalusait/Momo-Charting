@@ -180,7 +180,7 @@ class _FakeTrade:
         return reply if isinstance(reply, _Reply) else _Reply(reply)
 
     def __getattr__(self, name):
-        if name.startswith("get_") or name in ("place_order", "cancel_order"):
+        if name.startswith(("get_", "list_")) or name in ("place_order", "cancel_order"):
             return lambda *a, **k: self._do(name, *a, **k)
         raise AttributeError(name)
 
@@ -192,8 +192,8 @@ def test_client_reads_through_the_sdk_and_keeps_the_raw_reply():
                              {"account_id": "333", "account_class": "OTHER"}],
         "get_account_balance": REAL_MARGIN_BALANCE,
         "get_account_position": [{"symbol": "NVDA261120C00104000", "quantity": "1"}],
-        "get_order_open": [{"client_order_id": "o1", "status": "SUBMITTED"}],
-        "get_order_history": {"orders": [{"client_order_id": "h1", "status": "FILLED"}]},
+        "list_order_open": [{"client_order_id": "o1", "status": "SUBMITTED"}],
+        "list_order_history": {"orders": [{"client_order_id": "h1", "status": "FILLED"}]},
         "get_order_detail": {"client_order_id": "d1", "orders": [{"status": "FILLED", "filled_quantity": "3"}]},
     })
     client = wp.SandboxClient._from_trade(fake)
@@ -204,8 +204,24 @@ def test_client_reads_through_the_sdk_and_keeps_the_raw_reply():
     assert client.open_orders("222")[0]["id"] == "o1"
     assert client.today_orders("222", "2026-12-01")[0]["status"] == "FILLED"
     assert client.detail("222", "d1")["filled"] == 3
-    history = [c for c in fake.calls if c[0] == "get_order_history"][0]
-    assert history[1][0] == "222" and history[2]["start_date"] == "2026-12-01" and history[2]["end_date"] == "2026-12-01"
+    history = [c for c in fake.calls if c[0] == "list_order_history"][0]
+    assert history[1][0] == "222"
+    assert history[2]["start_time"] == "2026-12-01T00:00:00.000-0500"
+    assert history[2]["end_time"] == "2026-12-01T23:59:59.999-0500"
+    assert not [c for c in fake.calls if c[0] in ("get_order_open", "get_order_history")]
+
+
+def test_open_and_history_fall_back_to_the_older_calls_when_the_new_ones_are_refused():
+    """Task 3 review fix 3: list_order_open / list_order_history are the current calls; if the sandbox
+    answers 404 to them, the older (deprecated) calls are used."""
+    from webull.core.exception.exceptions import ServerException
+    gone = ServerException("NOT_FOUND", "no such path", 404, "r")
+    fake = _FakeTrade({"get_order_open": [{"client_order_id": "o1"}],
+                       "get_order_history": [{"client_order_id": "h1"}]},
+                      raise_on={"list_order_open": gone, "list_order_history": gone})
+    client = wp.SandboxClient._from_trade(fake)
+    assert client.open_orders("222")[0]["id"] == "o1"
+    assert client.today_orders("222", "2026-12-01")[0]["id"] == "h1"
 
 
 def test_client_place_and_cancel_go_to_the_fake_only():
@@ -219,10 +235,11 @@ def test_client_place_and_cancel_go_to_the_fake_only():
 
 
 def test_open_orders_pages_through_until_a_short_page():
-    pages = {None: [{"client_order_id": f"a{i}"} for i in range(wp.PAGE_SIZE)], f"a{wp.PAGE_SIZE - 1}": [{"client_order_id": "b0"}]}
-    fake = _FakeTrade({"get_order_open": lambda aid, page_size=None, last_client_order_id=None: pages[last_client_order_id]})
+    pages = {None: {"orders": [{"client_order_id": f"a{i}"} for i in range(3)], "pagination_key": "k2"},
+             "k2": {"orders": [{"client_order_id": "b0"}]}}
+    fake = _FakeTrade({"list_order_open": lambda aid, pagination_key=None: pages[pagination_key]})
     rows = wp.SandboxClient._from_trade(fake).open_orders("222")
-    assert len(rows) == wp.PAGE_SIZE + 1 and rows[-1]["id"] == "b0"
+    assert [r["id"] for r in rows] == ["a0", "a1", "a2", "b0"]
 
 
 def test_a_417_becomes_a_webull_error():
@@ -281,7 +298,30 @@ def test_the_sdk_writes_no_log_file(tmp_path, monkeypatch):
 
 def test_tests_cannot_build_a_real_client():
     with pytest.raises(RuntimeError):
-        wp.SandboxClient("k", "s")
+        wp.SandboxClient("k", "s", token_dir="x")
+
+
+def test_the_client_must_be_told_where_its_token_file_goes():
+    """Task 3 review fix 1: with no token folder the SDK writes conf/token.txt wherever the app runs."""
+    import ast  # the conftest guard replaces __init__ in tests, so its signature is read from the source
+    tree = ast.parse(Path(wp.__file__).read_text(encoding="utf-8"))
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "SandboxClient")
+    init = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+    names = [arg.arg for arg in init.args.kwonlyargs]
+    assert "token_dir" in names
+    assert init.args.kw_defaults[names.index("token_dir")] is None   # keyword-only, no default
+    for empty in ("", None, "  "):
+        with pytest.raises(ValueError):
+            wp._token_folder(empty)
+    assert wp._token_folder(Path("x")) == "x"
+
+
+def test_an_occ_symbol_is_used_as_it_is():
+    """Task 3 review fix 4: a row whose symbol is already a full OCC symbol keeps it, even beside OCC parts."""
+    row = {"symbol": "NVDA261120C00104000", "option_expire_date": "2026-11-20", "option_type": "CALL",
+           "strike_price": "104", "quantity": "2"}
+    assert wp.read_positions([row])[0]["symbol"] == "NVDA261120C00104000"
+    assert wp.read_order({"symbol": "SPY261205P00600000", "strike_price": "600"})["symbol"] == "SPY261205P00600000"
 
 
 def test_the_module_talks_only_to_the_sandbox():
@@ -289,3 +329,622 @@ def test_the_module_talks_only_to_the_sandbox():
     hosts = re.findall(r"[a-z0-9.-]*webull\.com", source, flags=re.IGNORECASE)
     assert hosts, "the sandbox host should be named in the module"
     assert set(hosts) == {"api.sandbox.webull.com"}
+
+
+# ==== the engine (Task 4) =========================================================================
+# FakeWebull has SandboxClient's method names; nothing here reaches Webull or any quote server.
+
+from datetime import datetime, timedelta  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
+
+ET = ZoneInfo("America/New_York")
+CASH_ID, MARGIN_ID = "C00001111", "M00002222"
+CONTRACT = "NVDA  261120C00104000"
+SYM = "NVDA261120C00104000"
+SPEC = {"entryId": "e1", "ticker": "NVDA", "side": "CALL", "contract": CONTRACT, "strike": 104,
+        "expiry": "2026-11-20", "price": 1.05, "qty": 3, "stopStock": 100.0}
+
+
+class FakeWebull:
+    def __init__(self):
+        self.ids = {"INDIVIDUAL_CASH": CASH_ID, "INDIVIDUAL_MARGIN": MARGIN_ID}
+        self.calls = []
+        self.orders = {}
+        self.pos = {CASH_ID: {}, MARGIN_ID: {}}
+        self.pos_doc = {}
+        self.outside = {CASH_ID: [], MARGIN_ID: []}
+        self.raw = {}
+        self.refuse = None
+
+    def accounts(self):
+        self.calls.append(("accounts",))
+        return dict(self.ids)
+
+    def balance(self, aid):
+        self.calls.append(("balance", aid))
+        self.raw["balance"] = {"total_net_liquidation_value": "5000"}
+        return {"value": 5000.0, "cash": 4000.0, "buyingPower": 3000.0, "dayPl": 12.5, "openPl": -3.0}
+
+    def positions(self, aid):
+        self.calls.append(("positions", aid))
+        doc = self.pos_doc.get(aid)
+        if doc is None:
+            doc = [{"symbol": s, "quantity": q} for s, q in self.pos[aid].items() if q]
+        self.raw["positions"] = doc
+        return wp.read_positions(doc)
+
+    def open_orders(self, aid):
+        self.calls.append(("open_orders", aid))
+        return [dict(o) for (a, _), o in self.orders.items() if a == aid and o["status"] in ("SUBMITTED", "PARTIAL_FILLED")]
+
+    def today_orders(self, aid, day):
+        self.calls.append(("today_orders", aid, day))
+        return [dict(o) for (a, _), o in self.orders.items() if a == aid] + [dict(o) for o in self.outside[aid]]
+
+    def place(self, aid, order):
+        self.calls.append(("place", aid, order))
+        if self.refuse:
+            msg, self.refuse = self.refuse, None
+            raise wp.WebullError(417, "ORDER_REJECTED", msg)
+        leg = order["legs"][0]
+        sym = wp._occ(order["symbol"], leg["option_expire_date"], leg["option_type"], leg["strike_price"])
+        self.orders[(aid, order["client_order_id"])] = {
+            "id": order["client_order_id"], "symbol": sym, "side": order["side"], "qty": int(order["quantity"]),
+            "limit": float(order["limit_price"]), "status": "SUBMITTED", "filled": 0, "price": None, "at": None}
+        return {"client_order_id": order["client_order_id"]}
+
+    def detail(self, aid, oid):
+        self.calls.append(("detail", aid, oid))
+        order = self.orders.get((aid, oid))
+        if order is None:
+            raise wp.WebullError(404, "NOT_FOUND", "order not found")
+        return dict(order)
+
+    def cancel(self, aid, oid):
+        self.calls.append(("cancel", aid, oid))
+        order = self.orders[(aid, oid)]
+        if order["status"] != "FILLED":
+            order["status"] = "CANCELLED"
+        return {}
+
+    # ---- scripting helpers
+    def placed(self, aid=None, side=None):
+        return [c[2] for c in self.calls if c[0] == "place" and aid in (None, c[1]) and side in (None, c[2]["side"])]
+
+    def last(self, aid, side):
+        return self.orders[(aid, self.placed(aid, side)[-1]["client_order_id"])]
+
+    def fill(self, aid, side, n, price):
+        order = self.last(aid, side)
+        order["filled"] += n
+        order["price"] = price
+        order["status"] = "FILLED" if order["filled"] >= order["qty"] else "PARTIAL_FILLED"
+        self.pos[aid][order["symbol"]] = self.pos[aid].get(order["symbol"], 0) + (n if side == "BUY" else -n)
+
+    def kinds(self):
+        return [c[0] for c in self.calls]
+
+
+class Clock:
+    def __init__(self, h=10, m=0):
+        self.now = datetime(2026, 12, 1, h, m, tzinfo=ET)
+
+    def __call__(self):
+        return self.now
+
+    def step(self, seconds):
+        self.now += timedelta(seconds=seconds)
+
+    def at(self, h, m, s=0):
+        self.now = self.now.replace(hour=h, minute=m, second=s)
+
+
+class Quotes:
+    def __init__(self, clock):
+        self.clock, self.bid, self.stock, self.stale, self.asked = clock, None, 105.0, False, []
+
+    def __call__(self, symbols):
+        self.asked.append(list(symbols))
+        ts = self.clock.now.timestamp() - (600 if self.stale else 0)
+        quotes = {"NVDA": {"bid": self.stock, "ask": self.stock, "last": self.stock, "quoteAt": ts}}
+        if self.bid is not None:
+            quotes[CONTRACT] = {"bid": self.bid, "ask": round(self.bid + 0.05, 2), "last": self.bid, "quoteAt": ts}
+        return {"asOf": self.clock.now.timestamp(), "quotes": quotes}
+
+
+def make(tmp_path, mode="margin"):
+    fake, clock = FakeWebull(), Clock()
+    quotes, alerts = Quotes(clock), []
+    eng = wp.WebullPaper(tmp_path, client=fake, quotes_fetch=quotes, alert=lambda t, b: alerts.append((t, b)), clock=clock)
+    eng.set_mode(mode)
+    return eng, fake, clock, quotes, alerts
+
+
+def tick(eng, clock, seconds=3):
+    clock.step(seconds)
+    eng.work()
+
+
+def leg_of(eng, account="margin", entry="e1"):
+    return next(l for l in eng.view()["legs"] if l["account"] == account and l["entryId"] == entry)
+
+
+def texts(leg):
+    return [e["text"] for e in leg["events"]]
+
+
+def bought(tmp_path, n=3, price=1.00, mode="margin", account=MARGIN_ID):
+    """Open the trade, send the buy and have Webull fill n of it."""
+    eng, fake, clock, quotes, alerts = make(tmp_path, mode)
+    eng.open_trade(SPEC)
+    eng.work()
+    fake.fill(account, "BUY", n, price)
+    tick(eng, clock)
+    return eng, fake, clock, quotes, alerts
+
+
+def test_mode_defaults_to_margin_and_is_saved(tmp_path):
+    eng = wp.WebullPaper(tmp_path, client=FakeWebull(), clock=Clock())
+    assert eng.mode() == "margin"
+    assert eng.set_mode("Both") == "both"
+    doc = json.loads((tmp_path / "mode.json").read_text(encoding="utf-8"))
+    assert doc["mode"] == "both" and doc["savedAt"].startswith("2026-12-01T10:00")
+    assert wp.WebullPaper(tmp_path, client=FakeWebull(), clock=Clock()).mode() == "both"
+
+
+def test_bad_mode_is_refused(tmp_path):
+    eng = wp.WebullPaper(tmp_path, client=FakeWebull(), clock=Clock())
+    with pytest.raises(ValueError):
+        eng.set_mode("real")
+    assert eng.mode() == "margin"
+
+
+@pytest.mark.parametrize("mode,ids,names", [("margin", [MARGIN_ID], ["Margin"]), ("cash", [CASH_ID], ["Cash"]),
+                                            ("both", [CASH_ID, MARGIN_ID], ["Cash", "Margin"]), ("off", [], [])])
+def test_open_trade_sends_one_buy_per_chosen_account(tmp_path, mode, ids, names):
+    eng, fake, clock, quotes, alerts = make(tmp_path, mode)
+    out = eng.open_trade(SPEC)
+    assert out == {"mode": mode, "accounts": names, "error": None}
+    assert fake.calls == []                       # open_trade never touches the network
+    if ids:                                       # saved before anything is sent
+        assert json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))["legs"][0]["buy"]["status"] == "SENDING"
+    eng.work()
+    buys = [c for c in fake.calls if c[0] == "place"]
+    assert [c[1] for c in buys] == ids
+    for _, _, order in buys:
+        assert (order["side"], order["quantity"], order["limit_price"], order["order_type"]) == ("BUY", "3", "1.05", "LIMIT")
+    assert eng.open_trade(SPEC)["accounts"] == names        # the same entry twice makes no second leg
+    eng.work()
+    assert len([c for c in fake.calls if c[0] == "place"]) == len(ids)
+
+
+def test_open_trade_refuses_a_bad_spec_and_after_350(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    assert eng.open_trade(dict(SPEC, qty=0))["error"]
+    assert eng.open_trade(dict(SPEC, price="x"))["error"]
+    clock.at(15, 50)
+    assert eng.open_trade(SPEC)["error"]
+    assert eng.view()["legs"] == []
+
+
+def test_open_trade_without_keys_says_so_and_sends_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(wp, "keys_from", lambda env_path=None: ("", ""))
+    eng = wp.WebullPaper(tmp_path, clock=Clock())
+    out = eng.open_trade(SPEC)
+    assert out == {"mode": "margin", "accounts": [], "error": "Webull keys are not set"}
+    eng.view()
+    eng.work()                                   # would raise RuntimeError (conftest) if it built a client
+    view = eng.view()
+    assert view["keysSet"] is False and view["legs"] == [] and view["error"] == "Webull keys are not set"
+
+
+def test_the_engine_builds_its_client_with_its_own_token_folder(tmp_path, monkeypatch):
+    """Task 3 review fix 1/2: the default client is built on the engine's pass (not in open_trade or view),
+    with the engine's own folder for the SDK's token file."""
+    built = []
+
+    class Built(FakeWebull):
+        def __init__(self, key, secret, *, token_dir):
+            super().__init__()
+            built.append((key, secret, token_dir))
+    monkeypatch.setattr(wp, "keys_from", lambda env_path=None: ("k", "s"))
+    monkeypatch.setattr(wp, "SandboxClient", Built)
+    clock = Clock()
+    eng = wp.WebullPaper(tmp_path, clock=clock, quotes_fetch=Quotes(clock))
+    eng.open_trade(SPEC)
+    eng.view()
+    assert built == []
+    eng.work()
+    assert built == [("k", "s", str(tmp_path))]
+    eng.work()
+    assert len(built) == 1
+
+
+def test_the_first_reply_of_each_kind_is_kept_as_a_sample(tmp_path):
+    """Task 3 review fix 5: samples.json keeps the FIRST raw reply of each kind, trimmed by sample_of."""
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    fake.pos[MARGIN_ID][SYM] = 2
+    tick(eng, clock)
+    doc = json.loads((tmp_path / "samples.json").read_text(encoding="utf-8"))
+    assert doc["positions"] == wp.sample_of("positions", [{"symbol": SYM, "quantity": 3}])
+
+
+def test_each_account_uses_its_own_fill_price_and_count(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path, "both")
+    eng.open_trade(SPEC)
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 1.05)
+    fake.fill(CASH_ID, "BUY", 2, 1.10)
+    tick(eng, clock)
+    assert (leg_of(eng, "margin")["paid"], leg_of(eng, "margin")["held"]) == (1.05, 3)
+    assert (leg_of(eng, "cash")["paid"], leg_of(eng, "cash")["held"]) == (1.10, 2)
+    quotes.bid = 2.10
+    tick(eng, clock)
+    margin_sells = fake.placed(MARGIN_ID, "SELL")
+    assert [(o["quantity"], o["limit_price"]) for o in margin_sells] == [("2", "2.10")]
+    assert fake.placed(CASH_ID, "SELL") == []
+    quotes.bid = 2.20
+    tick(eng, clock)
+    assert [(o["quantity"], o["limit_price"]) for o in fake.placed(CASH_ID, "SELL")] == [("1", "2.20")]
+    assert len(fake.placed(MARGIN_ID, "SELL")) == 1
+
+
+def test_partial_buy_is_cancelled_before_the_sale(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path, n=2)
+    buy_id = fake.placed(MARGIN_ID, "BUY")[0]["client_order_id"]
+    quotes.bid = 2.00
+    tick(eng, clock)
+    acts = [(c[0], c[2] if c[0] == "cancel" else c[2]["side"]) for c in fake.calls if c[0] in ("cancel", "place")]
+    assert acts[-2:] == [("cancel", buy_id), ("place", "SELL")]
+    assert fake.placed(MARGIN_ID, "SELL")[0]["quantity"] == "1"      # 80% of the 2 filled
+    assert leg_of(eng)["buy"]["cancelAsked"] is True
+
+
+def test_chase_reprices_every_30s_bid_bid_minus5_minus10(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 2.00
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    for _ in range(4):
+        tick(eng, clock, 30)        # older than 30 s: cancelled
+        tick(eng, clock, 3)         # Webull says cancelled: sent again, cheaper
+    sells = fake.placed(MARGIN_ID, "SELL")
+    assert [o["limit_price"] for o in sells] == ["2.00", "2.00", "1.95", "1.90", "1.90"]
+    assert all(o["quantity"] == "3" for o in sells)
+    assert len({o["client_order_id"] for o in sells}) == 5
+    assert len([c for c in fake.calls if c[0] == "cancel"]) == 4
+
+
+def test_chase_never_goes_below_a_cent():
+    assert wp.sell_price(0.04, 4) == 0.01 and wp.sell_price(0.06, 3) == 0.01 and wp.sell_price(0.50, 2) == 0.50
+
+
+def test_cancelled_in_webull_stops_managing(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+    eng.work()
+    fake.last(MARGIN_ID, "BUY")["status"] = "CANCELLED"      # he cancels it in Webull's app
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert (leg["status"], leg["closeReason"]) == ("cancelled", "Cancelled in Webull")
+    assert "Cancelled in Webull." in texts(leg)
+    fake.calls.clear()
+    quotes.bid = 5.0
+    tick(eng, clock)
+    assert [c for c in fake.calls if c[0] in ("detail", "place", "cancel")] == []
+
+
+def test_closed_in_webull_is_recorded_at_webulls_price(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 1.30
+    fake.pos[MARGIN_ID][SYM] = 0
+    fake.outside[MARGIN_ID].append({"id": "his-1", "symbol": SYM, "side": "SELL", "qty": 3, "status": "FILLED",
+                                    "filled": 3, "price": 1.40, "at": "2026-12-01 10:00:05"})
+    tick(eng, clock)
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert (leg["status"], leg["closeReason"], leg["held"]) == ("closed", "Closed in Webull", 0)
+    assert "Closed in Webull: 3 at $1.40." in texts(leg)
+    assert leg["pl"] == 120.0
+    assert fake.placed(MARGIN_ID, "SELL") == []
+
+
+def test_partly_closed_in_webull_manages_the_rest(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 1.30
+    fake.pos[MARGIN_ID][SYM] = 1
+    fake.outside[MARGIN_ID].append({"id": "his-1", "symbol": SYM, "side": "SELL", "qty": 2, "status": "FILLED",
+                                    "filled": 2, "price": 1.40})
+    tick(eng, clock)
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert (leg["status"], leg["held"]) == ("open", 1)
+    assert "Closed in Webull: 2 at $1.40." in texts(leg)
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    assert [o["quantity"] for o in fake.placed(MARGIN_ID, "SELL")] == ["1"]
+
+
+def test_sell_cancelled_in_webull_is_sent_again(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 2.00
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    first = fake.placed(MARGIN_ID, "SELL")[0]["client_order_id"]
+    fake.last(MARGIN_ID, "SELL")["status"] = "CANCELLED"     # he cancels our sell in Webull
+    tick(eng, clock)
+    assert "Sell cancelled in Webull: sending it again." in texts(leg_of(eng))
+    sells = fake.placed(MARGIN_ID, "SELL")
+    assert len(sells) == 2 and sells[1]["client_order_id"] != first and sells[1]["quantity"] == "3"
+    assert leg_of(eng)["sells"][1]["attempt"] == 2
+    assert not [c for c in fake.calls if c[0] == "cancel"]
+
+
+def test_never_sells_more_than_webull_holds(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    fake.pos[MARGIN_ID][SYM] = 2
+    quotes.bid = 1.20
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    assert [o["quantity"] for o in fake.placed(MARGIN_ID, "SELL")] == ["2"]
+    tick(eng, clock)
+    assert sum(int(o["quantity"]) for o in fake.placed(MARGIN_ID, "SELL")) == 2
+
+
+def test_unknown_position_reply_never_sells_more_than_known(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    fake.pos_doc[MARGIN_ID] = {"weird": [{"thing": 1}]}   # a reply we cannot read
+    for _ in range(3):
+        tick(eng, clock)
+    assert not [t for t in texts(leg_of(eng)) if t.startswith("Closed in Webull")]
+    assert leg_of(eng)["held"] == 3
+    quotes.bid = 1.20
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    tick(eng, clock)
+    assert [o["quantity"] for o in fake.placed(MARGIN_ID, "SELL")] == ["3"]
+
+
+def test_unknown_position_reply_uses_the_last_known_count(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path, n=1)       # Webull showed 1 held
+    fake.fill(MARGIN_ID, "BUY", 2, 1.00)
+    fake.pos_doc[MARGIN_ID] = {"weird": [{"thing": 1}]}
+    quotes.bid = 1.20
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    assert [o["quantity"] for o in fake.placed(MARGIN_ID, "SELL")] == ["1"]
+
+
+def test_everything_sells_at_350_and_nothing_is_sent_after_4(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path, "both")
+    eng.open_trade(SPEC)
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+    tick(eng, clock)
+    quotes.bid = 1.20
+    clock.at(15, 50)
+    eng.work()
+    cash_buy = fake.placed(CASH_ID, "BUY")[0]["client_order_id"]
+    assert ("cancel", CASH_ID, cash_buy) in fake.calls
+    assert [(o["quantity"], o["limit_price"]) for o in fake.placed(MARGIN_ID, "SELL")] == [("3", "1.20")]
+    tick(eng, clock)
+    assert leg_of(eng, "cash")["status"] == "cancelled"
+    clock.at(16, 0)
+    fake.calls.clear()
+    for _ in range(15):
+        tick(eng, clock, 30)
+    assert [c for c in fake.calls if c[0] in ("place", "cancel")] == []
+    assert leg_of(eng, "margin")["held"] == 3
+
+
+def test_unsold_at_358_alerts_once_and_shows_in_view(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    assert eng.view()["unsold"] == []
+    clock.at(15, 58)
+    eng.work()
+    tick(eng, clock)
+    tick(eng, clock)
+    assert alerts == [("Webull: not sold yet", "NVDA 104 Call: 3 left in Margin. Check Webull.")]
+    unsold = eng.view()["unsold"]
+    assert len(unsold) == 1 and unsold[0]["held"] == 3 and unsold[0]["account"] == "margin"
+    assert unsold[0]["text"] == "NVDA 104 Call: 3 left in Margin. Check Webull."
+
+
+def test_a_failing_alert_never_breaks_the_loop(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+
+    def boom(title, body):
+        raise RuntimeError("push down")
+    eng._alert = boom
+    clock.at(15, 58)
+    eng.work()
+    assert len(eng.view()["unsold"]) == 1
+
+
+def test_stop_entry_cancels_the_buy_and_sells_what_is_held(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path, n=1)
+    buy_id = fake.placed(MARGIN_ID, "BUY")[0]["client_order_id"]
+    quotes.bid = 1.10
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    acts = [(c[0], c[2] if c[0] == "cancel" else c[2]["side"]) for c in fake.calls if c[0] in ("cancel", "place")]
+    assert acts[-2:] == [("cancel", buy_id), ("place", "SELL")]
+    assert [(o["quantity"], o["limit_price"]) for o in fake.placed(MARGIN_ID, "SELL")] == [("1", "1.10")]
+    fake.fill(MARGIN_ID, "SELL", 1, 1.10)
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert (leg["status"], leg["held"], leg["closeReason"]) == ("closed", 0, "Stopped in the app")
+    assert leg["pl"] == 10.0
+
+
+def test_stop_entry_before_any_fill_cancels_the_buy(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+    eng.work()
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    tick(eng, clock)
+    assert leg_of(eng)["status"] == "cancelled" and fake.placed(MARGIN_ID, "SELL") == []
+
+
+def test_restart_with_a_sending_order_reads_before_resending(tmp_path):
+    clock = Clock()
+    first = wp.WebullPaper(tmp_path, client=FakeWebull(), clock=clock)
+    first.open_trade(SPEC)                       # saved as SENDING; the "crash" comes before the send
+    buy_id = wp.client_order_id("e1", "margin", "BUY", 1)
+
+    fake = FakeWebull()
+    again = wp.WebullPaper(tmp_path, client=fake, clock=clock, quotes_fetch=Quotes(clock))
+    again.work()
+    order_calls = [c for c in fake.calls if c[0] in ("detail", "place")]
+    assert [c[0] for c in order_calls][:2] == ["detail", "place"]       # read first, then sent once
+    assert [c[0] for c in order_calls].count("place") == 1
+    assert order_calls[0][2] == buy_id and order_calls[1][2]["client_order_id"] == buy_id
+
+    # It had reached Webull before the crash: read, and not sent twice.
+    (tmp_path / "x").mkdir()
+    clock2 = Clock()
+    wp.WebullPaper(tmp_path / "x", client=FakeWebull(), clock=clock2).open_trade(SPEC)
+    fake2 = FakeWebull()
+    fake2.orders[(MARGIN_ID, buy_id)] = {"id": buy_id, "symbol": SYM, "side": "BUY", "qty": 3, "limit": 1.05,
+                                         "status": "SUBMITTED", "filled": 0, "price": None}
+    third = wp.WebullPaper(tmp_path / "x", client=fake2, clock=clock2, quotes_fetch=Quotes(clock2))
+    third.work()
+    assert "place" not in fake2.kinds() and "detail" in fake2.kinds()
+    assert leg_of(third)["buy"]["status"] == "SUBMITTED"
+
+
+def test_a_send_that_was_not_answered_is_read_before_it_is_sent_again(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+    real = fake.place
+
+    def lost(aid, order):
+        fake.calls.append(("place", aid, order))
+        raise wp.WebullError(0, "SDK.HttpError", "timed out")
+    fake.place = lost
+    eng.work()
+    assert leg_of(eng)["buy"]["status"] == "SENDING"
+    fake.place = real
+    fake.calls.clear()
+    tick(eng, clock)
+    sequence = [c[0] for c in fake.calls if c[0] in ("detail", "place")]
+    assert sequence[:2] == ["detail", "place"] and sequence.count("place") == 1
+    assert leg_of(eng)["buy"]["status"] == "SUBMITTED"
+
+
+def test_stale_bid_makes_no_decision_and_no_chase(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid, quotes.stale = 2.50, True
+    tick(eng, clock)
+    tick(eng, clock)
+    assert fake.placed(MARGIN_ID, "SELL") == [] and leg_of(eng)["exit"]["phase"] == "before"
+    quotes.stale = False
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    assert len(fake.placed(MARGIN_ID, "SELL")) == 1
+    quotes.stale = True
+    fake.calls.clear()
+    tick(eng, clock, 30)
+    tick(eng, clock, 30)
+    assert [c for c in fake.calls if c[0] in ("place", "cancel")] == []
+
+
+def test_switch_off_mid_trade_still_sells(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    eng.set_mode("off")
+    quotes.bid = 2.00
+    tick(eng, clock)
+    assert [o["quantity"] for o in fake.placed(MARGIN_ID, "SELL")] == ["2"]
+
+
+def test_webull_manages_its_fill_when_the_sim_never_buys(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 2.00
+    tick(eng, clock)
+    assert [o["quantity"] for o in fake.placed(MARGIN_ID, "SELL")] == ["2"]
+    sim = {"status": "waiting", "filled": 0, "note": "The Ticker trader has not bought."}
+    leg = next(l for l in eng.view({"e1": sim})["legs"] if l["account"] == "margin")
+    assert leg["sim"] == sim
+    assert "Up 100%: sold 2 at $2.00." in " ".join(texts(leg))
+
+
+def test_a_refused_order_is_shown_and_not_retried(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    fake.refuse = "Insufficient buying power"
+    eng.open_trade(SPEC)
+    eng.work()
+    leg = leg_of(eng)
+    assert leg["buy"]["status"] == "REFUSED"
+    assert any("Insufficient buying power" in t for t in texts(leg))
+    tick(eng, clock)
+    tick(eng, clock)
+    assert len(fake.placed()) == 1
+    assert leg_of(eng)["status"] == "cancelled"
+
+
+def test_view_marks_orders_placed_in_webull_and_reads_only_when_wanted(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.work()
+    tick(eng, clock, 10)
+    assert fake.calls == []                                   # nobody looking, nothing open: no reads
+    fake.outside[MARGIN_ID].append({"id": "his-9", "symbol": "AAPL", "side": "BUY", "qty": 5, "status": "FILLED",
+                                    "filled": 5, "price": 200.0})
+    eng.view()
+    eng.work()
+    reads = set(fake.kinds())
+    assert {"balance", "positions", "open_orders", "today_orders"} <= reads
+    assert ("balance", CASH_ID) in fake.calls and ("balance", MARGIN_ID) in fake.calls
+    view = eng.view()
+    margin = next(a for a in view["accounts"] if a["key"] == "margin")
+    assert (margin["name"], margin["idTail"], margin["value"], margin["error"]) == ("Margin", "2222", 5000.0, None)
+    his = next(o for o in margin["todayOrders"] if o["id"] == "his-9")
+    assert his["ours"] is False and his["label"] == "Placed in Webull"
+    assert view["asOf"] and view["keysSet"] is True and view["mode"] == "margin"
+
+    fake.calls.clear()
+    tick(eng, clock, 5)
+    assert "balance" not in fake.kinds()                     # every 10 s while the page is open
+    tick(eng, clock, 5)
+    assert "balance" in fake.kinds()
+
+    eng.open_trade(SPEC)
+    eng.work()
+    fake.calls.clear()
+    tick(eng, clock, 3)                                       # an open trade: every 3 s
+    assert "balance" in fake.kinds()
+    ours = next(o for o in next(a for a in eng.view()["accounts"] if a["key"] == "margin")["todayOrders"]
+                if o["side"] == "BUY" and o["id"] != "his-9")
+    assert ours["ours"] is True and "label" not in ours
+
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    tick(eng, clock)
+    assert leg_of(eng)["status"] == "cancelled"
+    clock.step(61)
+    eng.work()
+    fake.calls.clear()
+    tick(eng, clock, 10)
+    tick(eng, clock, 10)
+    assert fake.calls == []                                   # page closed a minute ago, nothing open
+
+
+def test_start_keeps_one_engine(tmp_path, monkeypatch):
+    monkeypatch.setattr(wp, "_ENGINES", [])
+    clock = Clock()
+    one = wp.start(tmp_path, client=FakeWebull(), clock=clock, quotes_fetch=Quotes(clock))
+    assert wp.start(tmp_path) is one and wp.current() is one
+
+
+def test_a_client_factory_is_given_the_engine_folder(tmp_path):
+    seen = []
+
+    def factory(*, token_dir):
+        seen.append(token_dir)
+        return FakeWebull()
+    clock = Clock()
+    eng = wp.WebullPaper(tmp_path, client=factory, clock=clock, quotes_fetch=Quotes(clock))
+    eng.open_trade(SPEC)
+    assert seen == []
+    eng.work()
+    assert seen == [str(tmp_path)]

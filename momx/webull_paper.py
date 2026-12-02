@@ -11,11 +11,23 @@ The engine (orders, sync with Webull, exit per account) is the other half of thi
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import logging
 import os
+import re
+import threading
+import time
+from datetime import datetime, time as dtime
 from pathlib import Path
 from typing import Any, Callable, Mapping
+from zoneinfo import ZoneInfo
+
+from momx import runner_exit, ticker_journal
+from momx.ticker_trader import _default_quotes, fresh
+
+log = logging.getLogger(__name__)
+ET = ZoneInfo("America/New_York")
 
 SANDBOX_HOST = "api.sandbox.webull.com"
 KEY_NAME, SECRET_NAME = "WEBULL_PAPER_APP_KEY", "WEBULL_PAPER_APP_SECRET"
@@ -24,6 +36,8 @@ ACCOUNTS = (("cash", "INDIVIDUAL_CASH", "Cash"), ("margin", "INDIVIDUAL_MARGIN",
 PAGE_SIZE = 100             # orders asked for per page
 MAX_PAGES = 10              # never page forever on a reply we do not understand
 REFUSED = 417               # Webull's HTTP status for an order refused at submit
+TOKEN_CHECK_SECONDS = 30    # the SDK waits up to this long for its token when the client is built (its default is 300)
+_OCC = re.compile(r"^[A-Z.]{1,6}\d{6}[CP]\d{8}$")
 
 
 class WebullError(Exception):
@@ -81,7 +95,11 @@ def _occ(ticker: Any, expiry: Any, kind: Any, strike: Any) -> str:
 
 
 def _row_symbol(row: Mapping) -> str:
-    """The contract a reply row is about: its own OCC parts, else its first leg's, else the plain symbol."""
+    """The contract a reply row is about: its symbol when that already is an OCC symbol, else its own OCC
+    parts, else its first leg's, else the plain symbol."""
+    plain = webull_symbol(row.get("symbol"))
+    if _OCC.match(plain):
+        return plain
     legs = row.get("legs")
     leg = legs[0] if isinstance(legs, list) and legs and isinstance(legs[0], Mapping) else {}
     instrument = row.get("instrument") if isinstance(row.get("instrument"), Mapping) else {}
@@ -234,6 +252,12 @@ def keys_from(env_path: Path | None = None) -> tuple[str, str]:
 
 # ---- the sandbox client ---------------------------------------------------------------------------
 
+def _day_bounds(day: str) -> tuple[str, str]:
+    """An ET day as Webull's yyyy-MM-dd'T'HH:mm:ss.SSSZ start and end ("2026-12-01T00:00:00.000-0500")."""
+    offset = datetime.fromisoformat(str(day)[:10]).replace(hour=12, tzinfo=ET).strftime("%z")
+    return f"{str(day)[:10]}T00:00:00.000{offset}", f"{str(day)[:10]}T23:59:59.999{offset}"
+
+
 def _quiet_sdk(api: Any) -> None:
     """Stop TradeClient._init_logger from adding a stdout handler and writing webull_trade_sdk.log into
     the worker's folder: it only does that when the api client says no logger is set yet."""
@@ -253,17 +277,31 @@ def _as_webull_error(exc: Exception) -> WebullError:
     return WebullError(0, type(exc).__name__, str(exc) or type(exc).__name__)
 
 
+def _token_folder(token_dir: Any) -> str:
+    """The folder for the SDK's token file. Required: with none the SDK writes conf/token.txt wherever
+    the app happens to run."""
+    folder = str(token_dir or "").strip()
+    if not folder:
+        raise ValueError("SandboxClient needs token_dir: the folder for Webull's token file")
+    return folder
+
+
 class SandboxClient:
     """Webull's official SDK, pinned to the sandbox host. Every method returns plain data or raises
-    WebullError. `raw` keeps the last raw reply of each kind (for samples.json; see sample_of)."""
+    WebullError. `raw` keeps the last raw reply of each kind (for samples.json; see sample_of).
 
-    def __init__(self, key: str, secret: str, *, token_dir: str | None = None) -> None:
+    Building it is slow and talks to the sandbox: TradeClient asks for its token settings and the SDK's
+    TokenManager may poll for the token for up to TOKEN_CHECK_SECONDS (the SDK's own default is 300 s).
+    So it is built only on the engine's own thread (WebullPaper.work), never in a route or under a lock,
+    and token_dir (required) keeps its token file in the engine's folder."""
+
+    def __init__(self, key: str, secret: str, *, token_dir: str) -> None:
+        folder = _token_folder(token_dir)
         from webull.core.client import ApiClient
         from webull.trade.trade_client import TradeClient
-        api = ApiClient(key, secret, "us")
+        api = ApiClient(key, secret, "us", token_check_duration_seconds=TOKEN_CHECK_SECONDS)
         api.add_endpoint("us", SANDBOX_HOST)
-        if token_dir:
-            api.set_token_dir(str(token_dir))      # else the SDK may write conf/token.txt in the current folder
+        api.set_token_dir(folder)
         _quiet_sdk(api)
         self.raw: dict[str, Any] = {}
         try:
@@ -316,15 +354,45 @@ class SandboxClient:
     def positions(self, account_id: str) -> list[dict]:
         return read_positions(self._call("positions", lambda: self._trade.account_v2.get_account_position(account_id)))
 
+    def _keyed_pages(self, kind: str, fetch: Callable[[str | None], Any]) -> list:
+        """The current SDK calls page with a pagination_key that the reply hands back (none on the last page)."""
+        rows: list = []
+        key, seen = None, set()
+        for _ in range(MAX_PAGES):
+            doc = self._call(kind, lambda: fetch(key))
+            rows.extend(_rows(doc))
+            following = _first(doc, "pagination_key", "next_pagination_key") if isinstance(doc, Mapping) else None
+            if not following or following in seen:
+                break
+            seen.add(following)
+            key = str(following)
+        return rows
+
+    def _newer_or_older(self, newer: Callable[[], list], older: Callable[[], list]) -> list:
+        """The current call first; the older (deprecated) one only when the sandbox says the new path is not there."""
+        try:
+            return newer()
+        except WebullError as exc:
+            if exc.status not in (400, 404, 405):
+                raise
+        return older()
+
     def open_orders(self, account_id: str) -> list[dict]:
-        rows = self._pages("openOrders", lambda last: self._trade.order_v3.get_order_open(
-            account_id, page_size=PAGE_SIZE, last_client_order_id=last))
+        rows = self._newer_or_older(
+            lambda: self._keyed_pages("openOrders", lambda key: self._trade.order_v3.list_order_open(
+                account_id, pagination_key=key)),
+            lambda: self._pages("openOrders", lambda last: self._trade.order_v3.get_order_open(
+                account_id, page_size=PAGE_SIZE, last_client_order_id=last)))
         return [read_order(r) for r in rows if isinstance(r, Mapping)]
 
     def today_orders(self, account_id: str, day: str) -> list[dict]:
-        """Every order of that day (yyyy-MM-dd), open or done."""
-        rows = self._pages("todayOrders", lambda last: self._trade.order_v3.get_order_history(
-            account_id, page_size=PAGE_SIZE, start_date=day, end_date=day, last_client_order_id=last))
+        """Every order of that day (yyyy-MM-dd, an ET day), open or done."""
+        start, end = _day_bounds(day)
+        rows = self._newer_or_older(
+            lambda: self._keyed_pages("todayOrders", lambda key: self._trade.order_v3.list_order_history(
+                account_id, start_time=start, end_time=end, pagination_key=key)),
+            lambda: self._pages("todayOrders", lambda last: self._trade.order_v3.get_order_history(
+                account_id, page_size=PAGE_SIZE, start_date=day, end_date=day, last_client_order_id=last)))
         return [read_order(r) for r in rows if isinstance(r, Mapping)]
 
     def place(self, account_id: str, order: dict) -> dict:
@@ -339,4 +407,805 @@ class SandboxClient:
         return doc if isinstance(doc, dict) else {"reply": doc}
 
 
-# The engine (WebullPaper, start, current) is built on top of this client in the next step.
+# ==== the engine ==================================================================================
+# Sends the chart Entry's LIMIT buy to the chosen practice account(s), follows Webull (his own cancels
+# and closes in Webull's app included), runs his exit rule per account on that account's own fill,
+# chases unfilled sells, sells everything at 15:50 and warns at 15:58. One thread calls work(); the
+# routes call open_trade / stop_entry / set_mode / view, which never touch the network. Network calls
+# happen outside the lock; the lock only guards the saved state.
+
+MODES = ("off", "cash", "margin", "both")
+DEFAULT_MODE = "margin"
+MODE_FILE, STATE_FILE, SAMPLES_FILE = "mode.json", "state.json", "samples.json"
+NO_KEYS = "Webull keys are not set"
+FAST_SECONDS = 3.0           # a pass every 3 s while a Webull trade is open
+SLOW_SECONDS = 10.0          # else every 10 s (account cards only while the Bot page is open)
+VIEW_SECONDS = 60.0          # the Bot page counts as open for 60 s after its last view()
+CHASE_SECONDS = 30.0         # an unfilled sell older than this is cancelled and re-priced
+CLIENT_RETRY_SECONDS = 60.0  # after a failed client build
+CLOSE_CHECKS = 2             # reads in a row that must show fewer contracts before "Closed in Webull"
+OPEN_AT, SELL_OFF_AT, ALERT_AT, CLOSE_AT = dtime(9, 30), dtime(15, 50), dtime(15, 58), dtime(16, 0)
+DONE = frozenset({"FILLED", "CANCELLED", "REJECTED", "FAILED", "EXPIRED", "REFUSED"})
+KEEP_DAYS = 5                # finished legs kept in state.json this many days
+MAX_EVENTS = 80
+_ROW_KEYS = ("orders", "data", "items", "list", "positions", "holdings", "records")
+
+
+def sell_price(bid: float, attempt: int) -> float:
+    """The chase: tries 1-2 at the bid, 3 at bid - 0.05, 4 and later at bid - 0.10; never under $0.01."""
+    cents = int(round(float(bid) * 100)) - (0 if attempt <= 2 else 5 if attempt == 3 else 10)
+    return max(1, cents) / 100
+
+
+def _status_word(raw: Any) -> str:
+    word = str(raw or "").strip().upper().replace(" ", "_")
+    if "CANCEL" in word and not word.startswith("PENDING"):
+        return "CANCELLED"
+    return word
+
+
+def _transient(exc: WebullError) -> bool:
+    """No answer, busy or not signed in: try again later. Any other HTTP answer is a real no."""
+    return exc.status in (0, 401, 403, 408, 429) or exc.status >= 500
+
+
+def _done(order: Mapping) -> bool:
+    return order.get("status") in DONE
+
+
+def _orders(leg: Mapping) -> list:
+    return [leg["buy"], *leg["sells"]]
+
+
+def _held(leg: Mapping) -> int:
+    return max(0, int(leg["filled"]) - int(leg["sold"]) - int(leg["outside"]))
+
+
+def _selling(leg: Mapping) -> int:
+    return sum(max(0, int(o["qty"]) - int(o["filled"])) for o in leg["sells"] if not _done(o))
+
+
+def _active(leg: Mapping) -> bool:
+    return leg.get("status") not in ("closed", "cancelled")
+
+
+def _strike_text(strike: Any) -> str:
+    return f"{float(strike):g}"
+
+
+def _unsold_text(leg: Mapping) -> str:
+    word = "Put" if leg["side"] == "PUT" else "Call"
+    return f"{leg['ticker']} {_strike_text(leg['strike'])} {word}: {_held(leg)} left in {leg['name']}. Check Webull."
+
+
+def _positions_known(client: Any, rows: Any) -> bool:
+    """Whether a positions reply was understood. An unknown shape reads as no rows, which must not be
+    taken as "he closed everything": only an empty list (or a usual key holding an empty list) is."""
+    if not isinstance(rows, list):
+        return False
+    raw = getattr(client, "raw", None)
+    doc = raw.get("positions") if isinstance(raw, Mapping) else None
+    if doc is None:
+        return True
+    found = _rows(doc)
+    if len(found) > len(rows):
+        return False
+    if found or isinstance(doc, list):
+        return True
+    if isinstance(doc, Mapping):
+        return not doc or any(isinstance(doc.get(name), list) for name in _ROW_KEYS)
+    return False
+
+
+def _clean_spec(spec: Any) -> dict:
+    if not isinstance(spec, Mapping):
+        raise ValueError("The trade details are missing.")
+    out = {}
+    for name in ("entryId", "ticker", "contract", "expiry"):
+        text = str(spec.get(name) or "").strip()
+        if not text:
+            raise ValueError(f"The trade is missing its {name}.")
+        out[name] = text
+    out["ticker"] = out["ticker"].upper()
+    side = str(spec.get("side") or "").strip().upper()
+    if side not in ("CALL", "PUT", "C", "P"):
+        raise ValueError("The trade's side must be Call or Put.")
+    out["side"] = "PUT" if side.startswith("P") else "CALL"
+    strike, price = _num(spec.get("strike")), _num(spec.get("price"))
+    if strike is None or strike <= 0:
+        raise ValueError("The trade's strike is not a price.")
+    if price is None or price <= 0:
+        raise ValueError("The trade's limit price is not a price.")
+    qty = _num(spec.get("qty"))
+    if qty is None or qty != int(qty) or not 1 <= qty <= 20:
+        raise ValueError("Contracts must be a whole number from 1 to 20.")
+    out.update(strike=strike, price=round(price, 2), qty=int(qty), stopStock=_num(spec.get("stopStock")))
+    return out
+
+
+def _order(kind: str, qty: int, limit: float, order_id: str, attempt: int) -> dict:
+    return {"id": order_id, "kind": kind, "qty": int(qty), "limit": round(float(limit), 2), "status": "SENDING",
+            "filled": 0, "price": None, "attempt": int(attempt), "sentAt": None, "cancelAsked": False}
+
+
+class WebullPaper:
+    """The Webull practice engine. `client` is a built client (SandboxClient's method names) or a factory
+    called as factory(token_dir=<this folder>) on the engine's own thread; None builds SandboxClient from
+    the .env keys. `alert(title, body)` sends the phone push."""
+
+    def __init__(self, directory: Path, *, client: Any = None, quotes_fetch: Callable[[list], Any] | None = None,
+                 alert: Callable[[str, str], Any] | None = None, clock: Callable[[], datetime] | None = None) -> None:
+        self.directory = Path(directory)
+        self._given = client is not None
+        self._client = client if client is not None and hasattr(client, "place") else None
+        self._factory = client if client is not None and self._client is None else None
+        self._quotes_fetch = quotes_fetch or _default_quotes
+        self._alert = alert
+        self._clock = clock or (lambda: datetime.now(ET))
+        self._lock = threading.RLock()
+        self._pass = threading.Lock()
+        self._ids: dict | None = None
+        self._cards: dict[str, dict] = {}
+        self._error: str | None = None
+        self._client_failed_at: float | None = None
+        self._viewed_at: float | None = None
+        self._refreshed_at: float | None = None
+        self._samples = ticker_journal.read_json(self.directory / SAMPLES_FILE, {})
+        self._legs: list[dict] = self._load()
+
+    # ---- files ----------------------------------------------------------------------------------
+    def _load(self) -> list[dict]:
+        doc = ticker_journal.read_json(self.directory / STATE_FILE, {})
+        legs = [leg for leg in doc.get("legs") or [] if isinstance(leg, dict) and isinstance(leg.get("buy"), dict)]
+        today = self._clock().astimezone(ET).date()
+        kept = []
+        for leg in legs:
+            try:
+                age = (today - datetime.fromisoformat(str(leg.get("day"))).date()).days
+            except ValueError:
+                age = 0
+            if _active(leg) or age <= KEEP_DAYS:
+                kept.append(leg)
+            for order in _orders(leg):
+                if order.get("status") == "SENDING":
+                    order["recheck"] = True      # it may have reached Webull before the restart: read first
+        return kept
+
+    def _save(self) -> None:
+        with self._lock:
+            ticker_journal.write_json(self.directory / STATE_FILE, {"legs": self._legs})
+
+    def _sample(self, client: Any, kind: str) -> None:
+        """samples.json: the first reply of each kind (the first one with rows, when an earlier one was empty)."""
+        raw = getattr(client, "raw", None)
+        if not isinstance(raw, Mapping) or kind not in raw:
+            return
+        held = self._samples.get(kind)
+        if held is not None and held.get("reply") not in ([], {}, None):
+            return
+        sample = sample_of(kind, raw[kind])
+        if held == sample:
+            return
+        self._samples[kind] = sample
+        try:
+            ticker_journal.write_json(self.directory / SAMPLES_FILE, self._samples)
+        except OSError:
+            pass
+
+    def _event(self, leg: dict, text: str, now: datetime) -> None:
+        leg["events"].append({"at": now.isoformat(timespec="seconds"), "text": text})
+        del leg["events"][:-MAX_EVENTS]
+
+    # ---- mode and keys --------------------------------------------------------------------------
+    def mode(self) -> str:
+        doc = ticker_journal.read_json(self.directory / MODE_FILE, {})
+        return doc.get("mode") if doc.get("mode") in MODES else DEFAULT_MODE
+
+    def set_mode(self, mode: Any) -> str:
+        word = str(mode or "").strip().lower()
+        if word not in MODES:
+            raise ValueError("Webull practice must be off, cash, margin or both.")
+        with self._lock:
+            ticker_journal.write_json(self.directory / MODE_FILE, {
+                "mode": word, "savedAt": self._clock().astimezone(ET).isoformat(timespec="seconds")})
+        return word
+
+    def keys_set(self) -> bool:
+        if self._given:
+            return True
+        key, secret = keys_from()
+        return bool(key and secret)
+
+    # ---- what the routes call (no network) ------------------------------------------------------
+    def open_trade(self, spec: dict) -> dict:
+        mode = self.mode()
+        chosen = [acct for acct in ACCOUNTS if mode in (acct[0], "both")]
+        out = {"mode": mode, "accounts": [], "error": None}
+        if not chosen:
+            return out
+        if not self.keys_set():
+            out["error"] = NO_KEYS
+            return out
+        try:
+            clean = _clean_spec(spec)
+        except ValueError as exc:
+            out["error"] = str(exc)
+            return out
+        now = self._clock().astimezone(ET)
+        if not OPEN_AT <= now.time() < SELL_OFF_AT:
+            out["error"] = "Webull practice trades are sent between 9:30 AM and 3:50 PM ET."
+            return out
+        with self._lock:
+            for key, _cls, name in chosen:
+                out["accounts"].append(name)
+                if any(l["entryId"] == clean["entryId"] and l["account"] == key for l in self._legs):
+                    continue
+                buy = _order("BUY", clean["qty"], clean["price"], client_order_id(clean["entryId"], key, "BUY", 1), 1)
+                leg = {"entryId": clean["entryId"], "account": key, "name": name, "accountId": None,
+                       "day": now.date().isoformat(), "openedAt": now.isoformat(timespec="seconds"),
+                       "ticker": clean["ticker"], "side": clean["side"], "contract": clean["contract"],
+                       "symbol": webull_symbol(clean["contract"]), "strike": clean["strike"],
+                       "expiry": clean["expiry"], "stopStock": clean["stopStock"], "limit": clean["price"],
+                       "qty": clean["qty"], "status": "buying", "buy": buy, "sells": [], "filled": 0, "paid": None,
+                       "held": 0, "keep": 0, "sold": 0, "outside": 0, "realized": 0.0, "attempt": 1,
+                       "exit": runner_exit.new_state(), "events": [], "pl": None, "closeReason": None,
+                       "reason": None, "webullQty": None, "posSeen": False, "shortChecks": 0, "lastBid": None,
+                       "stopAsked": False, "sellAll": False, "webullClosed": False, "alerted": None}
+                self._event(leg, f"Buy {clean['qty']} at ${clean['price']:.2f} limit going to Webull {name}.", now)
+                self._legs.append(leg)
+            self._save()                     # saved before anything is sent
+        return out
+
+    def stop_entry(self, entry_id: Any) -> None:
+        """Stop in the app: every leg of that entry cancels its open buy and sells what it holds (chased)."""
+        now = self._clock().astimezone(ET)
+        with self._lock:
+            hit = False
+            for leg in self._legs:
+                if leg["entryId"] == str(entry_id) and _active(leg) and not leg["stopAsked"]:
+                    leg["stopAsked"] = hit = True
+                    self._event(leg, "Stop pressed in the app.", now)
+            if hit:
+                self._save()
+
+    # ---- the loop -------------------------------------------------------------------------------
+    def pause(self) -> float:
+        with self._lock:
+            return FAST_SECONDS if any(_active(l) for l in self._legs) else SLOW_SECONDS
+
+    def _refresh_due(self, ts: float, busy: bool) -> bool:
+        looking = self._viewed_at is not None and ts - self._viewed_at <= VIEW_SECONDS
+        if not (busy or looking):
+            return False
+        every = FAST_SECONDS if busy else SLOW_SECONDS
+        return self._refreshed_at is None or ts - self._refreshed_at >= every - 0.5
+
+    def _rules(self, now: datetime) -> None:
+        """Once per leg: Stop pressed, or 15:50 reached -> sell everything held, cancel the open buy."""
+        for leg in self._legs:
+            if not _active(leg) or leg["sellAll"]:
+                continue
+            if leg["stopAsked"]:
+                reason = "Stopped in the app"
+            elif now.time() >= SELL_OFF_AT:
+                reason = "3:50 PM sell-off" if leg["filled"] > 0 else "Not filled by 3:50 PM"
+                self._event(leg, "3:50 PM: selling what is held and cancelling any open buy.", now)
+            else:
+                continue
+            leg["sellAll"], leg["keep"], leg["reason"] = True, 0, reason
+
+    def _get_client(self, ts: float) -> Any:
+        if self._client is not None:
+            return self._client
+        if self._client_failed_at is not None and ts - self._client_failed_at < CLIENT_RETRY_SECONDS:
+            return None
+        try:
+            if self._factory is not None:
+                client = self._factory(token_dir=str(self.directory))
+            else:
+                key, secret = keys_from()
+                if not (key and secret):
+                    self._error = NO_KEYS
+                    return None
+                client = SandboxClient(key, secret, token_dir=str(self.directory))
+        except Exception as exc:  # noqa: BLE001 - shown on the Bot page, tried again in a minute
+            self._error = f"Could not connect to Webull practice: {exc}"
+            self._client_failed_at = ts
+            return None
+        self._client, self._error, self._client_failed_at = client, None, None
+        return client
+
+    def _get_ids(self, client: Any) -> dict | None:
+        if self._ids is not None:
+            return self._ids
+        try:
+            classes = client.accounts()
+        except WebullError as exc:
+            self._error = f"Could not read the Webull accounts: {exc}"
+            return None
+        self._sample(client, "accounts")
+        self._ids = {key: str(classes[cls]) for key, cls, _ in ACCOUNTS if classes.get(cls)}
+        self._error = None if self._ids else "No Webull practice accounts on these keys."
+        return self._ids
+
+    def work(self, now: datetime | None = None) -> None:
+        """One pass: send, read, follow Webull, run the exit rule, chase, 15:50 / 15:58."""
+        with self._pass:
+            now = (now or self._clock()).astimezone(ET)
+            ts = now.timestamp()
+            with self._lock:
+                self._rules(now)
+                busy = [l for l in self._legs if _active(l)]
+                refresh = self._refresh_due(ts, bool(busy))
+            if not busy and not refresh:
+                return
+            client = self._get_client(ts)
+            if client is None:
+                return
+            ids = self._get_ids(client)
+            if ids is None:
+                return
+            can_send = now.time() < CLOSE_AT
+            with self._lock:
+                for leg in busy:
+                    self._attach(leg, ids, now)
+
+            # 1. queued sends (and a restart's SENDING orders, read first)
+            if can_send:
+                for leg in busy:
+                    for order in _orders(leg):
+                        if order["status"] == "SENDING":
+                            self._send(client, leg, order, now)
+
+            # 2. reads: positions first (so a fill seen in an order is never older than the position)
+            accounts = {l["account"] for l in busy if l.get("accountId")}
+            if refresh:
+                accounts |= set(ids)
+            positions = {key: self._read_positions(client, ids[key]) for key in sorted(accounts) if key in ids}
+            today: dict[str, list | None] = {}
+            if refresh:
+                self._refresh(client, ids, positions, today, now)
+            details = []
+            for leg in busy:
+                aid = leg.get("accountId")
+                for order in _orders(leg) if aid else []:
+                    if order["status"] in DONE or order["status"] == "SENDING":
+                        continue
+                    try:
+                        details.append((leg, order, client.detail(aid, order["id"])))
+                        self._sample(client, "detail")
+                    except WebullError:
+                        continue
+
+            # 3. follow Webull
+            with self._lock:
+                for leg, order, reply in details:
+                    self._apply(leg, order, reply, now)
+                short = self._sync_positions(busy, positions)
+            for leg in short:
+                if leg["account"] not in today:
+                    today[leg["account"]] = self._read_today(client, ids[leg["account"]], now)
+            with self._lock:
+                ours = self._our_ids()
+                for leg in short:
+                    self._closed_in_webull(leg, today.get(leg["account"]), ours, now)
+
+            # 4-5. the exit rule per account, 15:50, the chase
+            quotes = self._quotes([l for l in busy if _held(l) > 0 or _selling(l) > 0])
+            cancels: list = []
+            sends: list = []
+            with self._lock:
+                for leg in busy:
+                    self._decide(leg, quotes, now, can_send, cancels, sends)
+                self._save()
+            for leg, order in cancels:
+                self._cancel(client, leg, order, now)
+            for leg, order in sends:
+                self._send(client, leg, order, now)
+
+            # 6. what is left; 15:58 warning
+            alerts = []
+            with self._lock:
+                day = now.date().isoformat()
+                for leg in busy:
+                    self._derive(leg)
+                    if now.time() >= ALERT_AT and _active(leg) and _held(leg) > 0 and leg.get("alerted") != day:
+                        leg["alerted"] = day
+                        alerts.append(("Webull: not sold yet", _unsold_text(leg)))
+                self._save()
+            for title, body in alerts:
+                try:
+                    if self._alert:
+                        self._alert(title, body)
+                except Exception:  # noqa: BLE001 - a failed push never stops the loop
+                    log.warning("webull practice: the 3:58 PM alert could not be sent", exc_info=True)
+
+    # ---- pass steps -----------------------------------------------------------------------------
+    def _attach(self, leg: dict, ids: Mapping, now: datetime) -> None:
+        if leg.get("accountId"):
+            return
+        aid = ids.get(leg["account"])
+        if aid:
+            leg["accountId"], leg["idTail"] = aid, aid[-4:]
+            return
+        buy = leg["buy"]
+        if buy["status"] == "SENDING" and not buy.get("sentAt"):
+            buy["status"], buy["message"] = "REFUSED", f"No Webull {leg['name']} practice account on these keys."
+            leg["reason"] = "No Webull account"
+            self._event(leg, buy["message"], now)
+            self._derive(leg)
+
+    def _send(self, client: Any, leg: dict, order: dict, now: datetime) -> None:
+        aid = leg.get("accountId")
+        if not aid:
+            return
+        word = "buy" if order["kind"] == "BUY" else "sell"
+        if order.get("recheck"):
+            try:
+                reply = client.detail(aid, order["id"])
+            except WebullError as exc:
+                if _transient(exc):
+                    return
+                reply = None
+            if isinstance(reply, Mapping) and reply.get("id"):
+                with self._lock:          # it reached Webull before: never send it twice
+                    order["recheck"] = False
+                    order["sentAt"] = order.get("sentAt") or now.timestamp()
+                    order["status"] = "SUBMITTED"
+                    self._apply(leg, order, reply, now)
+                    self._save()
+                return
+        with self._lock:
+            order["sentAt"], order["recheck"] = now.timestamp(), True
+            self._save()                  # written before every send
+        try:
+            client.place(aid, option_order(leg, order["kind"], order["qty"], order["limit"], order["id"]))
+            self._sample(client, "place")
+        except WebullError as exc:
+            with self._lock:
+                if _transient(exc):
+                    leg["error"] = str(exc)          # still SENDING: read, then sent again, next pass
+                else:
+                    msg = exc.message or exc.code or "no reason given"
+                    order["status"], order["message"], order["recheck"] = "REFUSED", msg, False
+                    self._event(leg, f"Webull refused the {word}: {msg}", now)
+                    if order["kind"] == "BUY":
+                        leg["reason"] = "Refused by Webull"
+                    else:                            # not retried; the rule decides again later
+                        leg["keep"] = min(_held(leg), leg["keep"] + order["qty"])
+                self._save()
+            return
+        with self._lock:
+            order["status"], order["recheck"] = "SUBMITTED", False
+            leg.pop("error", None)
+            self._event(leg, f"Sent to Webull: {word} {order['qty']} at ${order['limit']:.2f}"
+                             + (f" (try {order['attempt']})." if order["kind"] == "SELL" else "."), now)
+            self._save()
+
+    def _cancel(self, client: Any, leg: dict, order: dict, now: datetime) -> None:
+        try:
+            client.cancel(leg["accountId"], order["id"])
+            self._sample(client, "cancel")
+        except WebullError as exc:
+            with self._lock:
+                if _transient(exc):
+                    order["cancelAsked"] = False      # asked again next pass
+                else:
+                    self._event(leg, f"Webull would not cancel: {exc.message or exc.code}", now)
+                self._save()
+
+    def _read_positions(self, client: Any, aid: str) -> tuple[list | None, bool]:
+        try:
+            rows = client.positions(aid)
+        except WebullError:
+            return None, False
+        known = _positions_known(client, rows)
+        self._sample(client, "positions")
+        return rows, known
+
+    def _read_today(self, client: Any, aid: str, now: datetime) -> list | None:
+        try:
+            rows = client.today_orders(aid, now.date().isoformat())
+        except WebullError:
+            return None
+        self._sample(client, "todayOrders")
+        return rows
+
+    def _refresh(self, client: Any, ids: Mapping, positions: Mapping, today: dict, now: datetime) -> None:
+        cards = {}
+        for key, _cls, name in ACCOUNTS:
+            with self._lock:
+                card = dict(self._cards.get(key) or self._blank_card(key, name))
+            aid = ids.get(key)
+            if not aid:
+                card["error"] = f"No Webull {name} practice account on these keys."
+                cards[key] = card
+                continue
+            card["idTail"], errors = aid[-4:], []
+            try:
+                card.update(client.balance(aid))
+                self._sample(client, "balance")
+            except WebullError as exc:
+                errors.append(exc)
+            rows, _known = positions.get(key, (None, False))
+            if rows is None:
+                errors.append("positions not read")
+            else:
+                card["positions"] = list(rows)
+            try:
+                card["openOrders"] = list(client.open_orders(aid))
+                self._sample(client, "openOrders")
+            except WebullError as exc:
+                errors.append(exc)
+            rows = self._read_today(client, aid, now)
+            if rows is None:
+                errors.append("today's orders not read")
+            else:
+                card["todayOrders"] = today[key] = list(rows)
+            card["error"] = f"Could not read all of Webull {name} just now ({errors[0]})." if errors else None
+            card["asOf"] = now.isoformat(timespec="seconds")
+            cards[key] = card
+        with self._lock:
+            self._cards.update(cards)
+            self._refreshed_at = now.timestamp()
+
+    def _apply(self, leg: dict, order: dict, reply: Mapping, now: datetime) -> None:
+        """One order as Webull sees it: new fills, and how it ended."""
+        status = _status_word(reply.get("status"))
+        if not status and not reply.get("id"):
+            return                                   # a reply we do not understand changes nothing
+        filled, price = int(reply.get("filled") or 0), _num(reply.get("price"))
+        new = filled - int(order["filled"])
+        if new > 0:
+            order["filled"] = filled
+            if price:
+                order["price"] = price
+            at = f" at ${price:.2f}" if price else ""
+            if order["kind"] == "BUY":
+                leg["filled"] += new
+                if price:
+                    leg["paid"] = price
+                if not leg["sellAll"]:
+                    leg["keep"] += new
+                self._event(leg, f"Bought {new}{at}.", now)
+            else:
+                leg["sold"] += new
+                if price and leg["paid"]:
+                    leg["realized"] += (price - leg["paid"]) * new * 100
+                self._event(leg, f"Sold {new}{at}.", now)
+        was_done = _done(order)
+        if status:
+            order["status"] = status
+        if not status or status not in DONE or was_done:
+            return
+        if order["kind"] == "BUY":
+            if status == "CANCELLED" and not order["cancelAsked"]:
+                if leg["filled"] == 0:
+                    leg["reason"] = "Cancelled in Webull"
+                    self._event(leg, "Cancelled in Webull.", now)
+                else:
+                    self._event(leg, f"Rest of the buy cancelled in Webull: managing the {leg['filled']} bought.", now)
+            elif status not in ("FILLED", "CANCELLED"):
+                self._event(leg, f"Webull ended the buy: {status.lower().replace('_', ' ')}.", now)
+                if leg["filled"] == 0:
+                    leg["reason"] = "Ended by Webull"
+            return
+        rest = max(0, int(order["qty"]) - int(order["filled"]))
+        if status == "FILLED":
+            leg["attempt"] = 1
+        elif status == "CANCELLED":
+            leg["attempt"] = int(order["attempt"]) + 1
+            if not order["cancelAsked"]:
+                self._event(leg, "Sell cancelled in Webull: sending it again.", now)
+        else:                                        # rejected / failed / expired: not retried
+            self._event(leg, f"Webull ended the sell: {status.lower().replace('_', ' ')}.", now)
+            leg["keep"] = min(_held(leg), leg["keep"] + rest)
+
+    def _sync_positions(self, busy: list, positions: Mapping) -> list:
+        """Webull's own count for each leg's contract; legs whose shortfall showed CLOSE_CHECKS reads in a row."""
+        short, pools = [], {}
+        for leg in busy:
+            if leg["filled"] <= 0 or not leg.get("accountId"):
+                continue
+            rows, known = positions.get(leg["account"], (None, False))
+            if rows is None or not known:
+                leg["shortChecks"] = 0                # unknown: keep the last known count, decide nothing
+                continue
+            pool = pools.setdefault(leg["account"], {})
+            if leg["symbol"] not in pool:
+                pool[leg["symbol"]] = sum(int(r.get("qty") or 0) for r in rows
+                                          if isinstance(r, Mapping) and r.get("symbol") == leg["symbol"])
+            held = _held(leg)
+            mine = max(0, min(held, pool[leg["symbol"]]))
+            pool[leg["symbol"]] -= mine
+            leg["webullQty"] = mine
+            if mine > 0:
+                leg["posSeen"] = True
+            if held > mine and leg["posSeen"]:
+                leg["shortChecks"] += 1
+                if leg["shortChecks"] >= CLOSE_CHECKS:
+                    short.append(leg)
+            else:
+                leg["shortChecks"] = 0
+        return short
+
+    def _our_ids(self) -> set:
+        return {o["id"] for leg in self._legs for o in _orders(leg)}
+
+    def _closed_in_webull(self, leg: dict, today: list | None, ours: set, now: datetime) -> None:
+        held = _held(leg)
+        count = held - int(leg["webullQty"] or 0)
+        leg["shortChecks"] = 0
+        if count <= 0:
+            return
+        theirs = [(str(r.get("at") or ""), i, _num(r.get("price"))) for i, r in enumerate(today or [])
+                  if isinstance(r, Mapping) and r.get("symbol") == leg["symbol"]
+                  and str(r.get("side") or "").upper() == "SELL" and r.get("id") not in ours and _num(r.get("price"))]
+        price = max(theirs)[2] if theirs else leg.get("lastBid")
+        leg["outside"] += count
+        if price and leg["paid"]:
+            leg["realized"] += (price - leg["paid"]) * count * 100
+        self._event(leg, f"Closed in Webull: {count} at ${price:.2f}." if price else f"Closed in Webull: {count}.", now)
+        leg["keep"] = min(leg["keep"], _held(leg))
+        if _held(leg) == 0:
+            leg["reason"], leg["webullClosed"] = "Closed in Webull", True
+
+    def _quotes(self, legs: list) -> Mapping:
+        if not legs:
+            return {}
+        symbols = list(dict.fromkeys([l["contract"] for l in legs] + [l["ticker"] for l in legs]))
+        try:
+            doc = self._quotes_fetch(symbols) or {}
+        except Exception:  # noqa: BLE001 - no quote: no decision and no chase this pass
+            return {}
+        quotes = doc.get("quotes") if isinstance(doc, Mapping) else None
+        return quotes if isinstance(quotes, Mapping) else {}
+
+    def _decide(self, leg: dict, quotes: Mapping, now: datetime, can_send: bool, cancels: list, sends: list) -> None:
+        quote = quotes.get(leg["contract"])
+        bid = _num(quote.get("bid")) if fresh(quote, now) else None
+        bid = bid if bid and bid > 0 else None
+        if bid:
+            leg["lastBid"], leg["bidAt"] = bid, now.isoformat(timespec="seconds")
+        stock_quote = quotes.get(leg["ticker"])
+        stock = None
+        if isinstance(stock_quote, Mapping) and (stock_quote.get("quoteAt") is None or fresh(stock_quote, now)):
+            stock = _num(stock_quote.get("last"))
+
+        # the exit rule, on this account's own fill price and count; only on a fresh bid
+        if bid and leg["paid"] and leg["keep"] > 0 and not leg["sellAll"]:
+            step = runner_exit.step(leg["exit"], bid=bid, entry=leg["paid"], held=leg["keep"], side=leg["side"],
+                                    stock=stock, stop_stock=leg["stopStock"])
+            if step:
+                self._event(leg, step["text"], now)
+                if step["qty"] > 0:
+                    leg["keep"] = max(0, leg["keep"] - int(step["qty"]))
+                    leg["reason"] = leg.get("reason") or "Exit rule"
+
+        held, selling = _held(leg), _selling(leg)
+        due = held - leg["keep"] - selling
+        buy = leg["buy"]
+        if not _done(buy) and not buy["cancelAsked"] and (due > 0 or leg["sellAll"] or leg["webullClosed"]):
+            if buy["status"] == "SENDING" and not buy.get("sentAt") and not buy.get("recheck"):
+                buy["status"], buy["cancelAsked"] = "CANCELLED", True      # never sent: nothing to ask Webull
+            elif buy["status"] != "SENDING" and can_send:
+                buy["cancelAsked"] = True
+                cancels.append((leg, buy))
+                self._event(leg, "Cancelling the rest of the buy." if leg["filled"] else "Cancelling the buy.", now)
+        if not can_send:
+            return
+        for order in leg["sells"]:
+            if _done(order) or order["status"] == "SENDING" or order["cancelAsked"]:
+                continue
+            if leg["webullClosed"] and held == 0:
+                order["cancelAsked"] = True
+                cancels.append((leg, order))
+            elif bid and order.get("sentAt") and now.timestamp() - order["sentAt"] >= CHASE_SECONDS:
+                order["cancelAsked"] = True
+                cancels.append((leg, order))
+                self._event(leg, f"Sell not filled in {int(CHASE_SECONDS)} s: cancelling it to re-price.", now)
+        if due <= 0 or not bid:
+            return
+        cap = leg["webullQty"] if leg["webullQty"] is not None else held
+        qty = min(due, cap - selling)        # never more than Webull holds, nor than is not already selling
+        if qty <= 0:
+            return
+        attempt = int(leg["attempt"])
+        order = _order("SELL", qty, sell_price(bid, attempt),
+                       client_order_id(leg["entryId"], leg["account"], "SELL", len(leg["sells"]) + 1), attempt)
+        leg["sells"].append(order)
+        sends.append((leg, order))
+
+    def _derive(self, leg: dict) -> None:
+        held = _held(leg)
+        leg["held"] = held
+        buy_open = not _done(leg["buy"])
+        sells_open = any(not _done(o) for o in leg["sells"])
+        if held > 0:
+            status = "selling" if sells_open or held > leg["keep"] else "open"
+        elif buy_open:
+            status = "buying"
+        elif sells_open:
+            status = "selling"
+        else:
+            status = "closed" if leg["filled"] > 0 else "cancelled"
+        leg["status"] = status
+        if leg["paid"] and (leg["sold"] or leg["outside"]):
+            leg["pl"] = round(leg["realized"], 2)
+        if status in ("closed", "cancelled") and not leg.get("closeReason"):
+            leg["closeReason"] = leg.get("reason") or ("Sold" if status == "closed" else "Not filled")
+
+    # ---- the screen -----------------------------------------------------------------------------
+    def _blank_card(self, key: str, name: str) -> dict:
+        aid = (self._ids or {}).get(key)
+        return {"key": key, "name": name, "idTail": aid[-4:] if aid else None, "value": None, "cash": None,
+                "buyingPower": None, "dayPl": None, "openPl": None, "positions": [], "openOrders": [],
+                "todayOrders": [], "error": None, "asOf": None}
+
+    def _card_view(self, key: str, name: str, ours: set) -> dict:
+        card = copy.deepcopy(self._cards.get(key) or self._blank_card(key, name))
+        mine = {l["symbol"] for l in self._legs if l["account"] == key and (_active(l) or _held(l) > 0)}
+        for group in ("openOrders", "todayOrders"):
+            for row in card[group]:
+                row["ours"] = row.get("id") in ours
+                if not row["ours"]:
+                    row["label"] = "Placed in Webull"
+        for row in card["positions"]:
+            row["ours"] = row.get("symbol") in mine
+            if not row["ours"]:
+                row["label"] = "Placed in Webull"
+        return card
+
+    def view(self, sims: dict | None = None) -> dict:
+        """Both practice accounts in full, this app's Webull trades (legs) and what is still unsold after 15:58.
+        Reads nothing from Webull: it marks the page as open, so the loop keeps the cards fresh."""
+        keys_set, mode = self.keys_set(), self.mode()
+        now = self._clock().astimezone(ET)
+        with self._lock:
+            self._viewed_at = now.timestamp()
+            ours = self._our_ids()
+            today = now.date().isoformat()
+            legs = []
+            for leg in self._legs:
+                if not (_active(leg) or leg.get("day") == today):
+                    continue
+                row = copy.deepcopy(leg)
+                row["trailStop"] = runner_exit.trail_stop(leg["exit"], leg["paid"]) if leg["paid"] else None
+                row["sim"] = (sims or {}).get(leg["entryId"])
+                legs.append(row)
+            unsold = []
+            if now.time() >= ALERT_AT:
+                unsold = [{"entryId": l["entryId"], "account": l["account"], "name": l["name"], "ticker": l["ticker"],
+                           "contract": l["contract"], "held": _held(l), "text": _unsold_text(l)}
+                          for l in self._legs if _active(l) and _held(l) > 0]
+            return {"mode": mode, "keysSet": keys_set,
+                    "asOf": datetime.fromtimestamp(self._refreshed_at, ET).isoformat(timespec="seconds")
+                    if self._refreshed_at else None,
+                    "accounts": [self._card_view(key, name, ours) for key, _cls, name in ACCOUNTS],
+                    "legs": legs, "unsold": unsold, "error": NO_KEYS if not keys_set else self._error}
+
+
+_ENGINES: list[WebullPaper] = []
+
+
+def start(directory: Path, **kw: Any) -> WebullPaper:
+    """Start the one engine and its loop thread (momx_worker). Idempotent. The Webull client is built on
+    that thread, never in a route."""
+    if not _ENGINES:
+        engine = WebullPaper(Path(directory), **kw)
+        _ENGINES.append(engine)
+
+        def loop() -> None:
+            while True:
+                time.sleep(engine.pause())
+                try:
+                    engine.work()
+                except Exception:  # noqa: BLE001 - the loop never dies
+                    log.warning("webull practice: a pass failed", exc_info=True)
+
+        threading.Thread(target=loop, name="momx-webull-paper", daemon=True).start()
+    return _ENGINES[0]
+
+
+def current() -> WebullPaper | None:
+    return _ENGINES[0] if _ENGINES else None
