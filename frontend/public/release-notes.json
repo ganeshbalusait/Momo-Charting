@@ -2,6 +2,13 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-01T22:42:16-05:00",
+      "heading": "Webull practice (building): exit rule for chart trades",
+      "items": [
+        "Groundwork only, nothing changes on screen yet: the rule that sells 80% when a trade doubles and trails the rest."
+      ]
+    },
+    {
       "at": "2026-12-01T10:22:17-05:00",
       "heading": "Ticker trader: Active trades in their own card",
       "items": [
