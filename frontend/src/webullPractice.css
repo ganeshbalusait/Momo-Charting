@@ -76,23 +76,6 @@
 .wb .is-up-fill { fill: var(--tt-up); background: var(--tt-up); }
 .wb .is-down-fill { fill: var(--tt-down); background: var(--tt-down); }
 .wb .wb-pnl-axis { display: flex; justify-content: space-between; margin-top: 4px; }
-.wb .wb-pnl-cal-head { display: flex; align-items: center; gap: 8px; }
-.wb .wb-pnl-cal-head b { min-width: 130px; text-align: center; }
-.wb .wb-pnl-cal-total { margin-left: auto; font-weight: 700; white-space: nowrap; }
-.wb .wb-pnl-arrow { width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--tt-line-2); background: transparent;
-  color: var(--tt-text); font-size: 20px; cursor: pointer; }
-.wb .wb-pnl-arrow:disabled { opacity: 0.35; cursor: default; }
-.wb .wb-pnl-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) minmax(0, 1.15fr); gap: 4px; margin-top: 8px; }
-.wb .wb-pnl-wd { text-align: center; font-size: 12px; }
-.wb .wb-pnl-cell { min-height: 52px; border-radius: 8px; background: var(--tt-inset); padding: 4px 5px; display: flex; flex-direction: column;
-  justify-content: space-between; min-width: 0; overflow: hidden; }
-.wb .wb-pnl-cell.is-blank { background: transparent; }
-.wb .wb-pnl-cell i { font-style: normal; font-size: 12px; color: var(--tt-dim); }
-.wb .wb-pnl-cell b { font-size: 12px; font-weight: 700; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: clip; }
-.wb .wb-pnl-cell.has-pl.is-up { background: var(--tt-up-bg); }
-.wb .wb-pnl-cell.has-pl.is-down { background: var(--tt-down-bg); }
-.wb .wb-pnl-cell.is-today { box-shadow: inset 0 0 0 2px var(--tt-cyan); }
-.wb .wb-pnl-cal-foot { margin: 6px 0 0; }
 .wb .wb-pnl-score-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: 8px 0; }
 .wb .wb-pnl-score-rows { display: flex; flex-direction: column; gap: 6px; }
 .wb .wb-score-row { display: grid; grid-template-columns: 70px 72px minmax(0, 1fr) auto; align-items: center; gap: 10px;
@@ -102,11 +85,6 @@
 @media (max-width: 600px) {
   .wb .wb-pnl-score-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wb .wb-pnl-side { text-align: left; }
-  .wb .wb-pnl-cal-head { gap: 6px; }
-  .wb .wb-pnl-cal-head b { min-width: 0; flex: 0 1 auto; font-size: 14px; white-space: nowrap; }
-  .wb .wb-pnl-arrow { width: 36px; height: 36px; flex: none; }
-  .wb .wb-pnl-cell { min-height: 44px; padding: 3px; }
-  .wb .wb-pnl-cell b { font-size: 10px; }
   .wb .wb-score-row { grid-template-columns: 60px minmax(0, 1fr) auto; }
   .wb .wb-score-row .tt-dim { display: none; }
 }
@@ -121,10 +99,10 @@
 @media (max-width: 600px) { .wb .wb-journal-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .wb .wb-nowrap { white-space: nowrap; }
 
-/* 2026-12-02 ("I want weekly column also"): the week's total, set apart on the right. */
-.wb .wb-pnl-wd.is-week { color: var(--tt-cyan); }
-.wb .wb-pnl-week { border: 1px solid var(--tt-line-2); background: transparent; }
-.wb .wb-pnl-week.is-up { border-color: var(--tt-up); }
-.wb .wb-pnl-week.is-down { border-color: var(--tt-down); }
-.wb .wb-pnl-week.is-up b { color: var(--tt-up); }
-.wb .wb-pnl-week.is-down b { color: var(--tt-down); }
+/* 2026-12-02 (his "Like this"): the calendar is the Ticker trader's (index.css .desk-cal*), with that page's colours. */
+.wb .wb-pnl-cal { --desk-line: rgba(92, 92, 103, .45); --desk-dim: #9a9aa6; --desk-up: #22d3ee; --desk-down: #f472d0;
+  display: grid; gap: 10px; min-width: 0; margin-top: 8px; }
+.wb .wb-pnl-cal .is-up { color: var(--desk-up); }
+.wb .wb-pnl-cal .is-down { color: var(--desk-down); }
+.wb .wb-pnl-cal .desk-cal-total { white-space: nowrap; }
+.wb .wb-pnl-side-table h5 { margin: 4px 0 6px; font-size: 13px; letter-spacing: 0.08em; color: var(--tt-dim); }

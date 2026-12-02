@@ -3,6 +3,7 @@
 // fees off, an unsold expired option a full loss on its expiry day). Days are ET "YYYY-MM-DD" strings and
 // are never moved by the browser's zone.
 import { webullSigned } from "./webullPractice.js";
+import { deskMoney, deskShortMoney } from "./botDesk.js";
 
 export const PNL_RANGES = [["1D", "1D"], ["5D", "5D"], ["1M", "1M"], ["3M", "3M"], ["YTD", "YTD"], ["ALL", "All"]];
 export const PNL_DEFAULT_RANGE = "5D";
@@ -98,38 +99,59 @@ export function pnlDefaultMonth(acct, today) {
   return (last || today).slice(0, 7);
 }
 
-/** One month, Sunday first: weeks of 7 cells {key, date, pl, money, tone, isToday}; empty cells have key "". */
+/** One month as the Ticker trader's journal calendar (botDesk.deskCalendar; 2026-12-02, his "Like this"):
+ *  Monday-to-Friday rows, each day with its P&L in whole dollars and its trade count, the week's total and
+ *  days in a last column, the month's total and days. A row with no weekday of the month is left out; a
+ *  weekend day's P&L (never on options, but possible) still counts in its week and the month. */
 export function pnlCalendar(acct, month, today) {
-  const byDay = new Map(days(acct).map((d) => [String(d?.day || ""), num(d.pl) || 0]));
   const [y, m] = month.split("-").map(Number);
-  const count = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  const blank = { key: "", date: null, pl: null, money: "", tone: "", isToday: false };
-  const cells = Array.from({ length: weekday(`${month}-01`) }, () => ({ ...blank }));
-  let total = 0, won = 0, lost = 0;
-  for (let d = 1; d <= count; d += 1) {
-    const key = `${month}-${String(d).padStart(2, "0")}`;
-    const pl = byDay.has(key) ? round2(byDay.get(key)) : null;
-    if (pl !== null) {
-      total += pl;
-      if (Math.round(pl * 100) > 0) won += 1;
-      else if (Math.round(pl * 100) < 0) lost += 1;
-    }
-    cells.push({ key, date: d, pl, money: pl === null ? "" : webullSigned(pl), tone: pl === null ? "" : tone(pl), isToday: key === today });
-  }
-  while (cells.length % 7) cells.push({ ...blank });
+  const byDay = new Map(days(acct).map((d) => [String(d?.day || ""), num(d.pl) || 0]));
+  const count = new Map();
+  for (const t of trades(acct)) { const d = String(t?.day || ""); if (d) count.set(d, (count.get(d) || 0) + 1); }
+  const first = `${month}-01`;
+  const last = fromDate(new Date(Date.UTC(y, m, 0)));
+  const inMonth = (day) => day.slice(0, 7) === month;
+  const has = (day) => inMonth(day) && byDay.has(day);
   const weeks = [];
-  for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
+  let total = 0, tradedDays = 0, tradeCount = 0;
+  for (let monday = addDays(first, -((weekday(first) + 6) % 7)); monday <= last; monday = addDays(monday, 7)) {
+    const cells = [];
+    let pl = 0, n = 0;
+    for (let i = 0; i < 7; i += 1) {
+      const key = addDays(monday, i);
+      const hit = has(key);
+      if (hit) { pl += byDay.get(key); n += 1; tradeCount += count.get(key) || 0; }
+      if (i > 4) continue;
+      const dayPl = hit ? round2(byDay.get(key)) : null;
+      const k = hit ? count.get(key) || 0 : 0;
+      cells.push({ key, num: Number(key.slice(8)), inMonth: inMonth(key), isToday: inMonth(key) && key === today, trades: k,
+        pnl: hit ? deskShortMoney(dayPl) : "", tone: hit ? tone(dayPl) : "",
+        title: hit ? `${key}: ${webullSigned(dayPl)}${k ? ` on ${k} ${k === 1 ? "trade" : "trades"}` : ""}` : key });
+    }
+    if (!cells.some((c) => c.inMonth)) continue;
+    pl = round2(pl);
+    total += pl; tradedDays += n;
+    weeks.push({ key: monday, cells, pnl: n ? deskShortMoney(pl) : "–", tone: n ? tone(pl) : "", days: n });
+  }
   total = round2(total);
-  // 2026-12-02 ("I want weekly column also"): rows of Mon-Fri plus the week's total (weekend P&L still counts in it).
-  // A row with no weekday of this month and no P&L (a month starting on Saturday) is left out.
-  const rows = weeks.map((week) => {
-    const has = week.filter((c) => c.pl !== null);
-    const pl = has.length ? round2(has.reduce((sum, c) => sum + c.pl, 0)) : null;
-    return { key: week.find((c) => c.key)?.key || "", days: week.slice(1, 6),
-      week: { pl, money: pl === null ? "" : webullSigned(pl), tone: pl === null ? "" : tone(pl) } };
-  }).filter((r) => r.days.some((d) => d.date) || r.week.pl !== null);
-  return { month, label: `${MONTH_NAMES[m - 1]} ${y}`, weeks, rows, columns: ["Mo", "Tu", "We", "Th", "Fr", "Week"],
-    total: webullSigned(total), tone: tone(total), won, lost, weekdays: WEEKDAYS };
+  return { key: month, month, label: `${MONTH_NAMES[m - 1]} ${y}`, prev: shiftMonth(month, -1), next: shiftMonth(month, 1), weeks,
+    pnl: tradedDays ? deskMoney(total) : "$0", tone: tradedDays ? tone(total) : "", days: tradedDays, trades: tradeCount };
+}
+
+const SIDES = [["CALL", "Calls"], ["PUT", "Puts"], ["STOCK", "Shares"]];
+
+/** The Ticker trader's "Call vs Put" table over the range: trades, win rate and net for calls and puts (shares too
+ *  when there are any). */
+export function pnlSideTable(acct, range, today) {
+  const start = rangeStart(range, today);
+  const list = trades(acct).filter((t) => inRange(String(t?.day || ""), start, today));
+  return SIDES.map(([kind, label]) => {
+    const mine = list.filter((t) => (t.kind === kind));
+    const pl = round2(mine.reduce((s, t) => s + (num(t.pl) || 0), 0));
+    const won = mine.filter((t) => Math.round((num(t.pl) || 0) * 100) > 0).length;
+    return { key: kind, label, trades: mine.length, win: mine.length ? `${Math.round((won / mine.length) * 100)}%` : "–",
+      net: mine.length ? webullSigned(pl) : "–", tone: mine.length ? tone(pl) : "" };
+  }).filter((r) => r.key !== "STOCK" || r.trades);
 }
 
 /** Symbol scorecard over the range: symbols traded, win rate, winners / losers / break-even, P&L per symbol. */

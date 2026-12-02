@@ -4,7 +4,7 @@
 // (the engine's `journal`), so his own Webull trades are in it too. Words and numbers: webullPnl.js.
 import { useState } from "react";
 import {
-  PNL_DEFAULT_RANGE, PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlTradeDays, shiftMonth,
+  PNL_DEFAULT_RANGE, PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlSideTable, pnlTradeDays,
 } from "./webullPnl.js";
 
 const ACCOUNTS = [["cash", "Cash"], ["margin", "Margin"]];
@@ -35,37 +35,63 @@ function Trend({ overview }) {
   );
 }
 
+// 2026-12-02 (his "Like this", the Ticker trader's calendar): the same boxes, words and buttons as that page.
 function Calendar({ acct, today }) {
+  const thisMonth = today.slice(0, 7);
   const [month, setMonth] = useState(null);
   const shown = month || pnlDefaultMonth(acct, today);
   const cal = pnlCalendar(acct, shown, today);
   return (
     <div className="wb-pnl-cal" data-testid="wb-pnl-calendar">
-      <div className="wb-pnl-cal-head">
-        <button type="button" className="wb-pnl-arrow" data-testid="wb-cal-prev" aria-label="Month before" onClick={() => setMonth(shiftMonth(shown, -1))}>‹</button>
-        <b data-testid="wb-cal-month">{cal.label}</b>
-        <button type="button" className="wb-pnl-arrow" data-testid="wb-cal-next" aria-label="Month after" disabled={shown >= today.slice(0, 7)}
-          onClick={() => setMonth(shiftMonth(shown, 1))}>›</button>
-        <span className={"wb-pnl-cal-total " + cal.tone} data-testid="wb-cal-total">{cal.total}</span>
+      <div className="desk-card-head">
+        <h4 data-testid="wb-cal-month">{cal.label}</h4>
+        <span className="desk-cal-nav">
+          <button type="button" className="desk-btn" data-testid="wb-cal-prev" aria-label="Previous month" onClick={() => setMonth(cal.prev)}>‹</button>
+          <button type="button" className="desk-btn" data-testid="wb-cal-this" onClick={() => setMonth(thisMonth)} disabled={cal.key === thisMonth}>This month</button>
+          <button type="button" className="desk-btn" data-testid="wb-cal-next" aria-label="Next month" onClick={() => setMonth(cal.next)} disabled={cal.key >= thisMonth}>›</button>
+        </span>
+        <span className="desk-cal-total" data-testid="wb-cal-total">Month: <b className={cal.tone}>{cal.pnl}</b> · {cal.days} {cal.days === 1 ? "day" : "days"} traded</span>
       </div>
-      <div className="wb-pnl-grid" role="grid" aria-label={`P&L calendar, ${cal.label}`}>
-        {cal.columns.map((d) => <span key={d} className={"wb-pnl-wd tt-dim" + (d === "Week" ? " is-week" : "")}>{d}</span>)}
-        {cal.rows.map((row, r) => [
-          ...row.days.map((c, i) => (
-            <span key={c.key || `x${r}-${i}`} role="gridcell" data-day={c.key || undefined}
-              className={"wb-pnl-cell" + (c.date ? "" : " is-blank") + (c.tone ? " " + c.tone + " has-pl" : "") + (c.isToday ? " is-today" : "")}>
-              {c.date ? <i>{c.date}</i> : null}
-              {c.money ? <b>{c.money.replace(/\.\d\d$/, "")}</b> : null}
+      <div className="desk-cal" role="table" aria-label={`Daily results for ${cal.label}`}>
+        <div className="desk-cal-row is-head" role="row">
+          {["Mon", "Tue", "Wed", "Thu", "Fri", "Week"].map((name) => <span key={name} role="columnheader">{name}</span>)}
+        </div>
+        {cal.weeks.map((week) => (
+          <div key={week.key} className="desk-cal-row" role="row">
+            {week.cells.map((c) => (
+              <span key={c.key} role="cell" title={c.title} data-day={c.inMonth ? c.key : undefined}
+                className={"desk-cal-cell" + (c.inMonth ? "" : " is-out") + (c.tone ? " " + c.tone : "") + (c.isToday ? " is-today" : "")}>
+                {c.inMonth ? <span className="desk-cal-num">{c.num}</span> : null}
+                {c.pnl ? <b className="desk-cal-pnl">{c.pnl}</b> : null}
+                {c.trades ? <span className="desk-cal-trades">{c.trades} {c.trades === 1 ? "trade" : "trades"}</span> : null}
+              </span>
+            ))}
+            <span role="cell" data-testid="wb-cal-week" className={"desk-cal-cell is-week" + (week.tone ? " " + week.tone : "")}>
+              <b className="desk-cal-pnl">{week.pnl}</b>
+              {week.days ? <span className="desk-cal-trades">{week.days} {week.days === 1 ? "day" : "days"}</span> : null}
             </span>
-          )),
-          <span key={`w${r}`} role="gridcell" data-week={row.key || undefined} data-testid="wb-cal-week"
-            className={"wb-pnl-cell wb-pnl-week" + (row.week.tone ? " " + row.week.tone : "")}>
-            <i>Wk</i>
-            {row.week.money ? <b>{row.week.money.replace(/\.\d\d$/, "")}</b> : <b className="tt-dim">–</b>}
-          </span>,
-        ])}
+          </div>
+        ))}
       </div>
-      <p className="tt-dim wb-pnl-cal-foot">{cal.won} green day{cal.won === 1 ? "" : "s"} · {cal.lost} red day{cal.lost === 1 ? "" : "s"}</p>
+    </div>
+  );
+}
+
+/** The Ticker trader's CALL VS PUT table, over the chosen range. */
+function SideTable({ rows }) {
+  return (
+    <div className="wb-pnl-side-table" data-testid="wb-pnl-side">
+      <h5>CALL VS PUT</h5>
+      <div className="tj-table" role="table" aria-label="Call vs Put">
+        <div className="tj-tr is-head" role="row"><span role="columnheader" /><span role="columnheader">Trades</span>
+          <span role="columnheader">Win</span><span role="columnheader">Net</span></div>
+        {rows.map((r) => (
+          <div key={r.key} className={"tj-tr" + (r.trades ? "" : " is-empty")} role="row" data-testid={`wb-side-${r.key.toLowerCase()}`}>
+            <span role="cell">{r.label}</span><span role="cell">{r.trades}</span><span role="cell">{r.win}</span>
+            <b role="cell" className={r.tone}>{r.net}</b>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -165,6 +191,7 @@ export default function WebullPnl({ view, mode, today }) {
           </div>
           <Trend overview={overview} />
           <Calendar key={key} acct={acct} today={today} />
+          <SideTable rows={pnlSideTable(acct, range, today)} />
           <Scorecard score={score} />
           </>) : (
           <div className="wb-pnl-trades" role="tabpanel" data-testid="wb-pnl-trades">

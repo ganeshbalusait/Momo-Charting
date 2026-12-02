@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlTradeDays, rangeStart, shiftMonth,
+  PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlSideTable, pnlTradeDays, rangeStart, shiftMonth,
 } from "./webullPnl.js";
 
 const day = (d, pl, byTicker, byClass = { options: pl }, fees = 0.3) => ({ day: d, pl, fees, byTicker, byClass });
@@ -66,35 +66,52 @@ test("trend: every weekday of the range with its P&L and the running total", () 
   assert.equal(all.at(-1).cum, 340.56);
 });
 
-test("calendar: a Sunday-first month grid with each day's P&L and the month's total", () => {
+test("calendar: the Ticker trader's month, Mon-Fri rows plus the week (2026-12-02, \"Like this\")", () => {
   const c = pnlCalendar(ACCT, "2026-11", TODAY);
   assert.equal(c.label, "November 2026");
-  assert.equal(c.total, "+$430.56");
-  assert.equal(c.weeks.length, 5);                  // Nov 1 2026 is a Sunday; Nov 29-30 make the 5th row
-  assert.deepEqual(c.weeks[0][0], { key: "2026-11-01", date: 1, pl: null, money: "", tone: "", isToday: false });
-  const nov30 = c.weeks[4][1];
-  assert.deepEqual([nov30.key, nov30.money, nov30.tone], ["2026-11-30", "+$629.70", "is-up"]);
-  assert.equal(c.weeks[4][2].key, "");             // Dec 1 is not in November's grid
-  assert.equal(c.won, 2);
-  assert.equal(c.lost, 1);
+  assert.equal(c.key, "2026-11");
+  assert.deepEqual([c.prev, c.next], ["2026-10", "2026-12"]);
+  // whole dollars, as on the Ticker trader calendar: -249.14 + 50 + 629.70
+  assert.deepEqual([c.pnl, c.tone, c.days, c.trades], ["+$431", "is-up", 3, 4]);
+  // Nov 1 2026 is a Sunday: the Oct 26-30 row has no November weekday and is left out
+  assert.deepEqual(c.weeks.map((w) => w.cells.map((x) => x.num)), [
+    [2, 3, 4, 5, 6], [9, 10, 11, 12, 13], [16, 17, 18, 19, 20], [23, 24, 25, 26, 27], [30, 1, 2, 3, 4]]);
+  assert.deepEqual(c.weeks[4].cells.map((x) => x.inMonth), [true, false, false, false, false]);
+  const nov25 = c.weeks[3].cells[2];
+  assert.deepEqual([nov25.key, nov25.pnl, nov25.tone, nov25.trades], ["2026-11-25", "−$249", "is-down", 1]);
+  const nov27 = c.weeks[3].cells[4];
+  assert.deepEqual([nov27.pnl, nov27.trades, nov27.title], ["+$50", 2, "2026-11-27: +$50.00 on 2 trades"]);
+  // the week column: its total and how many days had P&L; a week with none shows a dash
+  assert.deepEqual(c.weeks.map((w) => [w.pnl, w.tone, w.days]),
+    [["–", "", 0], ["–", "", 0], ["–", "", 0], ["−$199", "is-down", 2], ["+$630", "is-up", 1]]);
+  // a day out of the month is blank even when it has P&L (Dec 1 belongs to December)
+  assert.deepEqual([c.weeks[4].cells[1].pnl, c.weeks[4].cells[1].trades], ["", 0]);
   const dec = pnlCalendar(ACCT, "2026-12", TODAY);
-  assert.equal(dec.weeks[0][3].isToday, true);     // Wed Dec 2
+  assert.equal(dec.weeks[0].cells[2].isToday, true);     // Wed Dec 2
+  assert.equal(dec.weeks[0].cells[0].isToday, false);
+  assert.deepEqual([dec.pnl, dec.days], ["+$10", 1]);
 });
 
-test("calendar rows: Mon-Fri with the week's total in a last column (2026-12-02, \"I want weekly column also\")", () => {
-  const c = pnlCalendar(ACCT, "2026-11", TODAY);
-  assert.deepEqual(c.columns, ["Mo", "Tu", "We", "Th", "Fr", "Week"]);
-  assert.equal(c.rows.length, 5);
-  assert.deepEqual(c.rows.map((r) => r.days.map((d) => d.date)), [
-    [2, 3, 4, 5, 6], [9, 10, 11, 12, 13], [16, 17, 18, 19, 20], [23, 24, 25, 26, 27], [30, null, null, null, null]]);
-  assert.deepEqual(c.rows.map((r) => r.week.money), ["", "", "", "−$199.14", "+$629.70"]);
-  assert.deepEqual(c.rows.map((r) => r.week.tone), ["", "", "", "is-down", "is-up"]);
-  // a weekend day's P&L (never on options, but possible) still counts in its week and the month
+test("calendar: weekend P&L still counts in its week and the month; an empty month says $0", () => {
   const weekend = pnlCalendar({ days: [{ day: "2026-11-07", pl: 5 }, { day: "2026-11-06", pl: -2 }] }, "2026-11", TODAY);
-  assert.equal(weekend.rows[0].week.money, "+$3.00");
-  // a month that starts on a Saturday: its lone weekend row is dropped, nothing else is lost
-  const aug = pnlCalendar({ days: [] }, "2026-08", TODAY);
-  assert.deepEqual(aug.rows[0].days.map((d) => d.date), [3, 4, 5, 6, 7]);
+  assert.deepEqual([weekend.weeks[0].pnl, weekend.weeks[0].days], ["+$3", 2]);
+  assert.equal(weekend.pnl, "+$3");
+  const empty = pnlCalendar({ days: [] }, "2026-08", TODAY);   // starts on a Saturday
+  assert.deepEqual(empty.weeks[0].cells.map((x) => x.num), [3, 4, 5, 6, 7]);
+  assert.deepEqual([empty.pnl, empty.tone, empty.days], ["$0", "", 0]);
+});
+
+test("Call vs Put: trades, win rate and net for calls and puts over the range", () => {
+  const t = pnlSideTable(ACCT, "ALL", TODAY);
+  assert.deepEqual(t.map((r) => [r.label, r.trades, r.win, r.net, r.tone]), [
+    ["Calls", 2, "100%", "+$709.70", "is-up"],
+    ["Puts", 2, "0%", "−$279.14", "is-down"],
+    ["Shares", 1, "100%", "+$10.00", "is-up"],
+  ]);
+  // no shares in the range: no Shares row; no puts: a row of dashes
+  assert.deepEqual(pnlSideTable(ACCT, "1M", "2026-11-30").map((r) => r.label), ["Calls", "Puts"]);
+  assert.deepEqual(pnlSideTable({ trades: [] }, "ALL", TODAY).map((r) => [r.label, r.trades, r.win, r.net]),
+    [["Calls", 0, "–", "–"], ["Puts", 0, "–", "–"]]);
 });
 
 test("calendar month: opens on the latest month with P&L; arrows step a month", () => {
@@ -156,7 +173,8 @@ test("missing or empty journal reads as nothing, never a crash", () => {
     assert.equal(pnlOverview(acct, "5D", TODAY, 5000).money, "$0.00");
     assert.equal(pnlScorecard(acct, "5D", TODAY).symbols, 0);
     assert.deepEqual(pnlTradeDays(acct, "5D", TODAY), []);
-    assert.equal(pnlCalendar(acct, "2026-12", TODAY).total, "$0.00");
+    assert.equal(pnlCalendar(acct, "2026-12", TODAY).pnl, "$0");
+    assert.deepEqual(pnlSideTable(acct, "5D", TODAY).map((r) => r.trades), [0, 0]);
   }
 });
 
