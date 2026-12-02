@@ -129,12 +129,20 @@ test("trades from the app: Webull's result with the simulation under it", () => 
   assert.equal(legRows({ legs: [{ ...VIEW.legs[0], status: "buying" }] })[0].status, "Buying");
   assert.equal(legRows({ legs: [{ ...VIEW.legs[0], sim: { status: "open", qty: 3, entry: 1.2, pl: null } }] })[0].sim, "Simulation: 3 bought at $1.20");
   assert.deepEqual(legRows(null), []);
+  assert.equal(legRows({ legs: [{ ...VIEW.legs[0], waiting: true }] })[0].waiting, "Waiting for a fresh bid");
+  assert.equal(legRows(VIEW)[0].waiting, "");
 });
 
 test("the red banner names what is still unsold at 3:58", () => {
-  assert.equal(unsoldBanner(VIEW), "Still not sold at 3:58 PM. NVDA 104 Call: 2 left in Margin. Check Webull.");
-  assert.equal(unsoldBanner({ ...VIEW, unsold: [] }), "");
-  assert.equal(unsoldBanner(null), "");
+  const late = new Date("2026-12-01T20:58:00Z");      // 3:58 PM ET
+  const early = new Date("2026-12-01T19:30:00Z");     // 2:30 PM ET
+  assert.equal(unsoldBanner(VIEW, late), "Still not sold at 3:58 PM. NVDA 104 Call: 2 left in Margin. Check Webull.");
+  assert.equal(unsoldBanner(VIEW, new Date("2026-12-01T21:10:00Z")).startsWith("Still not sold at 3:58 PM."), true);
+  // Before 3:58 a leg is listed only when Webull keeps refusing the sell.
+  assert.equal(unsoldBanner(VIEW, early), "Not sold yet: Webull keeps refusing the sell. NVDA 104 Call: 2 left in Margin. Check Webull.");
+  assert.equal(unsoldBanner(VIEW, new Date("2026-12-01T20:57:00Z")).startsWith("Not sold yet"), true);
+  assert.equal(unsoldBanner({ ...VIEW, unsold: [] }, late), "");
+  assert.equal(unsoldBanner(null, late), "");
 });
 
 test("as-of time, a failed read and a refused switch in plain words", () => {

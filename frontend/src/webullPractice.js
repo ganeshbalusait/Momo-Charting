@@ -180,11 +180,28 @@ export function legRows(view) {
     tone: tone(leg.pl),
     status: legStatus(leg),
     sim: simText(leg.sim),
+    waiting: leg.waiting === true ? "Waiting for a fresh bid" : "",
   }));
 }
 
-/** The red banner's words, "" when nothing is left unsold. */
-export function unsoldBanner(view) {
+/** Minutes since midnight on the ET clock. */
+function etMinutes(date) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(date);
+    const get = (type) => Number(parts.find((p) => p.type === type)?.value);
+    return get("hour") * 60 + get("minute");
+  } catch {
+    return null;
+  }
+}
+const ALERT_MINUTES = 15 * 60 + 58;
+
+/** The red banner's words, "" when nothing is left unsold. From 3:58 PM ET it is the end-of-day warning; before
+ *  that a leg is listed only when Webull keeps refusing the sell. */
+export function unsoldBanner(view, now = new Date()) {
   const rows = (view?.unsold || []).map((u) => String(u?.text || "").trim()).filter(Boolean);
-  return rows.length ? `Still not sold at 3:58 PM. ${rows.join(" ")}` : "";
+  if (!rows.length) return "";
+  const m = etMinutes(now);
+  const lead = m === null || m >= ALERT_MINUTES ? "Still not sold at 3:58 PM." : "Not sold yet: Webull keeps refusing the sell.";
+  return `${lead} ${rows.join(" ")}`;
 }

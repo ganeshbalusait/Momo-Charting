@@ -18,7 +18,6 @@ async function readJson(res) {
 function useWebull() {
   const [state, setState] = useState({ view: null, failed: "" });
   const alive = useRef(true);
-  const timer = useRef(0);
   const viewRef = useRef(null);
 
   const load = useCallback(async () => {
@@ -35,13 +34,31 @@ function useWebull() {
   }, []);
 
   useEffect(() => {
+    // Each run of this effect owns its own chain: under StrictMode the first run is cleaned up and its
+    // token stays cancelled, so only the current run reschedules.
+    let cancelled = false;
+    let timer = 0;
+    let gen = 0;            // a newer tick (the tab came back mid-read) takes over the chain
     alive.current = true;
     const tick = async () => {
+      const mine = ++gen;
       if (!document.hidden) await load();
-      if (alive.current) timer.current = window.setTimeout(tick, webullPollMs(viewRef.current));
+      if (!cancelled && mine === gen) timer = window.setTimeout(tick, webullPollMs(viewRef.current));
     };
+    // Back on the tab: read at once instead of waiting for the next tick.
+    const onVisible = () => {
+      if (cancelled || document.hidden) return;
+      window.clearTimeout(timer);
+      tick();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     tick();
-    return () => { alive.current = false; window.clearTimeout(timer.current); };
+    return () => {
+      cancelled = true;
+      alive.current = false;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [load]);
 
   return { ...state, reload: load, setView: (fn) => setState((s) => {
@@ -161,6 +178,7 @@ export default function WebullPractice() {
                 <span className="bh-row-l">
                   <span className="bh-row-t">{l.title}</span>
                   <span className="bh-row-s bh-num">{[l.paid ? `paid ${l.paid}` : "", l.held, l.sold].filter(Boolean).join(" · ")}</span>
+                  {l.waiting ? <span className="bh-mute" data-testid="wb-leg-waiting">{l.waiting}</span> : null}
                   <span className={"bh-pill" + (l.status === "Open" || l.status === "Buying" || l.status === "Selling" ? "" : " is-grey")} data-testid="wb-leg-status">{l.status}</span>
                 </span>
                 <span className="bh-row-r">
