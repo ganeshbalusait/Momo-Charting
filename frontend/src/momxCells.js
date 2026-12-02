@@ -721,7 +721,12 @@ export const MOMX_MOMENTUM_FRESH_MS = 2 * 60 * 1000;
 // Past this age a chip fades to background - it is old news, not a trade.
 export const MOMX_MOMENTUM_FADE_MS = 15 * 60 * 1000;
 
-const MOMENTUM_EVENT_TYPES = new Set(["new_match", "lost_match", "rvol_spike"]);
+// LOST chips are gone and RVOL chips are 1h / 2h / 4h only (Ganesh, 2026-12-01:
+// "remove banner LOST", "small timeframes no needed"). The scanner server already
+// sends only these; the screen drops the rest too, so an older server or a saved
+// answer can never bring them back.
+const MOMENTUM_EVENT_TYPES = new Set(["new_match", "rvol_spike"]);
+export const MOMX_MOMENTUM_RVOL_TIMEFRAMES = ["1h", "2h", "4h"];
 
 // The event's timestamp in epoch MILLISECONDS, or null when unreadable. The
 // backend is not built yet, so both ISO strings and epoch numbers are
@@ -747,7 +752,7 @@ function momentumSymbol(event) {
 
 // Chip label parts for one event, or null when the event cannot be rendered.
 // `text` is the whole label in reading order - "NEW CRWD +4.20%",
-// "RVOL 5m 3.1 MPC", "LOST XYZ" - and tag/symbol/detail are the same pieces
+// "RVOL 1h 3.1 MPC" - and tag/symbol/detail are the same pieces
 // for the renderer to style individually.
 export function momentumChipLabel(event) {
   if (!event || typeof event !== "object") return null;
@@ -772,7 +777,8 @@ export function momentumChipLabel(event) {
 
   if (event.type === "rvol_spike") {
     const timeframe = typeof event.timeframe === "string" ? event.timeframe.trim() : "";
-    const tag = timeframe !== "" ? "RVOL " + timeframe : "RVOL";
+    if (!MOMX_MOMENTUM_RVOL_TIMEFRAMES.includes(timeframe)) return null;
+    const tag = "RVOL " + timeframe;
     const detail = formatRvol(event.value);
     return {
       kind: "rvol_spike",
@@ -780,20 +786,13 @@ export function momentumChipLabel(event) {
       symbol,
       detail,
       // The trader's reading order for a spike is measure first, name last:
-      // "RVOL 5m 3.1 MPC".
+      // "RVOL 1h 3.1 MPC".
       text: [tag, detail, symbol].filter(Boolean).join(" "),
-      title: "Relative volume spike",
+      title: "Relative volume " + timeframe + " reached 1.0 or more",
     };
   }
 
-  return {
-    kind: "lost_match",
-    tag: "LOST",
-    symbol,
-    detail: "",
-    text: "LOST " + symbol,
-    title: "Dropped off the scan",
-  };
+  return null;
 }
 
 // Age bucket for the fade: "fresh" (just happened - pop it), "recent" (normal),

@@ -17565,15 +17565,6 @@ button.avatar {
 }
 .momx-scanner-panel .momx-mo-chip.is-rvol-spike .momx-mo-tag { color: #ffd166; }
 
-/* lost_match: low key and struck through - old news the trader can dismiss. */
-.momx-scanner-panel .momx-mo-chip.is-lost-match {
-  color: var(--momx-ink-dim);
-  background: transparent;
-}
-.momx-scanner-panel .momx-mo-chip.is-lost-match .momx-mo-symbol {
-  text-decoration: line-through;
-}
-
 /* Fresh chips pop once when they appear; faded chips (15 min+) recede. */
 .momx-scanner-panel .momx-mo-chip.is-fresh {
   animation: momx-mo-pop 0.9s ease-out;

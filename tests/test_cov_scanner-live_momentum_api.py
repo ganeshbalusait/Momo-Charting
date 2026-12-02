@@ -15,9 +15,12 @@ from worker_harness import running_worker
 UNIVERSE = ["AAA", "BBB", "CCC", "DDD"]
 
 
-def _row(symbol: str, passed: bool, rvol5: float = 1.0, pct: float = 1.0) -> dict:
+def _row(symbol: str, passed: bool, rvol5: float = 0.5, pct: float = 1.0, rvol1h: float = 0.5,
+         rvol2h: float = 0.5, rvol4h: float = 0.5) -> dict:
+    cell = lambda value: {"value": value, "bg": "black", "fg": "green"}
     return {"symbol": symbol, "scanPass": passed, "pctChange": pct, "scanReasons": ["rvol:5m"] if passed else [],
-            "rvol": {"5m": {"value": rvol5, "bg": "black", "fg": "green"}}}
+            "rvol": {"5m": cell(rvol5), "15m": cell(rvol5), "30m": cell(rvol5),
+                     "1h": cell(rvol1h), "2h": cell(rvol2h), "4h": cell(rvol4h)}}
 
 
 def _publish(name: str, stamp: str, rows: list[dict], *, bear_rows: list[dict] | None = None) -> None:
@@ -34,7 +37,7 @@ def _symbols(events, kind):
     return [e["symbol"] for e in events if e["type"] == kind]
 
 
-def test_a_new_build_puts_new_lost_and_rvol_chips_on_the_strip_once(tmp_path, monkeypatch):
+def test_a_new_build_puts_new_and_rvol_chips_on_the_strip_once_and_no_lost_chip(tmp_path, monkeypatch):
     with running_worker(tmp_path, monkeypatch) as worker, running_api(worker_port=worker.port) as api:
         _publish("Watchlist", "build-1", [_row("AAA", True), _row("BBB", False), _row("CCC", True)])
         status, body = api.get("/api/momx-scanner/momentum?list=Watchlist")
@@ -42,13 +45,16 @@ def test_a_new_build_puts_new_lost_and_rvol_chips_on_the_strip_once(tmp_path, mo
         # The first build of the day is a cold start: no baseline, no burst of chips.
         assert body["events"] == [] and body["generatedAt"] == "build-1"
 
-        _publish("Watchlist", "build-2", [_row("AAA", True, rvol5=3.4), _row("BBB", True, pct=4.2), _row("CCC", False)])
+        # AAA reaches 1.2 on the 1h; DDD is loud on 5m / 15m / 30m only; CCC stops passing.
+        _publish("Watchlist", "build-2", [_row("AAA", True, rvol1h=1.2), _row("BBB", True, pct=4.2), _row("CCC", False),
+                                          _row("DDD", False, rvol5=9.0)])
         status, body = api.get("/api/momx-scanner/momentum?list=Watchlist")
         assert status == 200, body
         events = body["events"]
         assert _symbols(events, "new_match") == ["BBB"]
-        assert _symbols(events, "lost_match") == ["CCC"]
-        assert _symbols(events, "rvol_spike") == ["AAA"]
+        # Ganesh 2026-12-01: no LOST chips; RVOL chips from 1h / 2h / 4h only, at 1.0 or more.
+        assert _symbols(events, "lost_match") == []
+        assert [(e["symbol"], e["timeframe"], e["value"]) for e in events if e["type"] == "rvol_spike"] == [("AAA", "1h", 1.2)]
         assert next(e for e in events if e["type"] == "new_match")["pctChange"] == 4.2
 
         # The 15 s poll before the next build: the same chips, not doubled.

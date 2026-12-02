@@ -330,8 +330,8 @@ def _momentum(list_name: str | None, direction: str = "bull") -> dict:
     held = _LEDGERS.get(key) or {"stamp": None, "prev": None, "events": []}
     stamp = current.get("generatedAt")
     if stamp and stamp != held["stamp"] and not current.get("warming"):
-        fresh = fastlane.diff_matches(held["prev"], current)
-        fresh += fastlane.rvol_spikes(current, previous=held["prev"])
+        # NEW matches plus RVOL 1h / 2h / 4h at 1.0 or more; no LOST chips (2026-12-01).
+        fresh = fastlane.strip_events(held["prev"], current)
         held["events"] = fastlane.merge_events(held["events"], fresh, cap=50)
         held["prev"] = current
         held["stamp"] = stamp

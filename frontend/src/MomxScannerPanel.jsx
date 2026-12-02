@@ -1338,8 +1338,8 @@ const MomentumStrip = memo(function MomentumStrip({ events, overflow, nowMs, foc
         ];
         if (active) classes.push("is-focus");
         const at = momentumEventTime(event);
-        // The spike reads measure-first ("RVOL 5m 3.1 MPC"); the other kinds
-        // read name-first ("NEW CRWD +4.2%", "LOST XYZ").
+        // The spike reads measure-first ("RVOL 1h 3.1 MPC"); a new match
+        // reads name-first ("NEW CRWD +4.2%").
         const measureFirst = label.kind === "rvol_spike";
         return (
           <button

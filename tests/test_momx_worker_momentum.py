@@ -64,11 +64,12 @@ def test_pasting_a_smaller_list_drops_the_removed_tickers_chips(monkeypatch):
     assert [(e["type"], e["symbol"]) for e in out["events"]] == [("new_match", "NVDA")]
 
 
-def test_ticker_still_in_list_but_off_the_scan_is_still_a_loss(monkeypatch):
+def test_a_ticker_that_stops_passing_makes_no_lost_chip(monkeypatch):
+    # Ganesh 2026-12-01: "remove banner LOST". INSM is still in the list but off the scan.
     universe = _seed(monkeypatch)
     _serve(monkeypatch, payload(universe, {"ULTA", "SPOT", "KSS"}, stamp="t3"))
     out = momx_worker._momentum("Watchlist")
-    assert ("lost_match", "INSM") in [(e["type"], e["symbol"]) for e in out["events"]]
+    assert "lost_match" not in [e["type"] for e in out["events"]]
 
 
 def test_clear_empties_the_strip_but_keeps_the_baseline(monkeypatch):

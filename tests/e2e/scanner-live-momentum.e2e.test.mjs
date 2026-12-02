@@ -1,4 +1,4 @@
-// MomX Scanner -> the momentum strip (NEW / LOST / RVOL chips), end to end.
+// MomX Scanner -> the momentum strip (NEW / RVOL chips), end to end.
 // The board is the live Mag7 board; the strip's feed is a fixture naming one of
 // the board's own tickers, so tapping its chip must leave exactly that row.
 // The Clear button's POST is answered by the harness and never reaches the worker.
@@ -36,7 +36,10 @@ function strip(feed) {
         generatedAt: new Date().toISOString(),
         events: feed.cleared || !feed.symbol ? [] : [
           { type: "new_match", symbol: feed.symbol, pctChange: 4.2, scanReasons: ["rvol:5m"], at: new Date().toISOString() },
-          { type: "rvol_spike", symbol: feed.symbol, timeframe: "5m", value: 3.4, pctChange: 4.2, at: new Date(Date.now() - 60_000).toISOString() },
+          { type: "rvol_spike", symbol: feed.symbol, timeframe: "1h", value: 3.4, pctChange: 4.2, at: new Date(Date.now() - 60_000).toISOString() },
+          // Ganesh 2026-12-01: these two must never show, even if a server still sends them.
+          { type: "rvol_spike", symbol: feed.symbol, timeframe: "5m", value: 6.1, pctChange: 4.2, at: new Date(Date.now() - 90_000).toISOString() },
+          { type: "lost_match", symbol: feed.symbol, at: new Date(Date.now() - 120_000).toISOString() },
         ],
       },
     }),
@@ -62,7 +65,9 @@ e2eTest("tapping a chip shows only that ticker with a clear link; clear restores
     assert.equal(await chips.count(), 2);
     const newChip = page.locator(`${STRIP} .momx-mo-chip.is-new-match`);
     assert.match(await newChip.innerText(), new RegExp(`NEW\\s*${symbol}\\s*\\+4\\.20%`));
-    assert.match(await page.locator(`${STRIP} .momx-mo-chip.is-rvol-spike`).innerText(), new RegExp(`RVOL 5m\\s*3\\.4\\s*${symbol}`));
+    assert.match(await page.locator(`${STRIP} .momx-mo-chip.is-rvol-spike`).innerText(), new RegExp(`RVOL 1h\\s*3\\.4\\s*${symbol}`));
+    assert.equal(await page.locator(`${STRIP} .momx-mo-chip.is-lost-match`).count(), 0);
+    assert.doesNotMatch(await page.locator(STRIP).innerText(), /LOST|RVOL (5|15|30)m/);
 
     await newChip.click();
     await page.locator(`${STRIP} .momx-mo-chip.is-focus`).first().waitFor({ timeout: 5_000 });
