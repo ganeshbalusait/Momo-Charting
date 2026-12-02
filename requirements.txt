@@ -7,6 +7,7 @@ schwab-py==1.5.0
 streamlit==1.37.1
 pytest==8.3.3
 websockets==13.1  # streams break on >=14: alpaca-py/schwab-py still pass extra_headers
+webull-openapi-python-sdk==3.1.2  # Webull PRACTICE (sandbox) orders, momx/webull_paper.py
 
 # --- AI features: OPTIONAL, do not install unless you want to --------------
 # The AI layer (agents/ai_provider.py) talks to both vendors over plain HTTPS

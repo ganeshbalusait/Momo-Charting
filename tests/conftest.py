@@ -169,6 +169,19 @@ def _no_real_alpaca_keys_in_tests(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_webull(monkeypatch):
+    """No test may build a real Webull client (momx/webull_paper.py, 2026-12-01). Even with made-up keys the SDK
+    asks the sandbox for its token settings the moment it is built (seen 2026-12-01: a 401 from the sandbox).
+    Tests use a fake with the same method names (or SandboxClient._from_trade around a fake trade client)."""
+    from momx import webull_paper
+
+    def refused(self, *args, **kwargs):
+        raise RuntimeError("tests may not build a real Webull client")
+    monkeypatch.setattr(webull_paper.SandboxClient, "__init__", refused)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_real_schwab_for_long_oi(monkeypatch):
     """The Ask chat's long-dated OI answer (momx/long_oi.py, 2026-11-16) is the one chat answer that asks Schwab. No
     test may reach the real one through it: tests that run every chat tool on a made-up ticker would otherwise send a
