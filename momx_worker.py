@@ -267,6 +267,55 @@ def viewer_is_admin(email: object, db_path: object = None) -> bool:
     return result
 
 
+# ---- Webull practice next to the Ticker trader (2026-12-01) ------------------------------------
+WEBULL_NOT_RUNNING = "Webull practice is not running."
+
+
+def _webull_destination(mode: object) -> str:
+    """The chart Entry box's "where it goes" line for the Webull practice switch."""
+    return {"cash": "Ticker trader + Webull Cash", "margin": "Ticker trader + Webull Margin",
+            "both": "Ticker trader + Webull Cash and Margin"}.get(str(mode or ""), "Ticker trader")
+
+
+def _webull_sims(runs: list) -> dict:
+    """The Ticker trader's numbers for each chart Entry (by entryId), shown next to each Webull leg:
+    waiting (no buy yet), open (realized + open P&L at the last bid) or closed (its P&L)."""
+    sims: dict = {}
+    for run in runs or []:
+        if not isinstance(run, dict):
+            continue
+        for trade in run.get("trades") or []:
+            if isinstance(trade, dict) and trade.get("entryId"):
+                sims[str(trade["entryId"])] = {"status": "closed", "qty": trade.get("qty"),
+                                               "entry": trade.get("entry"), "pl": trade.get("pl")}
+        held, chart = run.get("open"), run.get("chart")
+        if isinstance(held, dict) and held.get("entryId"):
+            open_pl = run.get("openPl")
+            pl = None if open_pl is None else round(float(held.get("pl") or 0.0) + float(open_pl), 2)
+            sims[str(held["entryId"])] = {"status": "open", "qty": held.get("qty"), "entry": held.get("entry"),
+                                          "pl": pl}
+        elif isinstance(chart, dict) and chart.get("entryId") and run.get("status") == "waiting":
+            sims[str(chart["entryId"])] = {"status": "waiting", "qty": chart.get("qty"), "entry": None, "pl": None}
+    return sims
+
+
+def _webull_alert(title: str, body: str) -> None:
+    """The engine's 3:58 PM phone push to the owner's topics. Never raises: one failed topic does not
+    stop the next, and a failure is only printed."""
+    try:
+        from momx import momo_alert as _alert_push
+        from momx import trade_check as _alert_owners
+        topics = _alert_owners.owner_topics(viewer_is_admin)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[webull-paper] alert not sent: {type(exc).__name__}: {exc}", flush=True)
+        return
+    for topic in topics:
+        try:
+            _alert_push._default_poster(topic, title, body, "warning")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[webull-paper] alert not sent: {type(exc).__name__}: {exc}", flush=True)
+
+
 def _momentum(list_name: str | None, direction: str = "bull") -> dict:
     """New-match and RVOL-crossing events since the previous completed build.
 
@@ -474,6 +523,61 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(HTTPStatus.OK, _tt.journal(str(query.get("id", ["all"])[0])[:40]))
                 except ticker_trader.TraderError as exc:
                     self._json(HTTPStatus(exc.status), {"ok": False, "error": exc.message})
+                return
+            if path == "/api/momx-scanner/ticker-trader/entry":
+                # The chart Entry box (2026-12-01): the contract's live bid/ask/mid, the default
+                # contracts, busy/window, and where the trade goes (Webull practice switch). Owner only.
+                if not viewer_is_admin(self.headers.get("X-AGX-User")):
+                    self._json(HTTPStatus.FORBIDDEN, {"error": "admin only"})
+                    return
+                from momx import ticker_trader, webull_paper
+                _tt = ticker_trader.current()
+                if _tt is None:
+                    self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "The Ticker trader is not running yet."})
+                    return
+                try:
+                    _en_ticker = ticker_trader.clean_ticker(query.get("ticker", [""])[0])
+                    _en_side = ticker_trader.clean_side(query.get("side", ["CALL"])[0])
+                    _en_contract = ticker_trader.clean_contract(query.get("contract", [""])[0], _en_ticker, _en_side)
+                    _en_info = _tt.entry_info(_en_ticker, _en_side)
+                except ticker_trader.TraderError as exc:
+                    self._json(HTTPStatus(exc.status), {"ok": False, "error": exc.message})
+                    return
+                # The quote read is outside every lock, with the trader's short timeout; any failure = no quote.
+                try:
+                    _en_quote = ((_tt._quotes_fetch([_en_contract]) or {}).get("quotes") or {}).get(_en_contract)
+                except Exception:  # noqa: BLE001 - the box still opens; he types the price
+                    _en_quote = None
+                _en_quote = _en_quote if isinstance(_en_quote, dict) else {}
+                _en_bid, _en_ask = ticker_trader._pos(_en_quote.get("bid")), ticker_trader._pos(_en_quote.get("ask"))
+                _en_mid = round((_en_bid + _en_ask) / 2, 2) if _en_bid and _en_ask else None
+                _wb = webull_paper.current()
+                try:
+                    _wb_mode = _wb.mode() if _wb is not None else None
+                except Exception:  # noqa: BLE001
+                    _wb_mode = None
+                self._json(HTTPStatus.OK, {
+                    "ok": True, "bid": _en_bid, "ask": _en_ask, "mid": _en_mid,
+                    "quoteAt": ticker_trader._num(_en_quote.get("quoteAt")),
+                    "live": bool(_en_mid) and ticker_trader.fresh(_en_quote, _tt._clock()),
+                    "defaultQty": _tt.default_qty(_en_mid) if _en_mid else None,
+                    "busy": _en_info["busy"], "busyText": _en_info["busyText"], "windowOpen": _en_info["windowOpen"],
+                    "account": _en_info["account"], "mode": _wb_mode, "destination": _webull_destination(_wb_mode)})
+                return
+            if path == "/api/momx-scanner/ticker-trader/webull":
+                # The Bot page's Webull practice cards and this app's Webull trades (2026-12-01), each next
+                # to the Ticker trader's own numbers. Reads nothing from Webull here. Owner only.
+                if not viewer_is_admin(self.headers.get("X-AGX-User")):
+                    self._json(HTTPStatus.FORBIDDEN, {"error": "admin only"})
+                    return
+                from momx import ticker_trader, webull_paper
+                _wb = webull_paper.current()
+                if _wb is None:
+                    self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": WEBULL_NOT_RUNNING})
+                    return
+                _tt = ticker_trader.current()
+                _wb_sims = _webull_sims(_tt.snapshot()["runs"]) if _tt is not None else {}
+                self._json(HTTPStatus.OK, _wb.view(_wb_sims))
                 return
             if path == "/api/momx-scanner/bot-accounts":
                 # Bot accounts (2026-11-26): each account's run, money, open trades and journal.
@@ -782,8 +886,20 @@ class Handler(BaseHTTPRequestHandler):
                 _tt, _tt_action = ticker_trader.current(), path.rsplit("/", 1)[-1]
                 if not isinstance(body, dict):
                     body = {}
-                if _tt_action not in ("start", "stop", "reset", "again", "note", "review"):
+                if _tt_action not in ("start", "stop", "reset", "again", "note", "review", "entry", "webull-mode"):
                     self._json(HTTPStatus.NOT_FOUND, {"error": "unknown Ticker trader action"})
+                    return
+                from momx import webull_paper
+                _wb = webull_paper.current()
+                if _tt_action == "webull-mode":
+                    # The Bot page switch (2026-12-01): Off / Cash / Margin / Both, for new chart trades only.
+                    if _wb is None:
+                        self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": WEBULL_NOT_RUNNING})
+                        return
+                    try:
+                        self._json(HTTPStatus.OK, {"ok": True, "mode": _wb.set_mode(body.get("mode"))})
+                    except ValueError as exc:
+                        self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                     return
                 if _tt is None:
                     self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "The Ticker trader is not running yet."})
@@ -805,12 +921,46 @@ class Handler(BaseHTTPRequestHandler):
                             _tt_known = frozenset()
                         self._json(HTTPStatus.OK, {"ok": True, **_tt.review(body.get("id") or "all", known=_tt_known)})
                         return
+                    if _tt_action == "entry":
+                        # The chart Entry tap (2026-12-01): the Ticker trader checks it first (busy, window,
+                        # bad input refuse here and nothing goes to Webull); only then is the same trade
+                        # saved for Webull practice. The engine's loop sends it; this route never waits on Webull.
+                        _tt_run = _tt.start_chart(
+                            body.get("ticker"), body.get("side"), contract=body.get("contract"),
+                            strike=body.get("strike"), expiry=body.get("expiry"), price=body.get("price"),
+                            qty=body.get("qty"), stop_stock=body.get("stopStock"))
+                        _tt_chart = _tt_run.get("chart") or {}
+                        if _wb is None:
+                            _wb_out = {"mode": None, "accounts": [], "error": WEBULL_NOT_RUNNING}
+                        else:
+                            try:
+                                _wb_out = _wb.open_trade({
+                                    "entryId": _tt_chart.get("entryId"), "ticker": _tt_run.get("ticker"),
+                                    "side": _tt_run.get("side"), "contract": _tt_chart.get("contract"),
+                                    "strike": _tt_chart.get("strike"), "expiry": _tt_chart.get("expiry"),
+                                    "price": _tt_chart.get("limit"), "qty": _tt_chart.get("qty"),
+                                    "stopStock": _tt_chart.get("stopStock")})
+                            except Exception as exc:  # noqa: BLE001 - the simulated trade stands regardless
+                                _wb_out = {"mode": None, "accounts": [],
+                                           "error": f"Webull practice could not take it: {type(exc).__name__}"}
+                        self._json(HTTPStatus.OK, {"ok": True, "run": _tt_run, "account": _tt.account(),
+                                                   "webull": _wb_out})
+                        return
                     if _tt_action == "start":
                         _tt_run = _tt.start(body.get("ticker"), body.get("side"), body.get("size"))
                     elif _tt_action == "reset":
                         _tt_run = _tt.reset(body.get("id"), body.get("size"))
                     else:
                         _tt_run = getattr(_tt, _tt_action)(body.get("id"))
+                    if _tt_action == "stop" and _wb is not None:
+                        # Stop on a chart Entry run also stops its Webull practice trade: the engine's next
+                        # pass cancels the open buy and sells what Webull holds.
+                        _tt_chart = _tt.chart_run(body.get("id"))
+                        if _tt_chart and _tt_chart.get("entryId"):
+                            try:
+                                _wb.stop_entry(_tt_chart["entryId"])
+                            except Exception as exc:  # noqa: BLE001 - the simulated Stop stands regardless
+                                print(f"[webull-paper] stop not passed on: {type(exc).__name__}: {exc}", flush=True)
                 except ticker_trader.TraderError as exc:
                     self._json(HTTPStatus(exc.status), {"ok": False, "error": exc.message})
                     return
@@ -1034,6 +1184,16 @@ def main() -> int:
         ticker_trader.start(Path(ARTIFACTS_DIR) / "momx_ticker_trader")
     except Exception as exc:  # noqa: BLE001 - the scanner must start regardless
         print(f"[ticker-trader] not started: {type(exc).__name__}: {exc}", flush=True)
+    # Webull practice (2026-12-01): chart Entry trades also go to his Webull PRACTICE accounts
+    # (sandbox host only). Its own loop talks to Webull; routes never wait on it.
+    try:
+        from pathlib import Path
+        from config import ARTIFACTS_DIR
+        from momx import ticker_trader, webull_paper
+        webull_paper.start(Path(ARTIFACTS_DIR) / "momx_webull_paper", quotes_fetch=ticker_trader._default_quotes,
+                           alert=_webull_alert)
+    except Exception as exc:  # noqa: BLE001 - the scanner must start regardless
+        print(f"[webull-paper] not started: {type(exc).__name__}: {exc}", flush=True)
     # Bot accounts (2026-11-26): starting money, reset and past runs for Paper 3 / Paper 5 /
     # Research / Ticker. One small file of runs; reads saved files only, places no orders.
     try:

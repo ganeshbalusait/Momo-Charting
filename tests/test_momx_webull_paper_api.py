@@ -1,0 +1,280 @@
+"""Integration: the chart Entry and Webull practice routes (2026-12-01) through the real api_server
+proxy to the real worker handler, the real Ticker trader and the real Webull practice engine.
+
+Quotes and Webull are fakes (FakeWebull has the sandbox client's method names); the state files live
+in a scratch folder. The engine is driven with engine.work() here, never by its background thread.
+Nothing reaches Webull, Schwab or any quote server. Owner only."""
+from __future__ import annotations
+
+from datetime import datetime
+from urllib.parse import quote as urlquote
+
+import pytest
+
+import momx_worker
+from api_harness import running_api, seed_user
+from cf_access_auth import ACCESS_EMAIL_HEADER
+from momx import ticker_trader
+from momx import webull_paper
+from test_momx_ticker_trader import CALL
+from test_momx_webull_paper import CASH_ID, MARGIN_ID, FakeWebull
+from worker_harness import running_worker
+
+OWNER = "owner-webull-paper@example.com"
+VIEWER = "viewer-webull-paper@example.com"
+ADMIN = {ACCESS_EMAIL_HEADER: OWNER}
+USER = {ACCESS_EMAIL_HEADER: VIEWER}
+ROUTE = "/api/momx-scanner/ticker-trader"
+INFO = f"{ROUTE}/entry?ticker=NVDA&side=CALL&contract={urlquote(CALL)}"
+BODY = {"ticker": "NVDA", "side": "CALL", "contract": CALL, "strike": 104, "expiry": "2026-11-20",
+        "price": 1.10, "qty": 3, "stopStock": 95.0}
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _accounts():
+    seed_user(OWNER, role="admin")
+    seed_user(VIEWER, role="user")
+
+
+class World:
+    """One clock and one quote board shared by the Ticker trader and the Webull practice engine."""
+
+    def __init__(self, tmp_path):
+        self.now = datetime(2026, 12, 1, 10, 0, 0, tzinfo=ticker_trader.ET)     # a Tuesday
+        self.quotes = {"NVDA": {"last": 100.0}, CALL: {"bid": 1.0, "ask": 1.1}}
+        self.stale = False
+        self.broken = False
+        self.trader = ticker_trader.TickerTrader(tmp_path / "momx_ticker_trader", quotes_fetch=self.fetch,
+                                                 chain_fetch=self.no_chain, clock=self.clock)
+        self.fake = FakeWebull()
+        self.engine = webull_paper.WebullPaper(tmp_path / "momx_webull_paper", client=self.fake,
+                                               quotes_fetch=self.fetch, clock=self.clock)
+
+    def clock(self):
+        return self.now
+
+    def fetch(self, symbols):
+        if self.broken:
+            raise TimeoutError("quote server did not answer")
+        at = self.now.timestamp() - (900 if self.stale else 1)
+        return {"asOf": at, "quotes": {s: {**self.quotes[s], "quoteAt": at} for s in symbols if s in self.quotes}}
+
+    @staticmethod
+    def no_chain(symbol):
+        raise FileNotFoundError(symbol)
+
+    def work(self, seconds=3):
+        self.now = datetime.fromtimestamp(self.now.timestamp() + seconds, ticker_trader.ET)
+        self.engine.work()
+
+    def places(self, aid=None):
+        return self.fake.placed(aid)
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    made = World(tmp_path)
+    monkeypatch.setattr(ticker_trader, "_TRADERS", [made.trader])
+    monkeypatch.setattr(webull_paper, "_ENGINES", [made.engine])
+    return made
+
+
+def test_entry_info_gives_the_live_mid_default_contracts_and_destination(tmp_path, monkeypatch, world):
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            status, info = api.get(INFO, headers=ADMIN)
+            world.stale = True
+            _, stale = api.get(INFO, headers=ADMIN)
+            world.stale, world.broken = False, True
+            broken_status, broken = api.get(INFO, headers=ADMIN)
+            world.broken = False
+            world.trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry="2026-11-20", price=1.1,
+                                     qty=3, stop_stock=100)
+            _, busy = api.get(INFO, headers=ADMIN)
+            bad_status, _ = api.get(f"{ROUTE}/entry?ticker=NV1DA&side=CALL&contract=x", headers=ADMIN)
+        # The proxy relays a GET refusal's status; the worker's own answer carries the words.
+        bad = worker.get(f"{ROUTE}/entry?ticker=NV1DA&side=CALL&contract=x",
+                         headers=worker.as_admin(monkeypatch, email=OWNER))[1]
+    assert status == 200 and info["ok"] is True
+    assert (info["bid"], info["ask"], info["mid"], info["live"]) == (1.0, 1.1, 1.05, True)
+    assert info["quoteAt"] == world.now.timestamp() - 1
+    assert info["defaultQty"] == 3 and info["busy"] is False and info["busyText"] == "" and info["windowOpen"] is True
+    assert info["mode"] == "margin" and info["destination"] == "Ticker trader + Webull Margin"
+    assert stale["live"] is False and stale["mid"] == 1.05          # a stale quote is shown, never called live
+    assert broken_status == 200 and broken["live"] is False and broken["mid"] is None and broken["bid"] is None
+    assert busy["busy"] is True and busy["busyText"] == ticker_trader.BUSY_TEXT
+    assert bad_status == 400 and "Type a ticker" in bad["error"]
+
+
+def test_entry_trade_starts_the_sim_and_sends_one_buy_to_margin(tmp_path, monkeypatch, world):
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            status, out = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+    assert status == 200 and out["ok"] is True
+    run = out["run"]
+    assert run["id"] == "NVDA-CALL" and run["status"] == "waiting"
+    assert run["chart"]["limit"] == 1.1 and run["chart"]["qty"] == 3 and run["chart"]["contract"] == CALL
+    assert out["webull"] == {"mode": "margin", "accounts": ["Margin"], "error": None}
+    assert "cash" in out["account"]
+    assert world.fake.calls == []                                   # the route never touches the network
+    world.work()
+    buys = world.places()
+    assert [o["side"] for o in buys] == ["BUY"] and len(world.places(MARGIN_ID)) == 1
+    assert (buys[0]["order_type"], buys[0]["limit_price"], buys[0]["quantity"]) == ("LIMIT", "1.10", "3")
+    legs = world.engine.view()["legs"]
+    assert [leg["entryId"] for leg in legs] == [run["chart"]["entryId"]]
+
+
+def test_entry_trade_refused_when_a_run_is_open_sends_nothing_to_webull(tmp_path, monkeypatch, world):
+    world.trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry="2026-11-20", price=1.0,
+                             qty=1, stop_stock=None)                # a run already waiting for its buy
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            busy_status, busy = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+            world.trader.stop("NVDA-CALL")
+            world.now = world.now.replace(hour=15, minute=55)
+            late_status, late = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+            world.now = world.now.replace(hour=10, minute=0)
+            bad_status, bad = api.post(ROUTE + "/entry", dict(BODY, qty=0), headers=ADMIN)
+    assert busy_status == 409 and busy == {"ok": False, "error": ticker_trader.BUSY_TEXT}
+    assert late_status == 409 and late["error"] == ticker_trader.WINDOW_TEXT
+    assert bad_status == 400 and bad["ok"] is False
+    world.work()
+    assert world.engine.view()["legs"] == [] and world.places() == []
+
+
+def test_switch_to_cash_sends_the_next_trade_to_cash(tmp_path, monkeypatch, world):
+    """His words: "from our app need switch to cash account then webull take the trade cash account"."""
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            mode_status, switched = api.post(ROUTE + "/webull-mode", {"mode": "cash"}, headers=ADMIN)
+            bad_status, bad = api.post(ROUTE + "/webull-mode", {"mode": "real"}, headers=ADMIN)
+            _, info = api.get(INFO, headers=ADMIN)
+            _, out = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+    assert mode_status == 200 and switched == {"ok": True, "mode": "cash"}
+    assert bad_status == 400 and bad["ok"] is False and "off, cash, margin or both" in bad["error"]
+    assert world.engine.mode() == "cash"
+    assert info["mode"] == "cash" and info["destination"] == "Ticker trader + Webull Cash"
+    assert out["webull"] == {"mode": "cash", "accounts": ["Cash"], "error": None}
+    world.work()
+    assert len(world.places(CASH_ID)) == 1 and world.places(MARGIN_ID) == []
+
+
+def test_destination_names_every_mode():
+    assert momx_worker._webull_destination(None) == "Ticker trader"
+    assert momx_worker._webull_destination("off") == "Ticker trader"
+    assert momx_worker._webull_destination("cash") == "Ticker trader + Webull Cash"
+    assert momx_worker._webull_destination("margin") == "Ticker trader + Webull Margin"
+    assert momx_worker._webull_destination("both") == "Ticker trader + Webull Cash and Margin"
+
+
+def test_entry_trade_without_the_engine_still_starts_the_sim(tmp_path, monkeypatch, world):
+    monkeypatch.setattr(webull_paper, "_ENGINES", [])
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, info = api.get(INFO, headers=ADMIN)
+            status, out = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+            view_status, _ = api.get(ROUTE + "/webull", headers=ADMIN)
+            mode_status, _ = api.post(ROUTE + "/webull-mode", {"mode": "cash"}, headers=ADMIN)
+            stop_status, _ = api.post(ROUTE + "/stop", {"id": "NVDA-CALL"}, headers=ADMIN)
+    assert info["mode"] is None and info["destination"] == "Ticker trader"
+    assert status == 200 and out["run"]["status"] == "waiting"
+    assert out["webull"] == {"mode": None, "accounts": [], "error": "Webull practice is not running."}
+    assert view_status == 503 and mode_status == 503 and stop_status == 200
+
+
+def test_stop_also_stops_the_webull_trade(tmp_path, monkeypatch, world):
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, out = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+            world.work()                                            # the buy goes to Webull Margin
+            world.fake.fill(MARGIN_ID, "BUY", 3, 1.10)
+            world.work()                                            # Webull's fill is read
+            stop_status, stopped = api.post(ROUTE + "/stop", {"id": "NVDA-CALL"}, headers=ADMIN)
+            leg = world.engine.view()["legs"][0]
+            world.work()                                            # the next pass sells what Webull holds
+    assert stop_status == 200 and stopped["ok"] is True and stopped["run"]["status"] == "stopped"
+    assert leg["entryId"] == out["run"]["chart"]["entryId"] and leg["stopAsked"] is True
+    assert "Stop pressed in the app." in [e["text"] for e in leg["events"]]
+    sells = [o for o in world.places(MARGIN_ID) if o["side"] == "SELL"]
+    assert len(sells) == 1 and sells[0]["quantity"] == "3"
+
+
+def test_webull_view_shows_both_accounts_and_the_sim_next_to_each_leg(tmp_path, monkeypatch, world):
+    world.engine.set_mode("both")
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, out = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+            world.work()                                            # both buys go out, both cards are read
+            world.trader.tick()                                     # the sim buys at the ask 1.10
+            world.trader.tick()
+            world.trader.tick()                                     # and records the bid
+            status, view = api.get(ROUTE + "/webull", headers=ADMIN)
+    entry_id = out["run"]["chart"]["entryId"]
+    assert status == 200 and view["mode"] == "both" and view["keysSet"] is True
+    assert [a["name"] for a in view["accounts"]] == ["Cash", "Margin"]
+    assert all(a["value"] == 5000.0 for a in view["accounts"])
+    assert sorted(leg["name"] for leg in view["legs"]) == ["Cash", "Margin"]
+    for leg in view["legs"]:
+        assert leg["entryId"] == entry_id
+        assert leg["sim"] == {"status": "open", "qty": 3, "entry": 1.1, "pl": -30.0}
+
+
+def test_sims_cover_waiting_open_and_closed_chart_trades():
+    runs = [
+        {"chart": {"entryId": "A-1", "qty": 2}, "status": "waiting", "open": None, "trades": [], "openPl": None},
+        {"chart": {"entryId": "B-2", "qty": 3}, "status": "open", "openPl": -30.0, "trades": [],
+         "open": {"entryId": "B-2", "qty": 3, "held": 1, "entry": 1.1, "pl": 50.0}},
+        {"chart": None, "status": "idle", "open": None, "openPl": None,
+         "trades": [{"entryId": "C-3", "qty": 4, "entry": 2.0, "pl": 120.0, "status": "closed"},
+                    {"qty": 1, "entry": 1.0, "pl": 5.0, "status": "closed"}]},
+    ]
+    assert momx_worker._webull_sims(runs) == {
+        "A-1": {"status": "waiting", "qty": 2, "entry": None, "pl": None},
+        "B-2": {"status": "open", "qty": 3, "entry": 1.1, "pl": 20.0},
+        "C-3": {"status": "closed", "qty": 4, "entry": 2.0, "pl": 120.0},
+    }
+
+
+def test_the_phone_alert_never_raises(monkeypatch):
+    from momx import momo_alert, trade_check
+    sent = []
+
+    def poster(topic, title, body, tags):
+        sent.append(topic)
+        raise OSError("ntfy down")
+
+    monkeypatch.setattr(trade_check, "owner_topics", lambda is_admin, configs=None: ["t1", "t2"])
+    monkeypatch.setattr(momo_alert, "_default_poster", poster)
+    momx_worker._webull_alert("Webull: not sold yet", "NVDA 104 Call: 2 left in Margin. Check Webull.")
+    assert sent == ["t1", "t2"]                                     # one failure does not stop the next topic
+
+    def broken(is_admin, configs=None):
+        raise RuntimeError("no configs")
+
+    monkeypatch.setattr(trade_check, "owner_topics", broken)
+    momx_worker._webull_alert("t", "b")                             # still no exception
+
+
+def test_viewer_gets_403_on_every_new_route(tmp_path, monkeypatch, world):
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            gets = [api.get(path, headers=USER)[0] for path in (INFO, ROUTE + "/webull")]
+            posts = [api.post(ROUTE + path, body, headers=USER)[0]
+                     for path, body in (("/entry", BODY), ("/webull-mode", {"mode": "cash"}))]
+        # The worker refuses by itself too (no admin header reaches it).
+        worker_gets = [worker.get(path)[0] for path in (INFO, ROUTE + "/webull")]
+        worker_posts = [worker.post(ROUTE + path, body)[0]
+                        for path, body in (("/entry", BODY), ("/webull-mode", {"mode": "cash"}))]
+    assert gets == [403, 403] and posts == [403, 403]
+    assert worker_gets == [403, 403] and worker_posts == [403, 403]
+    assert world.trader.snapshot()["runs"] == [] and world.engine.mode() == "margin"
+    assert world.engine.view()["legs"] == []
