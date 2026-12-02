@@ -207,9 +207,27 @@ def test_client_reads_through_the_sdk_and_keeps_the_raw_reply():
     assert client.detail("222", "d1")["filled"] == 3
     history = [c for c in fake.calls if c[0] == "list_order_history"][0]
     assert history[1][0] == "222"
-    assert history[2]["start_time"] == "2026-12-01T00:00:00.000-0500"
-    assert history[2]["end_time"] == "2026-12-01T23:59:59.999-0500"
+    # The practice server (checked 2026-12-02) refuses "-0500" / "+0000" / "-05:00" with 417
+    # OPENAPI_PARAM_ERR "invalid start_time" and takes only UTC with a Z: the ET day in UTC.
+    assert history[2]["start_time"] == "2026-12-01T05:00:00.000Z"
+    assert history[2]["end_time"] == "2026-12-02T04:59:59.999Z"
     assert not [c for c in fake.calls if c[0] in ("get_order_open", "get_order_history")]
+
+
+def test_the_day_bounds_are_the_et_day_in_utc_with_a_z_summer_and_winter():
+    assert wp._day_bounds("2026-12-01") == ("2026-12-01T05:00:00.000Z", "2026-12-02T04:59:59.999Z")
+    assert wp._day_bounds("2026-07-01") == ("2026-07-01T04:00:00.000Z", "2026-07-02T03:59:59.999Z")
+
+
+def test_the_older_history_call_asks_for_the_day_up_to_the_next_day():
+    """The practice server refuses start_date == end_date ("invalid start_date,end_date")."""
+    from webull.core.exception.exceptions import ServerException
+    gone = ServerException("NOT_FOUND", "no such path", 404, "r")
+    fake = _FakeTrade({"get_order_history": [{"client_order_id": "h1"}]}, raise_on={"list_order_history": gone})
+    client = wp.SandboxClient._from_trade(fake)
+    client.today_orders("222", "2026-12-01")
+    older = [c for c in fake.calls if c[0] == "get_order_history"][0]
+    assert older[2]["start_date"] == "2026-12-01" and older[2]["end_date"] == "2026-12-02"
 
 
 def test_open_and_history_fall_back_to_the_older_calls_when_the_new_ones_are_refused():

@@ -19,7 +19,7 @@ import re
 import sys
 import threading
 import time
-from datetime import datetime, time as dtime
+from datetime import datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 from zoneinfo import ZoneInfo
@@ -255,9 +255,17 @@ def keys_from(env_path: Path | None = None) -> tuple[str, str]:
 # ---- the sandbox client ---------------------------------------------------------------------------
 
 def _day_bounds(day: str) -> tuple[str, str]:
-    """An ET day as Webull's yyyy-MM-dd'T'HH:mm:ss.SSSZ start and end ("2026-12-01T00:00:00.000-0500")."""
-    offset = datetime.fromisoformat(str(day)[:10]).replace(hour=12, tzinfo=ET).strftime("%z")
-    return f"{str(day)[:10]}T00:00:00.000{offset}", f"{str(day)[:10]}T23:59:59.999{offset}"
+    """An ET day as Webull's start and end times. The practice server (checked 2026-12-02) takes only
+    UTC with a Z ("2026-12-01T05:00:00.000Z") and refuses "-0500", "+0000" and "-05:00" (417)."""
+    start = datetime.fromisoformat(str(day)[:10]).replace(tzinfo=ET)
+    end = start + timedelta(days=1) - timedelta(seconds=1)
+    return (start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") + ".000Z",
+            end.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S") + ".999Z")
+
+
+def _next_day(day: str) -> str:
+    """The practice server refuses start_date == end_date on the older history call."""
+    return (datetime.fromisoformat(str(day)[:10]) + timedelta(days=1)).date().isoformat()
 
 
 def _quiet_sdk(api: Any) -> None:
@@ -402,7 +410,7 @@ class SandboxClient:
             lambda: self._keyed_pages("todayOrders", lambda key: self._trade.order_v3.list_order_history(
                 account_id, start_time=start, end_time=end, pagination_key=key)),
             lambda: self._pages("todayOrders", lambda last: self._trade.order_v3.get_order_history(
-                account_id, page_size=PAGE_SIZE, start_date=day, end_date=day, last_client_order_id=last)))
+                account_id, page_size=PAGE_SIZE, start_date=day, end_date=_next_day(day), last_client_order_id=last)))
         return [read_order(r) for r in rows if isinstance(r, Mapping)]
 
     def place(self, account_id: str, order: dict) -> dict:
