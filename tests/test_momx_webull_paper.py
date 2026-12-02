@@ -354,10 +354,15 @@ class FakeWebull:
         self.pos_doc = {}
         self.outside = {CASH_ID: [], MARGIN_ID: []}
         self.raw = {}
-        self.refuse = None
+        self.refuse = None              # refuse the next place (one time)
+        self.refuse_sells = None        # refuse every SELL with this message
+        self.cancel_mode = None         # None, "ignore" (accepted, never applied) or "refuse" (a 4xx)
+        self.accounts_down = False
 
     def accounts(self):
         self.calls.append(("accounts",))
+        if self.accounts_down:
+            raise wp.WebullError(0, "SDK.HttpError", "connection refused")
         return dict(self.ids)
 
     def balance(self, aid):
@@ -386,6 +391,8 @@ class FakeWebull:
         if self.refuse:
             msg, self.refuse = self.refuse, None
             raise wp.WebullError(417, "ORDER_REJECTED", msg)
+        if self.refuse_sells and order["side"] == "SELL":
+            raise wp.WebullError(417, "ORDER_REJECTED", self.refuse_sells)
         leg = order["legs"][0]
         sym = wp._occ(order["symbol"], leg["option_expire_date"], leg["option_type"], leg["strike_price"])
         self.orders[(aid, order["client_order_id"])] = {
@@ -402,6 +409,10 @@ class FakeWebull:
 
     def cancel(self, aid, oid):
         self.calls.append(("cancel", aid, oid))
+        if self.cancel_mode == "refuse":
+            raise wp.WebullError(400, "CANCEL_FAILED", "Order cannot be cancelled now")
+        if self.cancel_mode == "ignore":
+            return {}
         order = self.orders[(aid, oid)]
         if order["status"] != "FILLED":
             order["status"] = "CANCELLED"
@@ -424,6 +435,16 @@ class FakeWebull:
     def kinds(self):
         return [c[0] for c in self.calls]
 
+    def lag(self, aid, qty, value=None):
+        """Webull's position reply shows qty (late, or after his own close), whatever the fills say."""
+        row = {"symbol": SYM, "quantity": qty}
+        if value is not None:
+            row["market_value"] = value
+        self.pos_doc[aid] = [row] if qty else []
+
+    def cancels(self):
+        return [c for c in self.calls if c[0] == "cancel"]
+
 
 class Clock:
     def __init__(self, h=10, m=0):
@@ -442,11 +463,14 @@ class Clock:
 class Quotes:
     def __init__(self, clock):
         self.clock, self.bid, self.stock, self.stale, self.asked = clock, None, 105.0, False, []
+        self.untimed_stock = False
 
     def __call__(self, symbols):
         self.asked.append(list(symbols))
         ts = self.clock.now.timestamp() - (600 if self.stale else 0)
         quotes = {"NVDA": {"bid": self.stock, "ask": self.stock, "last": self.stock, "quoteAt": ts}}
+        if self.untimed_stock:
+            del quotes["NVDA"]["quoteAt"]
         if self.bid is not None:
             quotes[CONTRACT] = {"bid": self.bid, "ask": round(self.bid + 0.05, 2), "last": self.bid, "quoteAt": ts}
         return {"asOf": self.clock.now.timestamp(), "quotes": quotes}
@@ -641,7 +665,8 @@ def test_closed_in_webull_is_recorded_at_webulls_price(tmp_path):
     fake.outside[MARGIN_ID].append({"id": "his-1", "symbol": SYM, "side": "SELL", "qty": 3, "status": "FILLED",
                                     "filled": 3, "price": 1.40, "at": "2026-12-01 10:00:05"})
     tick(eng, clock)
-    tick(eng, clock)
+    assert leg_of(eng)["held"] == 3                 # one read is not enough
+    tick(eng, clock, 10)
     leg = leg_of(eng)
     assert (leg["status"], leg["closeReason"], leg["held"]) == ("closed", "Closed in Webull", 0)
     assert "Closed in Webull: 3 at $1.40." in texts(leg)
@@ -656,7 +681,7 @@ def test_partly_closed_in_webull_manages_the_rest(tmp_path):
     fake.outside[MARGIN_ID].append({"id": "his-1", "symbol": SYM, "side": "SELL", "qty": 2, "status": "FILLED",
                                     "filled": 2, "price": 1.40})
     tick(eng, clock)
-    tick(eng, clock)
+    tick(eng, clock, 10)
     leg = leg_of(eng)
     assert (leg["status"], leg["held"]) == ("open", 1)
     assert "Closed in Webull: 2 at $1.40." in texts(leg)
@@ -839,9 +864,8 @@ def test_stale_bid_makes_no_decision_and_no_chase(tmp_path):
     tick(eng, clock)
     tick(eng, clock)
     assert fake.placed(MARGIN_ID, "SELL") == [] and leg_of(eng)["exit"]["phase"] == "before"
-    quotes.stale = False
-    eng.stop_entry("e1")
-    tick(eng, clock)
+    quotes.stale, quotes.bid = False, 2.00
+    tick(eng, clock)                                 # the rule's own sale: 2 at the double
     assert len(fake.placed(MARGIN_ID, "SELL")) == 1
     quotes.stale = True
     fake.calls.clear()
@@ -932,7 +956,7 @@ def test_view_marks_orders_placed_in_webull_and_reads_only_when_wanted(tmp_path)
 def test_start_keeps_one_engine(tmp_path, monkeypatch):
     monkeypatch.setattr(wp, "_ENGINES", [])
     clock = Clock()
-    one = wp.start(tmp_path, client=FakeWebull(), clock=clock, quotes_fetch=Quotes(clock))
+    one = wp.start(tmp_path, run=False, client=FakeWebull(), clock=clock, quotes_fetch=Quotes(clock))
     assert wp.start(tmp_path) is one and wp.current() is one
 
 
@@ -948,3 +972,232 @@ def test_a_client_factory_is_given_the_engine_folder(tmp_path):
     assert seen == []
     eng.work()
     assert seen == [str(tmp_path)]
+
+
+# ==== Task 4 fix round 1 (review: money safety) ===================================================
+
+def test_a_position_lagging_a_buy_fill_is_not_closed_in_webull(tmp_path):
+    """Finding 1: the buy fills 1 then 3, Webull's position still shows 1 for two passes, then 3."""
+    eng, fake, clock, quotes, alerts = bought(tmp_path, n=1)
+    fake.fill(MARGIN_ID, "BUY", 2, 1.00)
+    fake.lag(MARGIN_ID, 1)
+    tick(eng, clock)
+    tick(eng, clock)
+    fake.pos_doc.clear()                              # Webull catches up: 3
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert leg["held"] == 3 and leg["outside"] == 0
+    assert not [t for t in texts(leg) if t.startswith("Closed in Webull")]
+
+
+def test_a_shortfall_must_last_10_seconds(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    fake.lag(MARGIN_ID, 1)
+    for _ in range(3):
+        tick(eng, clock)                              # 3 reads in 6 s: not yet
+    assert leg_of(eng)["held"] == 3
+    tick(eng, clock, 4)                               # 10 s after the first short read
+    assert leg_of(eng)["held"] == 1
+
+
+def test_contracts_webull_shows_again_are_managed_again(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path, n=1)
+    fake.fill(MARGIN_ID, "BUY", 2, 1.00)
+    fake.lag(MARGIN_ID, 1)
+    tick(eng, clock)
+    tick(eng, clock)
+    tick(eng, clock, 10)
+    assert leg_of(eng)["held"] == 1                   # a long lag looked like his close
+    fake.pos_doc.clear()
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert leg["held"] == 3 and leg["outside"] == 0 and leg["status"] == "open"
+    assert "Webull shows them again: managing 2 again." in texts(leg)
+    quotes.bid = 1.20
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    assert [o["quantity"] for o in fake.placed(MARGIN_ID, "SELL")] == ["3"]
+
+
+def test_a_forced_sale_without_a_fresh_bid_waits_then_uses_the_last_bid(tmp_path):
+    """Finding 2: Stop with a stale bid: one waiting note, then after 10 s the last known bid."""
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 1.20
+    tick(eng, clock)
+    quotes.stale = True
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    assert fake.placed(MARGIN_ID, "SELL") == [] and leg_of(eng)["waiting"] is True
+    tick(eng, clock, 5)
+    assert texts(leg_of(eng)).count("Waiting for a fresh bid to sell 3.") == 1
+    tick(eng, clock, 5)
+    assert [(o["quantity"], o["limit_price"]) for o in fake.placed(MARGIN_ID, "SELL")] == [("3", "1.20")]
+
+
+def test_a_forced_sale_with_no_bid_ever_uses_webulls_position_price(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    fake.lag(MARGIN_ID, 3, value="390")              # Webull values the 3 at $390: $1.30 each
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    assert fake.placed(MARGIN_ID, "SELL") == []
+    tick(eng, clock, 10)
+    assert [(o["quantity"], o["limit_price"]) for o in fake.placed(MARGIN_ID, "SELL")] == [("3", "1.30")]
+
+
+def test_a_forced_sale_with_no_price_at_all_keeps_waiting(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    eng.stop_entry("e1")
+    for _ in range(5):
+        tick(eng, clock, 10)
+    assert fake.placed(MARGIN_ID, "SELL") == [] and leg_of(eng)["waiting"] is True
+
+
+def test_the_exit_rule_never_uses_an_old_bid(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 1.50
+    tick(eng, clock)                                  # last bid 1.50 (fresh)
+    quotes.bid, quotes.stale = 2.50, True            # a double, but stale
+    for _ in range(4):
+        tick(eng, clock, 10)
+    assert fake.placed(MARGIN_ID, "SELL") == [] and leg_of(eng)["exit"]["phase"] == "before"
+
+
+def test_a_cancel_webull_never_applies_is_asked_again(tmp_path):
+    """Finding 3: Webull accepts the cancel but the order stays open."""
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 2.00
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    fake.cancel_mode = "ignore"
+    tick(eng, clock, 30)
+    assert len(fake.cancels()) == 1
+    for _ in range(9):
+        tick(eng, clock)                              # 27 s: not yet
+    assert len(fake.cancels()) == 1
+    tick(eng, clock)                                  # 30 s after asking
+    assert len(fake.cancels()) == 2
+    fake.cancel_mode = None
+    tick(eng, clock, 30)                              # asked again and applied
+    tick(eng, clock)
+    sells = fake.placed(MARGIN_ID, "SELL")
+    assert len(sells) == 2 and sells[1]["limit_price"] == "2.00" and sells[1]["quantity"] == "3"
+
+
+def test_a_refused_cancel_is_shown_and_asked_again(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 2.00
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    fake.cancel_mode = "refuse"
+    tick(eng, clock, 30)
+    assert any(t.startswith("Webull would not cancel: Order cannot be cancelled now") for t in texts(leg_of(eng)))
+    tick(eng, clock, 30)
+    assert len(fake.cancels()) == 2
+    fake.cancel_mode = None
+    tick(eng, clock, 30)
+    tick(eng, clock)
+    assert len(fake.placed(MARGIN_ID, "SELL")) == 2
+
+
+def test_a_refused_sell_during_a_sell_off_is_sent_again_at_the_next_step(tmp_path):
+    """Finding 4: Stop / 3:50 keeps trying, every 30 s and cheaper, up to 10 tries, then says so."""
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 2.00
+    fake.refuse_sells = "Order rejected"
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    assert leg_of(eng)["sells"][0]["status"] == "REFUSED"
+    tick(eng, clock)
+    assert len(fake.placed(MARGIN_ID, "SELL")) == 1      # not every pass
+    tick(eng, clock, 30)
+    sells = fake.placed(MARGIN_ID, "SELL")
+    assert len(sells) == 2 and sells[1]["limit_price"] == "2.00" and sells[1]["quantity"] == "3"
+    tick(eng, clock, 30)
+    assert fake.placed(MARGIN_ID, "SELL")[2]["limit_price"] == "1.95"
+    for _ in range(12):
+        tick(eng, clock, 30)
+    assert len(fake.placed(MARGIN_ID, "SELL")) == 10
+    leg = leg_of(eng)
+    assert "Webull keeps refusing the sale: check Webull." in texts(leg) and leg["stuck"] is True
+    unsold = eng.view()["unsold"]
+    assert len(unsold) == 1 and unsold[0]["held"] == 3       # shown before 3:58
+
+
+def test_a_refused_80_percent_sale_is_not_lost(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 2.00
+    fake.refuse = "Order rejected"                   # the first sell only
+    tick(eng, clock)
+    assert leg_of(eng)["sells"][0]["status"] == "REFUSED"
+    tick(eng, clock)
+    sells = fake.placed(MARGIN_ID, "SELL")
+    assert [o["quantity"] for o in sells] == ["2", "2"]
+
+
+def test_a_sell_webull_ends_is_sent_again(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 2.00
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    fake.last(MARGIN_ID, "SELL")["status"] = "REJECTED"
+    tick(eng, clock)
+    tick(eng, clock, 30)
+    sells = fake.placed(MARGIN_ID, "SELL")
+    assert len(sells) == 2 and sells[1]["quantity"] == "3"
+
+
+def test_the_358_warning_goes_out_even_when_webull_is_down(tmp_path):
+    """Finding 5: the unsold check needs no network."""
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    down, clock2, sent = FakeWebull(), Clock(), []
+    down.accounts_down = True
+    again = wp.WebullPaper(tmp_path, client=down, clock=clock2, quotes_fetch=Quotes(clock2),
+                           alert=lambda t, b: sent.append((t, b)))
+    clock2.at(15, 58)
+    again.work()
+    again.work()
+    assert sent == [("Webull: not sold yet", "NVDA 104 Call: 3 left in Margin. Check Webull.")]
+
+
+def test_the_client_itself_refuses_to_be_built_under_pytest(tmp_path):
+    """Finding 6: the guard is in SandboxClient, not only in tests/conftest.py. A fresh interpreter (no
+    conftest) that has imported pytest gets a RuntimeError before any SDK import or network call."""
+    import subprocess
+    import sys
+    code = ("import pytest, sys\n"
+            "from momx import webull_paper as wp\n"
+            "try:\n"
+            "    wp.SandboxClient('k', 's', token_dir=sys.argv[1])\n"
+            "except RuntimeError as exc:\n"
+            "    print('REFUSED', exc)\n"
+            "print('webull.core' in sys.modules)\n")
+    env = {k: v for k, v in os.environ.items() if k != "WEBULL_ALLOW_REAL_IN_TESTS"}
+    out = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, env=env,
+                         cwd=str(Path(wp.__file__).resolve().parents[1]), timeout=120)
+    assert "REFUSED" in out.stdout, out.stdout + out.stderr
+    assert out.stdout.strip().endswith("False")       # the SDK was not even imported
+    assert os.listdir(tmp_path) == []
+
+
+def test_an_untimed_stock_quote_is_not_used(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid, quotes.stock, quotes.untimed_stock = 1.10, 90.0, True    # under the 100 stop, but no time
+    tick(eng, clock)
+    tick(eng, clock)
+    assert fake.placed(MARGIN_ID, "SELL") == []
+
+
+def test_an_open_sell_bigger_than_webulls_position_is_resent_smaller(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 2.00
+    eng.stop_entry("e1")
+    tick(eng, clock)                                  # sell 3 open
+    fake.lag(MARGIN_ID, 1)                            # he closed 2 in Webull himself
+    fake.outside[MARGIN_ID].append({"id": "his-1", "symbol": SYM, "side": "SELL", "qty": 2, "status": "FILLED",
+                                    "filled": 2, "price": 1.90})
+    tick(eng, clock)
+    assert len(fake.cancels()) == 1
+    tick(eng, clock)
+    tick(eng, clock, 10)
+    sells = fake.placed(MARGIN_ID, "SELL")
+    assert [o["quantity"] for o in sells] == ["3", "1"]
