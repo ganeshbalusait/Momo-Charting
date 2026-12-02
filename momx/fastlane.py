@@ -44,7 +44,8 @@ import math
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-__all__ = ["diff_matches", "rvol_spikes", "merge_events", "prune_events", "universe_of"]
+__all__ = ["diff_matches", "rvol_spikes", "merge_events", "prune_events", "universe_of",
+           "strip_events", "STRIP_RVOL_TIMEFRAMES", "STRIP_RVOL_THRESHOLD"]
 
 #: The trader's own colour ladder treats a ratio >= 2 as significant (the
 #: green rung in ``momx.columns.rvol_cell``), so 2.0 is the default edge.
@@ -93,6 +94,13 @@ DEFAULT_PACE_CEILING = 50.0
 
 #: Hard ceiling for :func:`merge_events`.
 DEFAULT_EVENT_CAP = 100
+
+#: The scanner strip's own RVOL rule (Ganesh, 2026-12-01: "Rvol showing only from
+#: timeframes 1hr/2hr/4hr. small timeframes no needed. rvol >=1"). The strip is the
+#: row of chips above the board. Phone alerts (:mod:`momx.momo_alert`) pass their
+#: own timeframes and thresholds and are NOT changed by these.
+STRIP_RVOL_TIMEFRAMES = ("1h", "2h", "4h")
+STRIP_RVOL_THRESHOLD = 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -434,6 +442,31 @@ def rvol_spikes(
                 }
             )
     return events
+
+
+def strip_events(previous_payload: Any, current_payload: Any, *, now: Any = None) -> list[dict]:
+    """What the scanner strip shows for one new build: NEW matches and RVOL chips.
+
+    * NEW: a ticker that just started passing the scan (:func:`diff_matches`).
+    * RVOL: 1h / 2h / 4h only, on the build where the reading reaches
+      :data:`STRIP_RVOL_THRESHOLD` (1.0) or more. 5m / 15m / 30m never make a chip.
+    * No LOST chips (same day: "remove banner LOST"). A ticker that stops passing
+      simply stops being news.
+    """
+    # No baseline (the first build after a start) means no news. Without this the
+    # RVOL read below would report the LEVEL: one chip for every ticker at 1.0+.
+    if not _usable(previous_payload) or not _usable(current_payload):
+        return []
+    fresh = [event for event in diff_matches(previous_payload, current_payload, now=now)
+             if event.get("type") == "new_match"]
+    fresh += rvol_spikes(
+        current_payload,
+        threshold=STRIP_RVOL_THRESHOLD,
+        previous=previous_payload,
+        timeframes=STRIP_RVOL_TIMEFRAMES,
+        now=now,
+    )
+    return fresh
 
 
 def merge_events(existing: Any, fresh: Any, *, cap: Any = DEFAULT_EVENT_CAP) -> list[dict]:

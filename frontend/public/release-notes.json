@@ -2,6 +2,16 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-01T23:40:50-05:00",
+      "heading": "Scanner chips: RVOL from 1h, 2h and 4h only, and no more LOST chips",
+      "items": [
+        "The row of chips above the scanner now shows an RVOL chip only for the 1h, 2h and 4h timeframes. 5m, 15m and 30m no longer make a chip.",
+        "An RVOL chip appears when that timeframe's RVOL reaches 1.0 or more (it was 2.0). It appears once when it gets there, not again while it stays there.",
+        "LOST chips are removed. NEW chips are unchanged.",
+        "Phone Momo alerts are not changed: they keep their own timeframes and levels."
+      ]
+    },
+    {
       "at": "2026-12-01T10:22:17-05:00",
       "heading": "Ticker trader: Active trades in their own card",
       "items": [

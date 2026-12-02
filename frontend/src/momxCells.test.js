@@ -553,28 +553,34 @@ test("momentumChipLabel formats an rvol_spike measure-first", () => {
   const label = momentumChipLabel({
     type: "rvol_spike",
     symbol: "MPC",
-    timeframe: "5m",
+    timeframe: "1h",
     value: 3.1,
     at: iso(0),
   });
   assert.equal(label.kind, "rvol_spike");
-  assert.equal(label.tag, "RVOL 5m");
+  assert.equal(label.tag, "RVOL 1h");
   assert.equal(label.detail, "3.1");
-  assert.equal(label.text, "RVOL 5m 3.1 MPC");
+  assert.equal(label.text, "RVOL 1h 3.1 MPC");
 });
 
-test("momentumChipLabel rvol_spike tolerates a missing timeframe and value", () => {
-  const label = momentumChipLabel({ type: "rvol_spike", symbol: "NVDA", at: iso(0) });
-  assert.equal(label.tag, "RVOL");
-  assert.equal(label.detail, "");
-  assert.equal(label.text, "RVOL NVDA");
+// Ganesh 2026-12-01: "Rvol showing only from timeframes 1hr/2hr/4hr. small timeframes no needed."
+test("momentumChipLabel shows RVOL chips for 1h, 2h and 4h only", () => {
+  const chip = (timeframe) => momentumChipLabel({ type: "rvol_spike", symbol: "MPC", timeframe, value: 1, at: iso(0) });
+  for (const timeframe of ["1h", "2h", "4h"]) assert.equal(chip(timeframe).text, "RVOL " + timeframe + " 1.0 MPC");
+  for (const timeframe of ["5m", "15m", "30m", "D", "", undefined, 60]) assert.equal(chip(timeframe), null);
 });
 
-test("momentumChipLabel formats a lost_match", () => {
-  const label = momentumChipLabel({ type: "lost_match", symbol: "XYZ", at: iso(0) });
-  assert.equal(label.kind, "lost_match");
-  assert.equal(label.text, "LOST XYZ");
+test("momentumChipLabel rvol_spike tolerates a missing value and drops a missing timeframe", () => {
+  const label = momentumChipLabel({ type: "rvol_spike", symbol: "NVDA", timeframe: "2h", at: iso(0) });
+  assert.equal(label.tag, "RVOL 2h");
   assert.equal(label.detail, "");
+  assert.equal(label.text, "RVOL 2h NVDA");
+  assert.equal(momentumChipLabel({ type: "rvol_spike", symbol: "NVDA", at: iso(0) }), null);
+});
+
+// Ganesh 2026-12-01: "remove banner LOST".
+test("momentumChipLabel makes no chip for a lost_match", () => {
+  assert.equal(momentumChipLabel({ type: "lost_match", symbol: "XYZ", at: iso(0) }), null);
 });
 
 test("momentumChipLabel drops malformed events silently", () => {
@@ -618,7 +624,7 @@ test("capMomentumEvents sorts newest first and caps with an overflow count", () 
 });
 
 test("capMomentumEvents dedupes exact repeats and drops malformed events", () => {
-  const spike = { type: "rvol_spike", symbol: "MPC", timeframe: "5m", value: 3.1, at: iso(1000) };
+  const spike = { type: "rvol_spike", symbol: "MPC", timeframe: "1h", value: 3.1, at: iso(1000) };
   const { visible, overflow } = capMomentumEvents([
     spike,
     { ...spike },
@@ -626,10 +632,11 @@ test("capMomentumEvents dedupes exact repeats and drops malformed events", () =>
     { type: "wat", symbol: "NVDA", at: iso(0) },
     { type: "new_match", at: iso(0) },
     { type: "lost_match", symbol: "XYZ", at: iso(2000) },
+    { type: "rvol_spike", symbol: "TSLA", timeframe: "15m", value: 4, at: iso(500) },
   ]);
   assert.deepEqual(
     visible.map((event) => event.type + ":" + event.symbol),
-    ["rvol_spike:MPC", "lost_match:XYZ"],
+    ["rvol_spike:MPC"],
   );
   assert.equal(overflow, 0);
 });

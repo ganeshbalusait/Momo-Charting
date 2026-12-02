@@ -325,10 +325,6 @@
   color: #ffd166;
 }
 
-:root:not([data-theme="light"])[data-agx-skin~="scanner"] .momx-scanner-panel .momx-mo-chip.is-lost-match {
-  color: var(--momx-ink-dim);
-}
-
 :root:not([data-theme="light"])[data-agx-skin~="scanner"] .momx-scanner-panel .momx-mo-more {
   color: var(--momx-ink-dim);
 }
