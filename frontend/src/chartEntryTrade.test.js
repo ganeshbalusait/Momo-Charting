@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  ENTRY_URL, chainMid, chainAsOfText, entryBlock, entryContractLabel, entryDestination, entryDoneText,
+  ENTRY_URL, chainMid, chainPriceNote, entryBlock, entryContractLabel, entryDestination, entryDoneText,
   entryTradeQuestion, entryTradeRequest, labelAt, tradeWindowOpen,
 } from "./chartEntryTrade.js";
 
@@ -78,9 +78,16 @@ test("the chain price is the bid/ask middle, else the ask the card used", () => 
 // Monday 2026-11-30 (EST, UTC-5).
 const et = (hour, minute, day = 30, month = 11) => Date.UTC(2026, month - 1, day, hour + 5, minute);
 
-test("the chain price says when it was read, on the ET clock", () => {
-  assert.equal(chainAsOfText(et(10, 41)), "Chain price as of 10:41");
-  assert.equal(chainAsOfText(et(14, 5)), "Chain price as of 2:05");
+test("a price that is not live says the quote's own time, never the tap time", () => {
+  // quoteAt from the entry route: ISO text, epoch seconds or epoch ms.
+  assert.equal(chainPriceNote("2026-11-30T10:41:00-05:00"), "Chain price as of 10:41");
+  assert.equal(chainPriceNote(et(14, 5) / 1000), "Chain price as of 2:05");
+  assert.equal(chainPriceNote(et(14, 5)), "Chain price as of 2:05");
+  // No real time: no time is claimed.
+  assert.equal(chainPriceNote(null), "Chain price (not live)");
+  assert.equal(chainPriceNote(undefined), "Chain price (not live)");
+  assert.equal(chainPriceNote("garbage"), "Chain price (not live)");
+  assert.equal(chainPriceNote(0), "Chain price (not live)");
 });
 
 test("trades are taken on a weekday from 9:30 up to 3:50 PM ET", () => {
@@ -96,6 +103,9 @@ test("where the trade goes, by the Bot page switch", () => {
   assert.equal(entryDestination("margin"), "Ticker trader + Webull Margin");
   assert.equal(entryDestination("cash"), "Ticker trader + Webull Cash");
   assert.equal(entryDestination("both"), "Ticker trader + Webull Cash and Margin");
+  // The read failed (no mode known): no account is claimed.
+  assert.equal(entryDestination(undefined), "Ticker trader + Webull (per the Bot page switch)");
+  assert.equal(entryDestination(null), "Ticker trader + Webull (per the Bot page switch)");
 });
 
 test("Trade is blocked outside the window or while that ticker and side is already running", () => {
@@ -111,11 +121,21 @@ test("Trade is blocked outside the window or while that ticker and side is alrea
 });
 
 test("the sent line names the contract, contracts, price and where it went", () => {
-  assert.equal(entryDoneText("NVDA 104 Call Dec 5", 1, 1.05, "margin"),
+  const label = "NVDA 104 Call Dec 5";
+  assert.equal(entryDoneText(label, 1, 1.05, { mode: "margin", accounts: ["margin"], error: "" }),
     "NVDA 104 Call Dec 5: limit buy 1 at $1.05 sent. Ticker trader + Webull Margin.");
-  assert.equal(entryDoneText("NVDA 104 Call Dec 5", 3, 1.1, "off"), "NVDA 104 Call Dec 5: limit buy 3 at $1.10 sent. Ticker trader.");
-  assert.equal(entryDoneText("NVDA 104 Call Dec 5", 2, 1.1, "both"),
+  assert.equal(entryDoneText(label, 3, 1.1, { mode: "off", accounts: [], error: "" }), "NVDA 104 Call Dec 5: limit buy 3 at $1.10 sent. Ticker trader.");
+  assert.equal(entryDoneText(label, 2, 1.1, { mode: "both", accounts: ["cash", "margin"] }),
     "NVDA 104 Call Dec 5: limit buy 2 at $1.10 sent. Ticker trader + Webull Cash and Margin.");
+});
+
+test("when Webull did not take it, the sent line names only the Ticker trader", () => {
+  const label = "NVDA 104 Call Dec 5";
+  const only = "NVDA 104 Call Dec 5: limit buy 1 at $1.05 sent. Ticker trader.";
+  assert.equal(entryDoneText(label, 1, 1.05, { mode: "margin", accounts: ["margin"], error: "Webull did not answer." }), only);
+  assert.equal(entryDoneText(label, 1, 1.05, { mode: "margin", accounts: [], error: "" }), only);
+  assert.equal(entryDoneText(label, 1, 1.05, null), only);
+  assert.equal(entryDoneText(label, 1, 1.05, { error: "" }), only, "no mode in the reply: claim no account");
 });
 
 test("the question names the ticker and side", () => {

@@ -31,9 +31,9 @@ function options(state, extra = {}) {
   return chartAppOptions({
     ...extra,
     storage: { [PLAN_KEY]: JSON.stringify(plan) },
-    fakeReads: { [`GET ${ENTRY}`]: () => ({ json: state.entry }) },
-    fakeWrites: { [SEND]: { json: { ok: true, run: { id: "AAPL-CALL", ticker: "AAPL", side: "CALL", status: "waiting" },
-      account: {}, webull: { mode: "margin", accounts: [], error: "Webull Margin did not answer; the Ticker trader has it." } } } },
+    fakeReads: { [`GET ${ENTRY}`]: () => (state.entry.status ? state.entry : { json: state.entry }) },
+    fakeWrites: { [SEND]: () => ({ json: { ok: true, run: { id: "AAPL-CALL", ticker: "AAPL", side: "CALL", status: "waiting" },
+      account: {}, webull: state.webull } }) },
   });
 }
 
@@ -66,7 +66,7 @@ const sends = (app) => app.writes.filter((write) => `${write.method} ${write.pat
 
 for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
   e2eTest(`${name}: tapping Entry opens the box with the live mid and contracts; Trade sends one limit buy`, async () => {
-    const state = { entry: READY };
+    const state = { entry: READY, webull: { mode: "margin", accounts: [{ account: "margin", orderId: "o1" }], error: "" } };
     await withApp(options(state, viewport ? { viewport } : {}), async (app) => {
       const { page } = app;
       const chart = await chartCard(page, "AAPL");
@@ -119,7 +119,20 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.ok(body.stopStock === null || body.stopStock > 0);
       const text = await box.innerText();
       assert.ok(text.includes(`${label}: limit buy 1 at $1.05 sent. Ticker trader + Webull Margin.`), text);
-      assert.match(text, /Webull Margin did not answer/, "Webull's error shows under it");
+      assert.equal(await box.locator("p.is-error").count(), 0, "Webull took it: no error line");
+      await box.locator(".chart-entry-trade-close").click();
+      await box.waitFor({ state: "detached", timeout: 10_000 });
+
+      // Webull did not take it: the sent line names only the Ticker trader, Webull's error under it.
+      state.webull = { mode: "margin", accounts: [], error: "Webull Margin did not answer; the Ticker trader has it." };
+      box = await tapEntry(page, chart);
+      await readDone(box);
+      await box.locator(".chart-entry-trade-go").click();
+      await box.locator("p", { hasText: "sent." }).waitFor({ state: "visible", timeout: 10_000 });
+      const failedText = await box.innerText();
+      assert.ok(failedText.includes(label + ": limit buy 3 at $1.10 sent. Ticker trader."), failedText);
+      assert.ok(!failedText.includes("+ Webull Margin."), "no Webull account is claimed");
+      assert.match(await box.locator("p.is-error").innerText(), /Webull Margin did not answer/);
       await box.locator(".chart-entry-trade-close").click();
       await box.waitFor({ state: "detached", timeout: 10_000 });
 
@@ -141,17 +154,27 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       await box.locator(".chart-entry-trade-close").click();
       await box.waitFor({ state: "detached", timeout: 10_000 });
 
-      // No live quote: the chain's mid stays, with its time, and Trade is still allowed (the server checks again).
+      // No live quote: the chain's mid stays, with the quote's own time, and Trade is still allowed (the server checks again).
       state.entry = { ...READY, live: false, mid: null, bid: null, ask: null };
       box = await tapEntry(page, chart);
       await readDone(box);
-      assert.match(await box.locator('[data-testid="chart-entry-asof"]').innerText(), /^Chain price as of \d{1,2}:\d{2}$/);
+      assert.match(await box.locator('[data-testid="chart-entry-asof"]').innerText(), /^Chain price as of 10:00$/, "READY.quoteAt is 10:00 ET");
       assert.ok(Number(await box.locator(PRICE).inputValue()) > 0, "the chain's mid is in Price");
       assert.equal(await box.locator(".chart-entry-trade-go").isDisabled(), false);
       await box.locator(".chart-entry-trade-close").click();
       await box.waitFor({ state: "detached", timeout: 10_000 });
 
-      assert.equal(sends(app).length, 1, "only the one Trade sent anything");
+      // The read failed: the chain's mid with no time claimed, and no Webull account claimed.
+      state.entry = { status: 503, json: { error: "warming" } };
+      box = await tapEntry(page, chart);
+      await readDone(box);
+      assert.equal((await box.locator('[data-testid="chart-entry-asof"]').innerText()).trim(), "Chain price (not live)");
+      assert.equal((await box.locator(DEST).innerText()).trim(), "Goes to: Ticker trader + Webull (per the Bot page switch)");
+      assert.ok(Number(await box.locator(PRICE).inputValue()) > 0, "the chain's mid is in Price");
+      await box.locator(".chart-entry-trade-close").click();
+      await box.waitFor({ state: "detached", timeout: 10_000 });
+
+      assert.equal(sends(app).length, 2, "only the two Trades sent anything");
       assert.equal(await overflowsSideways(page), false);
       noPageErrors(app);
     });

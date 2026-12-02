@@ -50,8 +50,14 @@ export function chainMid(result) {
   return fallback ? round2(fallback) : null;
 }
 
-/** "Chain price as of 10:41" (ET clock). */
-export function chainAsOfText(ms) {
+/** The note under a price that is not live: "Chain price as of 10:41" (ET clock) from the quote's own time
+ *  (the entry route's quoteAt: ISO text, epoch seconds or epoch ms), else "Chain price (not live)". Never the
+ *  time he tapped: that would call an old chain price current. */
+export function chainPriceNote(quoteAt) {
+  let ms = NaN;
+  if (typeof quoteAt === "number") ms = quoteAt > 0 ? (quoteAt < 1e12 ? quoteAt * 1000 : quoteAt) : NaN;
+  else if (typeof quoteAt === "string" && quoteAt.trim()) ms = Date.parse(quoteAt);
+  if (!Number.isFinite(ms)) return "Chain price (not live)";
   const { hour, minute } = etParts(ms);
   return `Chain price as of ${hour % 12 || 12}:${String(minute).padStart(2, "0")}`;
 }
@@ -100,16 +106,20 @@ export function entryBlock(info, nowMs) {
 }
 
 const WEBULL = { cash: " + Webull Cash", margin: " + Webull Margin", both: " + Webull Cash and Margin" };
-const modeOf = (mode) => (mode === "off" || WEBULL[mode] ? mode : "margin");
 
-/** "Ticker trader + Webull Margin": where Trade sends it, by the Bot page switch (Margin is the default). */
+/** "Ticker trader + Webull Margin": where Trade sends it, by the Bot page switch. No mode known (the read
+ *  failed): no account is claimed. */
 export function entryDestination(mode) {
-  const key = modeOf(mode);
-  return key === "off" ? "Ticker trader only" : `Ticker trader${WEBULL[key]}`;
+  if (mode === "off") return "Ticker trader only";
+  return WEBULL[mode] ? `Ticker trader${WEBULL[mode]}` : "Ticker trader + Webull (per the Bot page switch)";
 }
 
-/** "NVDA 104 Call Dec 5: limit buy 1 at $1.05 sent. Ticker trader + Webull Margin." */
-export function entryDoneText(label, qty, price, mode) {
-  const key = modeOf(mode);
-  return `${label}: limit buy ${qty} at $${Number(price).toFixed(2)} sent. Ticker trader${key === "off" ? "" : WEBULL[key]}.`;
+/** "NVDA 104 Call Dec 5: limit buy 1 at $1.05 sent. Ticker trader + Webull Margin." from the POST reply's
+ *  `webull` ({mode, accounts, error}). Webull is named only when it took the order: an error, an empty
+ *  account list or no mode names the Ticker trader alone (the Webull error is shown under it). */
+export function entryDoneText(label, qty, price, webull) {
+  const failed = !webull || (typeof webull.error === "string" && webull.error.trim() !== "")
+    || (Array.isArray(webull.accounts) && webull.accounts.length === 0);
+  const where = !failed && WEBULL[webull.mode] ? WEBULL[webull.mode] : "";
+  return `${label}: limit buy ${qty} at $${Number(price).toFixed(2)} sent. Ticker trader${where}.`;
 }

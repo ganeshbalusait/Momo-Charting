@@ -25,7 +25,7 @@ import { chartPlanLines } from "./chartTimeMachine.js";
 import { roiAutoNote, roiAutoSide, roiNextView, roiViewOf } from "./chartRoiAutoSide.js";
 import { oddsButtonTap, roiButtonTap, roiToolbarState } from "./chartRoiToolbar.js";
 import {
-  ENTRY_URL, MAX_QTY, chainAsOfText, chainMid, entryBlock, entryContractLabel, entryDestination, entryDoneText,
+  ENTRY_URL, MAX_QTY, chainMid, chainPriceNote, entryBlock, entryContractLabel, entryDestination, entryDoneText,
   entryTradeRequest,
 } from "./chartEntryTrade.js";
 import { failureText } from "./tickerTrader.js";
@@ -329,7 +329,7 @@ export default function ChartProjectRoiCard({
       else {
         const webull = out.webull || {};
         setEntryAsk((ask) => ask && { ...ask, state: "done",
-          text: entryDoneText(label, sent.qty, sent.price, webull.mode || entryInfo?.mode),
+          text: entryDoneText(label, sent.qty, sent.price, out.webull),
           webullError: typeof webull.error === "string" ? webull.error : "" });
       }
     } catch {
@@ -340,7 +340,8 @@ export default function ChartProjectRoiCard({
     const value = event.target.value;
     setEntryForm((form) => ({ ...form, [field]: value, [field === "price" ? "priceTyped" : "qtyTyped"]: true }));
   };
-  const chainPriceNote = entryInfo && (!readOk || entryInfo.live !== true) ? chainAsOfText(entryOpenedAt || Date.now()) : "";
+  // Not live (the read failed or its quote is not fresh): the quote's own time, or "(not live)" with no time.
+  const priceNote = entryInfo && (!readOk || entryInfo.live !== true) ? chainPriceNote(readOk ? entryInfo.quoteAt : null) : "";
   const entryBox = entryAsk && entryTradable ? <div className="chart-entry-trade" role="dialog" aria-label={`Trade ${entryLabel}`}
     data-testid="chart-entry-trade" onPointerDown={(event) => event.stopPropagation()}
     onKeyDown={(event) => { event.stopPropagation(); if (event.key === "Escape") setEntryAsk(null); }}>
@@ -360,9 +361,9 @@ export default function ChartProjectRoiCard({
         </label>
       </div>
       {entryInfo ? null : <small>Reading the live price...</small>}
-      {chainPriceNote ? <small data-testid="chart-entry-asof">{chainPriceNote}</small> : null}
+      {priceNote ? <small data-testid="chart-entry-asof">{priceNote}</small> : null}
       <small data-testid="chart-entry-dest">Goes to: {readOk && typeof entryInfo.destination === "string" && entryInfo.destination
-        ? entryInfo.destination : entryDestination(entryInfo?.mode)}</small>
+        ? entryInfo.destination : entryDestination(readOk ? entryInfo.mode : null)}</small>
       {entryBlocked ? <p className="is-error">{entryBlocked}</p>
         : !entryRequest ? <p className="is-error">Type a price above $0 and 1 to {MAX_QTY} contracts.</p> : null}
       {entryAsk.state === "error" ? <p className="is-error">{entryAsk.text}</p> : null}
