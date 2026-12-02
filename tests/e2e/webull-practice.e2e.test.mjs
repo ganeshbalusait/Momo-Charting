@@ -123,6 +123,26 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
   });
 }
 
+// 2026-12-02: Ganesh's phone was on Bot -> Trades and the section was not there (it showed on Home only).
+for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
+  e2eTest(`${label}: Webull practice shows on the Trades and Journal sections too, not only Home`, async () => {
+    await withApp({ view: "Bot", ...(viewport ? { viewport } : {}), storage: { ...HOME, "bot.homeSection": "trades" },
+      ...fakes() }, async (app) => {
+      const { page } = app;
+      const section = page.locator(SECTION);
+      await page.locator(`${tid("bh-tab-trades")}[aria-pressed='true']`).waitFor({ timeout: 60_000 });
+      await section.locator(tid("wb-account-margin")).waitFor({ timeout: 60_000 });
+      assert.ok((await text(section.locator(tid("wb-account-margin")))).includes("$5,062.66"));
+      await page.locator(tid("bh-tab-journal")).click();
+      await page.locator(`${tid("bh-tab-journal")}[aria-pressed='true']`).waitFor({ timeout: 15_000 });
+      assert.equal(await section.locator(tid("wb-account-cash")).count(), 1);
+      assert.equal(await overflowsSideways(page), false);
+      assert.deepEqual(app.writes, []);
+      assert.deepEqual(app.pageErrors, []);
+    });
+  });
+}
+
 e2eTest("a failed Webull read says so in plain words and keeps the switch shut", async () => {
   await withApp({ view: "Bot", storage: HOME, fakeReads: {
     [WEBULL_READ]: { status: 503, json: { error: "worker not running" } },

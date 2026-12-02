@@ -2,6 +2,13 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-02T07:30:00-05:00",
+      "heading": "Webull practice: on every Bot tab",
+      "items": [
+        "The Webull practice switch and the Cash and Margin cards now show at the top of the Bot page whichever tab is open below (Home, Journal, Trades, Learned, Ready). Before this they showed only on Home, so on Trades they were missing."
+      ]
+    },
+    {
       "at": "2026-12-02T01:40:59-05:00",
       "heading": "Webull practice: today's orders now show",
       "items": [

@@ -359,7 +359,8 @@ export default function BotHome({ onOpen, initialSection, top }) {
         {fresh.text ? <span className={"bh-fresh bh-num is-" + (fresh.tone || "plain")} data-testid="bh-fresh" role="status">{fresh.text}</span> : null}
       </header>
 
-      {section === "home" ? <WebullPractice /> : null}
+      {/* On every section (2026-12-02): on Trades it was hidden and Ganesh could not find it. */}
+      <WebullPractice />
 
       {hasAccounts && names.length > 1 ? (
         <div className="bh-seg" role="group" aria-label="Which bot">
