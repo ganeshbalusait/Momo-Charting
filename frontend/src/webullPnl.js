@@ -261,6 +261,16 @@ export function pnlTradeDays(acct, range, today) {
   });
 }
 
+/** One calendar day's finished trades (2026-12-02, his "When I click on any days I want to see the trades"):
+ *  the same rows as the Journal tab, with the day's total; null when nothing closed that day. */
+export function pnlDayTrades(acct, day) {
+  const list = trades(acct).filter((t) => String(t?.day || "") === day);
+  if (!day || !list.length) return null;
+  const total = days(acct).find((d) => String(d?.day || "") === day)?.pl ?? round2(list.reduce((s, t) => s + (num(t.pl) || 0), 0));
+  return { day, label: `${WEEKDAYS[weekday(day)]}, ${shortDay(day)}`, total: webullSigned(num(total) || 0), tone: tone(num(total) || 0),
+    count: list.length, rows: list.map(tradeRow) };
+}
+
 /** The accounts the P&L card can show (2026-12-02, "In margin why I see cash account details?"): the chosen one
  *  only for Cash / Margin; either for Both / Off. */
 export function pnlAccountChoices(mode) {

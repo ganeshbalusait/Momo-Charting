@@ -107,3 +107,10 @@
 .wb .wb-pnl-cal .desk-cal-total { white-space: nowrap; }
 .wb .wb-pnl-side-table h5 { margin: 4px 0 6px; font-size: 13px; letter-spacing: 0.08em; color: var(--tt-dim); }
 .wb .wb-pnl-breakdowns { margin-top: 4px; }
+/* 2026-12-02 ("When I click on any days I want to see the trades"): a traded day is tappable; the picked one is ringed. */
+.wb .wb-pnl-cal .desk-cal-cell.is-tap { cursor: pointer; }
+.wb .wb-pnl-cal .desk-cal-cell.is-tap:hover { filter: brightness(1.25); }
+.wb .wb-pnl-cal .desk-cal-cell.is-picked { box-shadow: inset 0 0 0 2px var(--tt-cyan); }
+.wb .wb-cal-day { margin-top: 4px; }
+.wb .wb-cal-day .wb-day-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
+.wb .wb-cal-day-close { margin-left: auto; height: 32px; min-width: 32px; justify-content: center; padding: 0 8px; }

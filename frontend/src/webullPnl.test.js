@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, holdMinutes, pnlTradeDays, rangeStart, shiftMonth,
+  PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, pnlDayTrades, holdMinutes, pnlTradeDays, rangeStart, shiftMonth,
 } from "./webullPnl.js";
 
 const day = (d, pl, byTicker, byClass = { options: pl }, fees = 0.3) => ({ day: d, pl, fees, byTicker, byClass });
@@ -195,6 +195,16 @@ test("missing or empty journal reads as nothing, never a crash", () => {
     assert.equal(pnlCalendar(acct, "2026-12", TODAY).pnl, "$0");
     assert.deepEqual(pnlBreakdowns(acct, "5D", TODAY).map((x) => x.rows.length), [2, 5, 5, 0]);
   }
+});
+
+test("a tapped calendar day lists that day's trades with the day's total (2026-12-02)", () => {
+  const d = pnlDayTrades(ACCT, "2026-11-27");
+  assert.deepEqual([d.label, d.total, d.tone, d.count], ["Fri, Nov 27", "+$50.00", "is-up", 2]);
+  assert.deepEqual(d.rows.map((r) => [r.title, r.money]), [["SPY · Call", "+$80.00"], ["AAPL · Put", "−$30.00"]]);
+  assert.equal(pnlDayTrades(ACCT, "2026-11-25").rows[0].reason, "Bought 0.83 · expired worthless · fees $0.14");
+  assert.equal(pnlDayTrades(ACCT, "2026-11-26"), null);      // nothing closed
+  assert.equal(pnlDayTrades(ACCT, ""), null);
+  assert.equal(pnlDayTrades(undefined, "2026-11-27"), null);
 });
 
 test("P&L and Journal are separate tabs, like Webull's app (2026-12-02)", () => {

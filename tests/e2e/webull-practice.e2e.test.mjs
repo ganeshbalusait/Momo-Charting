@@ -154,6 +154,22 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.equal(await text(nov30), "30 +$630 1 trade");
       assert.match(await nov30.getAttribute("class"), /is-up/);
       assert.equal(await text(pnl.locator(".desk-cal-cell[data-day='2026-11-27']")), "27 +$50 2 trades");
+      // a tap on a day lists its trades under the calendar (his "When I click on any days I want to see the trades");
+      // a tap on another day switches, a tap on the same day or ✕ closes; an empty day does nothing
+      await pnl.locator(".desk-cal-cell[data-day='2026-11-27']").click();
+      const dayBox = pnl.locator(tid("wb-cal-day"));
+      assert.equal(await text(dayBox.locator(".wb-day-head")), "Fri, Nov 27 · +$50.00 · 2 trades ✕");
+      assert.deepEqual((await dayBox.locator(`${tid("wb-trade")} b`).allInnerTexts()), ["SPY · Call", "AAPL · Put"]);
+      await pnl.locator(".desk-cal-cell[data-day='2026-11-30']").click();
+      assert.deepEqual((await dayBox.locator(`${tid("wb-trade")} b`).allInnerTexts()), ["GOOGL · Call"]);
+      assert.equal(await pnl.locator(".desk-cal-cell[data-day='2026-11-30']").getAttribute("aria-pressed"), "true");
+      await pnl.locator(".desk-cal-cell[data-day='2026-11-30']").click();
+      assert.equal(await dayBox.count(), 0);
+      await pnl.locator(".desk-cal-cell[data-day='2026-11-26']").click();
+      assert.equal(await dayBox.count(), 0);
+      await pnl.locator(".desk-cal-cell[data-day='2026-11-27']").click();
+      await pnl.locator(tid("wb-cal-day-close")).click();
+      assert.equal(await dayBox.count(), 0);
       assert.deepEqual(await pnl.locator(".desk-cal-row.is-head span").allInnerTexts(), ["Mon", "Tue", "Wed", "Thu", "Fri", "Week"]);
       assert.deepEqual((await pnl.locator(tid("wb-cal-week")).allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim()),
         ["–", "–", "–", "+$50 1 day", "+$630 1 day"]);
