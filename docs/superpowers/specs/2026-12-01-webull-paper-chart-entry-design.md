@@ -31,7 +31,9 @@ His words (2026-12-01):
    Webull's own numbers: account value (net liquidation), cash, buying power, today's P&L, open
    positions. Read from Webull, refreshed while the page is open. Shown whatever the switch says.
 2. **A switch on the Bot page**: Webull practice = Off / Cash / Margin / Both. **Default: Margin.**
-   Saved on the server; it decides where new chart-Entry trades go.
+   Saved on the server; it decides where new chart-Entry trades go. His words (2026-12-01):
+   "default margin, from our app need switch to cash account then webull take the trade cash
+   account" — set it to Cash in our app and the next trade is placed in the Webull Cash account.
 3. **Chart Entry popup**: tapping Entry opens a box with the chart's contract
    (e.g. "NVDA 104 Call Dec 5"), **Price** prefilled with the contract's **mid** ((bid+ask)/2,
    editable), **Contracts** (editable, default below), and a line naming where it goes
@@ -126,10 +128,32 @@ His words (2026-12-01):
   cancelled and re-sent at the new bid; after 2 misses at the bid it goes 5¢ under the bid, then
   10¢ under. Anything still unsold at 15:58 ET shows a red banner on the Bot page and sends a phone
   alert (the app's existing phone push).
-- **Only the app trades these accounts** (Ganesh, 2026-12-01: "3 no"): he will not buy or sell in
-  these practice accounts in Webull's own app, so the app tracks only the orders it placed (by
-  `client_order_id`) and does not reconcile against Webull's whole position list before selling.
-  The account cards still show Webull's full positions.
+- **Webull is followed in real time, including his own actions there** (Ganesh, 2026-12-01,
+  replacing his earlier "3 no": "everything real time trade. if i cancel the trade or close the
+  trade in webull account it should see in our app"):
+  - In his words: "simple word, our app and webull should be sync."
+  - The app follows its orders and that account's positions live. My call: read open orders and
+    positions every 3 s while a Webull trade is open, every 10 s otherwise while the Bot page is
+    open. (The SDK has a gRPC trade-event push, `webull/trade/events`, but whether the sandbox serves
+    it is unproven; polling is simple, testable and fast enough. Push can be added later.) Target: a
+    change in Webull shows in our app within ~5 s.
+  - He cancels our buy in Webull: the app marks that account's trade "Cancelled in Webull" and stops
+    managing it.
+  - He closes (sells) the position in Webull, fully or partly: the app records that sale at Webull's
+    fill price as "Closed in Webull", manages only what is left, and never sends a sell for
+    contracts Webull no longer holds (each sell is capped by Webull's live position for that
+    contract, not only by the app's own count).
+  - He cancels one of our pending sells in Webull: the app shows it and, since a sale was due,
+    re-sends it on the next chase step (my call: the rule keeps protecting the position; he stops
+    that by closing the position or pressing Stop in our app).
+  - My call: his action in Webull affects only that Webull account's trade; the Ticker trader
+    simulation and the other Webull account keep their own rule.
+  - "sync, both account, trades, pnl everthing": both accounts (Cash and Margin) are mirrored in
+    full on the Bot page, whatever the switch says: account value, cash, buying power, today's
+    P&L, open positions with their P&L, open orders, and today's orders (filled, cancelled,
+    rejected), including trades he places himself in Webull. Trades he places himself are shown
+    and labelled "Placed in Webull" but are not managed by the app's exit rule (my call: the app
+    only manages trades it started, so it never sells something he chose to hold).
 - **Popup price** (my call): fetched fresh for that contract when the popup opens; falls back to
   the chart's saved chain with an "as of" time if the live read fails.
 - **Trade outside hours** (my call): the Trade button is greyed out before 9:30 and after 15:50 ET,
@@ -143,7 +167,7 @@ His words (2026-12-01):
   required for chart trades (they exit by his rule, not by targets).
 - **Switch changes mid-trade**: they affect new trades only. Sells for a trade already bought on
   Webull always go out, even after the switch is turned Off.
-- **Account cards**: refreshed every 30 s while the Bot page is open (Webull reads only), showing
+- **Account cards**: refreshed every 10 s while the Bot page is open (3 s for an open trade's rows) (Webull reads only), showing
   "as of" time; a failed read says so in plain words, no red wall.
 
 ## Left to the builder
