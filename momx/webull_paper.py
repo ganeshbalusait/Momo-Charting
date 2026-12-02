@@ -198,7 +198,8 @@ def read_order(doc: Any) -> dict:
             "status": status or None,
             "filled": _int(_first(row, "filled_quantity", "filled_qty")) or 0,
             "price": price if price and price > 0 else None,
-            "at": _first(row, "place_time", "create_time", "filled_time", "update_time")}
+            "at": _first(row, "place_time", "create_time", "filled_time", "update_time"),
+            "filledAt": _first(row, "filled_time", "fill_time", "last_filled_time")}
 
 
 _SECRET_WORDS = ("secret", "token", "app_key", "appkey", "signature", "authorization", "password")
@@ -439,6 +440,8 @@ MAX_REFUSALS = 10            # a sale Webull refuses this many times stops and s
 STUCK_RETRY_SECONDS = 300.0  # ... but a forced sale (Stop / 3:50) still tries once every 5 minutes
 PRICE_FRESH_SECONDS = 60.0   # a last bid (or Webull's position price) older than this is not preferred
 REBUY_SLACK_SECONDS = 60.0   # his own buy this long before we saw a close still counts as "after" it
+ALERT_RETRY_SECONDS = 60.0   # a 3:58 PM push that failed is tried again after this long
+DAY_ENDED = "Not sent: day ended"
 OPEN_AT, SELL_OFF_AT, ALERT_AT, CLOSE_AT = dtime(9, 30), dtime(15, 50), dtime(15, 58), dtime(16, 0)
 DONE = frozenset({"FILLED", "CANCELLED", "REJECTED", "FAILED", "EXPIRED", "REFUSED"})
 KEEP_DAYS = 5                # finished legs kept in state.json this many days
@@ -464,6 +467,15 @@ def _transient(exc: WebullError) -> bool:
     return exc.status in (0, 401, 403, 408, 429) or exc.status >= 500
 
 
+def _unpriced(order: Mapping) -> bool:
+    """Filled, but Webull has not given the fill price yet (or, for a sell, it is not booked yet)."""
+    if int(order.get("filled") or 0) <= 0:
+        return False
+    if not order.get("price"):
+        return True
+    return order.get("kind") == "SELL" and int(order.get("bookedQty") or 0) < int(order["filled"])
+
+
 def _done(order: Mapping) -> bool:
     return order.get("status") in DONE
 
@@ -485,9 +497,20 @@ def _unproven(leg: Mapping) -> int:
     return sum(int(c.get("n") or 0) for c in leg.get("outsideCloses") or [] if not c.get("evidence"))
 
 
-def _watched(leg: Mapping, day: str) -> bool:
-    """Active, or closed today with a "Closed in Webull" we only inferred: Webull may still show it."""
-    return _active(leg) or (_unproven(leg) > 0 and leg.get("day") == day)
+def in_session(now: datetime) -> bool:
+    """Orders go out only Monday-Friday, 9:30 AM to 4:00 PM ET."""
+    return now.weekday() < 5 and OPEN_AT <= now.time() < CLOSE_AT
+
+
+def _watched(leg: Mapping, now: datetime) -> bool:
+    """Active, or closed today (before 4 PM) on a "Closed in Webull" we only inferred: Webull may still show it."""
+    return _active(leg) or (_unproven(leg) > 0 and leg.get("day") == now.date().isoformat()
+                            and now.time() < CLOSE_AT)
+
+
+def _occ_root(contract: Any) -> str:
+    match = re.match(r"^([A-Z.]{1,6})\d{6}[CP]\d{8}$", webull_symbol(contract))
+    return match.group(1) if match else ""
 
 
 def _epoch(value: Any) -> float | None:
@@ -670,6 +693,11 @@ class WebullPaper:
         except ValueError as exc:
             out["error"] = str(exc)
             return out
+        root = _occ_root(clean["contract"])
+        if root and root != clean["ticker"]:
+            out["error"] = (f"This contract is for {root}, not {clean['ticker']}: Webull practice only takes "
+                            f"a contract of the chart's own ticker.")
+            return out
         now = self._clock().astimezone(ET)
         if not OPEN_AT <= now.time() < SELL_OFF_AT:
             out["error"] = "Webull practice trades are sent between 9:30 AM and 3:50 PM ET."
@@ -698,10 +726,16 @@ class WebullPaper:
             self._save()                     # saved before anything is sent
         return out
 
-    def stop_entry(self, entry_id: Any) -> None:
-        """Stop in the app: every leg of that entry cancels its open buy and sells what it holds (chased)."""
+    def stop_entry(self, entry_id: Any) -> int:
+        """Stop in the app: every leg of that entry cancels its open buy and sells what it holds (chased).
+        Returns how many legs were newly stopped (no network here; the next pass acts)."""
         wanted = str(entry_id)
-        self._stop_where(lambda leg: leg["entryId"] == wanted)
+        return self._stop_where(lambda leg: leg["entryId"] == wanted)
+
+    def has_entry(self, entry_id: Any) -> bool:
+        wanted = str(entry_id or "")
+        with self._lock:
+            return bool(wanted) and any(leg["entryId"] == wanted for leg in self._legs)
 
     def stop_run(self, run_id: Any) -> None:
         """Stop on a Ticker trader run: every active leg of every chart Entry of that run (entry ids are
@@ -713,32 +747,45 @@ class WebullPaper:
         self._stop_where(lambda leg: str(leg["entryId"]).startswith(prefix)
                          and str(leg["entryId"])[len(prefix):].isdigit())
 
-    def _stop_where(self, match: Callable[[dict], bool]) -> None:
+    def _stop_where(self, match: Callable[[dict], bool]) -> int:
         now = self._clock().astimezone(ET)
         with self._lock:
-            hit = False
+            hit = 0
             for leg in self._legs:
                 if match(leg) and (_active(leg) or _unproven(leg) > 0) and not leg["stopAsked"]:
-                    leg["stopAsked"] = hit = True
+                    leg["stopAsked"] = True
+                    hit += 1
                     self._event(leg, "Stop pressed in the app.", now)
             if hit:
                 self._save()
+            return hit
 
     # ---- the loop -------------------------------------------------------------------------------
     def pause(self) -> float:
         with self._lock:
-            day = self._clock().astimezone(ET).date().isoformat()
-            return FAST_SECONDS if any(_watched(l, day) for l in self._legs) else SLOW_SECONDS
+            now = self._clock().astimezone(ET)
+            if not in_session(now):
+                return SLOW_SECONDS
+            return FAST_SECONDS if any(_watched(l, now) for l in self._legs) else SLOW_SECONDS
 
     def _refresh_due(self, ts: float, busy: bool) -> bool:
         looking = self._viewed_at is not None and ts - self._viewed_at <= VIEW_SECONDS
         if not (busy or looking):
             return False
-        every = FAST_SECONDS if busy else SLOW_SECONDS
+        every = FAST_SECONDS if busy and looking else SLOW_SECONDS    # nobody looking: cards every 10 s
         return self._refreshed_at is None or ts - self._refreshed_at >= every - 0.5
 
     def _rules(self, now: datetime) -> None:
-        """Once per leg: Stop pressed, or 15:50 reached -> sell everything held, cancel the open buy."""
+        """A buy never sent by the end of its day is dropped. Once per leg: Stop pressed, or 15:50 reached
+        -> sell everything held, cancel the open buy."""
+        today = now.date().isoformat()
+        for leg in self._legs:
+            buy = leg["buy"]
+            if _active(leg) and buy["status"] == "SENDING" and str(leg.get("day") or today) < today:
+                buy["status"], buy["cancelAsked"], buy["recheck"] = "CANCELLED", True, False
+                leg["reason"] = DAY_ENDED
+                self._event(leg, DAY_ENDED + ".", now)
+                self._derive(leg)
         for leg in self._legs:
             if not _active(leg) or leg["sellAll"]:
                 continue
@@ -793,8 +840,7 @@ class WebullPaper:
             ts = now.timestamp()
             with self._lock:
                 self._rules(now)
-                day = now.date().isoformat()
-                busy = [l for l in self._legs if _watched(l, day)]
+                busy = [l for l in self._legs if _watched(l, now)]
                 refresh = self._refresh_due(ts, bool(busy))
                 alerts = self._late_check(now)
             self._send_alerts(alerts)            # needs no network: goes out even when Webull is down
@@ -806,7 +852,7 @@ class WebullPaper:
             ids = self._get_ids(client)
             if ids is None:
                 return
-            can_send = now.time() < CLOSE_AT
+            can_send = in_session(now)          # never at night, on weekends, or at stale prices
             with self._lock:
                 for leg in busy:
                     self._attach(leg, ids, now)
@@ -830,8 +876,8 @@ class WebullPaper:
             for leg in busy:
                 aid = leg.get("accountId")
                 for order in _orders(leg) if aid else []:
-                    if order["status"] in DONE or order["status"] == "SENDING":
-                        continue
+                    if order["status"] == "SENDING" or (order["status"] in DONE and not _unpriced(order)):
+                        continue                 # a filled order is read until Webull gives its price
                     try:
                         details.append((leg, order, client.detail(aid, order["id"])))
                         self._sample(client, "detail")
@@ -849,6 +895,8 @@ class WebullPaper:
             with self._lock:
                 ours = self._our_ids()
                 for leg in short:
+                    if today.get(leg["account"]) is None:
+                        continue                 # his orders unreadable: decide on a later pass, no guess
                     self._closed_in_webull(leg, today.get(leg["account"]), ours, now)
                 for leg, count in again:
                     self._undo_unless_his(leg, count, today.get(leg["account"]), ours, now)
@@ -873,25 +921,33 @@ class WebullPaper:
                 self._save()
 
     def _late_check(self, now: datetime) -> list:
-        """From 15:58: one warning per leg per day for anything still held. Needs no network."""
+        """From 15:58: one warning per leg per day for anything still held. Needs no network. A leg counts
+        as warned only once the push went out; a failed push is tried again ALERT_RETRY_SECONDS later."""
         if now.time() < ALERT_AT:
             return []
-        day, alerts = now.date().isoformat(), []
+        day, ts, alerts = now.date().isoformat(), now.timestamp(), []
         for leg in self._legs:
-            if _active(leg) and _held(leg) > 0 and leg.get("alerted") != day:
-                leg["alerted"] = day
-                alerts.append(("Webull: not sold yet", _unsold_text(leg)))
+            if not (_active(leg) and _held(leg) > 0) or leg.get("alerted") == day:
+                continue
+            if ts - float(leg.get("alertTriedAt") or 0) < ALERT_RETRY_SECONDS:
+                continue
+            leg["alertTriedAt"] = ts
+            alerts.append((leg, day, "Webull: not sold yet", _unsold_text(leg)))
         if alerts:
             self._save()
         return alerts
 
     def _send_alerts(self, alerts: list) -> None:
-        for title, body in alerts:
+        for leg, day, title, body in alerts:
             try:
                 if self._alert:
                     self._alert(title, body)
-            except Exception:  # noqa: BLE001 - a failed push never stops the loop
+            except Exception:  # noqa: BLE001 - a failed push never stops the loop; tried again later
                 log.warning("webull practice: the 3:58 PM alert could not be sent", exc_info=True)
+                continue
+            with self._lock:
+                leg["alerted"] = day
+                self._save()
 
     # ---- pass steps -----------------------------------------------------------------------------
     def _attach(self, leg: dict, ids: Mapping, now: datetime) -> None:
@@ -913,6 +969,11 @@ class WebullPaper:
         if not aid:
             return
         word = "buy" if order["kind"] == "BUY" else "sell"
+        if order["kind"] == "BUY" and leg["sellAll"] and not order.get("recheck"):
+            with self._lock:              # Stop / 3:50 came first: this buy is never sent
+                order["status"], order["cancelAsked"] = "CANCELLED", True
+                self._save()
+            return
         if order.get("recheck"):
             try:
                 reply = client.detail(aid, order["id"])
@@ -921,13 +982,14 @@ class WebullPaper:
                     return
                 reply = None
             if isinstance(reply, Mapping) and reply.get("id"):
-                with self._lock:          # it reached Webull before: never send it twice
-                    order["recheck"] = False
-                    order["sentAt"] = order.get("sentAt") or now.timestamp()
-                    order["status"] = "SUBMITTED"
-                    self._apply(leg, order, reply, now)
+                self._found(leg, order, reply, now)       # it reached Webull before: never send it twice
+                return
+            if order["kind"] == "BUY" and leg["sellAll"]:
+                with self._lock:          # not at Webull, and Stop / 3:50 came first: never sent
+                    order["status"], order["cancelAsked"], order["recheck"] = "CANCELLED", True, False
                     self._save()
                 return
+        resend = bool(order.get("sentAt"))
         with self._lock:
             order["sentAt"], order["recheck"] = now.timestamp(), True
             self._save()                  # written before every send
@@ -935,6 +997,15 @@ class WebullPaper:
             client.place(aid, option_order(leg, order["kind"], order["qty"], order["limit"], order["id"]))
             self._sample(client, "place")
         except WebullError as exc:
+            if resend and not _transient(exc):
+                # A re-send after a lost answer: Webull may refuse it because the first one got there.
+                try:
+                    reply = client.detail(aid, order["id"])
+                except WebullError:
+                    reply = None
+                if isinstance(reply, Mapping) and reply.get("id"):
+                    self._found(leg, order, reply, now)
+                    return
             with self._lock:
                 if _transient(exc):
                     leg["error"] = str(exc)          # still SENDING: read, then sent again, next pass
@@ -953,6 +1024,14 @@ class WebullPaper:
             leg.pop("error", None)
             self._event(leg, f"Sent to Webull: {word} {order['qty']} at ${order['limit']:.2f}"
                              + (f" (try {order['attempt']})." if order["kind"] == "SELL" else "."), now)
+            self._save()
+
+    def _found(self, leg: dict, order: dict, reply: Mapping, now: datetime) -> None:
+        with self._lock:
+            order["recheck"] = False
+            order["sentAt"] = order.get("sentAt") or now.timestamp()
+            order["status"] = "SUBMITTED"
+            self._apply(leg, order, reply, now)
             self._save()
 
     def _cancel(self, client: Any, leg: dict, order: dict, now: datetime) -> None:
@@ -1032,6 +1111,10 @@ class WebullPaper:
             return                                   # a reply we do not understand changes nothing
         filled, price = int(reply.get("filled") or 0), _num(reply.get("price"))
         new = filled - int(order["filled"])
+        if new <= 0 and price and int(order["filled"]) > 0 and order.get("price") != price:
+            self._priced(leg, order, price, now)      # the price came after the fill
+        if new <= 0 and order["kind"] == "SELL":
+            self._book_sale(leg, order)               # the price paid may have come since
         if new > 0:
             order["filled"] = filled
             if price:
@@ -1047,9 +1130,8 @@ class WebullPaper:
             else:
                 leg["sold"] += new
                 leg["stuck"], leg["refusals"] = False, 0
-                if price and leg["paid"]:
-                    leg["realized"] += (price - leg["paid"]) * new * 100
                 self._event(leg, f"Sold {new}{at}.", now)
+                self._book_sale(leg, order)
         was_done = _done(order)
         if status:
             order["status"] = status
@@ -1076,6 +1158,27 @@ class WebullPaper:
         else:                                        # rejected / failed / expired: still due
             self._event(leg, f"Webull ended the sell: {status.lower().replace('_', ' ')}.", now)
             self._sell_refused(leg, order, now)
+
+    def _priced(self, leg: dict, order: dict, price: float, now: datetime) -> None:
+        """Webull's price for a fill read earlier without one (or a corrected average)."""
+        order["price"] = price
+        if order["kind"] == "BUY":
+            if leg.get("paid") != price:
+                leg["paid"] = price          # Webull's filled_price is the order's average over its fills
+                self._event(leg, f"Webull's fill price: ${price:.2f}.", now)
+                for sell in leg["sells"]:
+                    self._book_sale(leg, sell)
+        else:
+            self._book_sale(leg, order)
+
+    @staticmethod
+    def _book_sale(leg: dict, order: dict) -> None:
+        """Add the realized P&L of a sell's filled contracts not booked yet (needs both prices)."""
+        price, paid = order.get("price"), leg.get("paid")
+        booked, filled = int(order.get("bookedQty") or 0), int(order.get("filled") or 0)
+        if price and paid and filled > booked:
+            leg["realized"] += (price - paid) * (filled - booked) * 100
+            order["bookedQty"] = filled
 
     def _sell_refused(self, leg: dict, order: dict, now: datetime) -> None:
         """A sell Webull refused or ended stays due and is sent again CHASE_SECONDS later, one step cheaper.
@@ -1112,9 +1215,15 @@ class WebullPaper:
             rows = [r for r in positions[account][0] if isinstance(r, Mapping) and r.get("symbol") == symbol]
             count = sum(int(r.get("qty") or 0) for r in rows)
             value = sum(_num(r.get("value")) or 0 for r in rows)
+            costs = [_num(r.get("cost")) for r in rows if _num(r.get("cost"))]
             for leg in legs:
                 if count > 0 and value > 0:          # Webull's market value is in dollars
                     leg["mark"], leg["markTs"] = round(value / (count * 100), 2), ts
+                if leg.get("paid") is None and costs and len(legs) == 1:
+                    leg["paid"] = round(costs[0], 2)      # no fill price from the order: Webull's cost
+                    self._event(leg, f"Using Webull's cost ${leg['paid']:.2f} as the price paid.", now)
+                    for sell in leg["sells"]:
+                        self._book_sale(leg, sell)
             again += self._maybe_shown_again(legs, count - sum(_held(l) for l in legs),
                                              any(id(l) in moved for l in legs), now)
             pool = count
@@ -1166,7 +1275,7 @@ class WebullPaper:
         for row in today:
             if (isinstance(row, Mapping) and row.get("symbol") == leg["symbol"] and row.get("id") not in ours
                     and str(row.get("side") or "").upper() == "BUY" and int(row.get("filled") or 0) > 0):
-                at = _epoch(row.get("at"))
+                at = _epoch(row.get("filledAt") or row.get("at"))
                 if at is None or at >= since:
                     if not leg.get("rebuyNoted"):
                         leg["rebuyNoted"] = True
@@ -1219,15 +1328,19 @@ class WebullPaper:
         order's filled contracts counting once; the rest is inferred and comes back if Webull shows it."""
         held = _held(leg)
         count = held - int(leg["webullQty"] or 0)
+        seen = leg.get("shortSince")
         leg["shortChecks"], leg["shortSince"] = 0, None
         if count <= 0:
             return
-        used, floor, found = self._used_outside(), _epoch(leg.get("openedAt")), []
+        # his sale must come after the trade opened and not long before Webull's count first fell
+        floors = [f for f in (_epoch(leg.get("openedAt")),
+                              float(seen) - CLOSE_SECONDS - REBUY_SLACK_SECONDS if seen else None) if f is not None]
+        used, floor, found = self._used_outside(), max(floors) if floors else None, []
         for i, row in enumerate(today or []):
             if (not isinstance(row, Mapping) or row.get("symbol") != leg["symbol"] or not row.get("id")
                     or row.get("id") in ours or str(row.get("side") or "").upper() != "SELL"):
                 continue
-            price, at = _num(row.get("price")), _epoch(row.get("at"))
+            price, at = _num(row.get("price")), _epoch(row.get("filledAt") or row.get("at"))
             free = int(row.get("filled") or 0) - used.get(row["id"], 0)
             if not price or free <= 0 or (at is not None and floor is not None and at < floor):
                 continue

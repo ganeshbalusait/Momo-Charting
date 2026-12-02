@@ -886,7 +886,8 @@ class Handler(BaseHTTPRequestHandler):
                 _tt, _tt_action = ticker_trader.current(), path.rsplit("/", 1)[-1]
                 if not isinstance(body, dict):
                     body = {}
-                if _tt_action not in ("start", "stop", "reset", "again", "note", "review", "entry", "webull-mode"):
+                if _tt_action not in ("start", "stop", "reset", "again", "note", "review", "entry", "webull-mode",
+                                      "webull-stop"):
                     self._json(HTTPStatus.NOT_FOUND, {"error": "unknown Ticker trader action"})
                     return
                 from momx import webull_paper
@@ -900,6 +901,22 @@ class Handler(BaseHTTPRequestHandler):
                         self._json(HTTPStatus.OK, {"ok": True, "mode": _wb.set_mode(body.get("mode"))})
                     except ValueError as exc:
                         self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+                if _tt_action == "webull-stop":
+                    # Stop on one Webull practice trade (Bot page, 2026-12-02): only flags it; the engine's next
+                    # pass cancels the open buy and sells what Webull holds. Never talks to Webull here.
+                    if _wb is None:
+                        self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": WEBULL_NOT_RUNNING})
+                        return
+                    _wb_entry = str(body.get("entryId") or "").strip()
+                    if not _wb_entry:
+                        self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Which Webull trade? The entry is missing."})
+                        return
+                    if not _wb.has_entry(_wb_entry):
+                        self._json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "No Webull practice trade with that entry."})
+                        return
+                    _wb.stop_entry(_wb_entry)
+                    self._json(HTTPStatus.OK, {"ok": True})
                     return
                 if _tt is None:
                     self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "The Ticker trader is not running yet."})

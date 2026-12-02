@@ -327,3 +327,35 @@ def test_a_failing_webull_leg_logs_the_cause_and_answers_in_plain_words(tmp_path
     assert out["webull"]["error"] == "Webull practice could not take this trade. The Ticker trader has it."
     assert "RuntimeError" not in out["webull"]["error"]
     assert "[webull-paper] open_trade failed: RuntimeError: state.json is locked" in logged
+
+
+def test_webull_stop_stops_one_entry_and_answers_in_plain_words(tmp_path, monkeypatch, world):
+    """Final fix wave 3: the per-trade Stop for Webull practice (Bot page), admin only, no network."""
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, out = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+            entry_id = out["run"]["chart"]["entryId"]
+            world.work()
+            world.fake.fill(MARGIN_ID, "BUY", 3, 1.10)
+            world.work()
+            places_before = len(world.places())
+            ok_status, ok = api.post(ROUTE + "/webull-stop", {"entryId": entry_id}, headers=ADMIN)
+            places_in_route = len(world.places()) - places_before
+            unknown_status, unknown = api.post(ROUTE + "/webull-stop", {"entryId": "nope-1"}, headers=ADMIN)
+            bad_status, bad = api.post(ROUTE + "/webull-stop", {}, headers=ADMIN)
+            viewer_status, _ = api.post(ROUTE + "/webull-stop", {"entryId": entry_id}, headers=USER)
+            monkeypatch.setattr(webull_paper, "_ENGINES", [])
+            down_status, down = api.post(ROUTE + "/webull-stop", {"entryId": entry_id}, headers=ADMIN)
+        worker_status = worker.post(ROUTE + "/webull-stop", {"entryId": entry_id})[0]
+    assert ok_status == 200 and ok == {"ok": True}
+    assert places_in_route == 0                                     # the route never talks to Webull
+    leg = world.engine.view()["legs"][0]
+    assert leg["stopAsked"] is True and world.trader.snapshot()["runs"][0]["status"] != "stopped"
+    assert unknown_status == 404 and unknown["ok"] is False and "No Webull practice trade" in unknown["error"]
+    assert bad_status == 400 and bad["ok"] is False and bad["error"]
+    assert viewer_status == 403 and worker_status == 403
+    assert down_status == 503 and down["ok"] is False
+    world.work()
+    sells = [o for o in world.places(MARGIN_ID) if o["side"] == "SELL"]
+    assert len(sells) == 1 and sells[0]["quantity"] == "3"
