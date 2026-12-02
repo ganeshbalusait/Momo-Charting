@@ -60,7 +60,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from zoneinfo import ZoneInfo
 
-from momx import chart_plan, ticker_journal
+from momx import chart_plan, runner_exit, ticker_journal
 
 ET = ZoneInfo("America/New_York")
 START_BALANCE = 10_000.0
@@ -95,6 +95,11 @@ END_MINUTE = 16 * 60
 STATE_FILE = "state.json"
 TICKER_RE = re.compile(r"^[A-Z.]{1,6}$")
 CLOSED_NOTE = "Market closed: buys at the 9:30 open"
+#: Chart Entry runs (2026-12-01): his contract count, and the rest of an OCC symbol after the ticker.
+MIN_CHART_QTY, MAX_CHART_QTY = 1, 20
+OCC_RE = re.compile(r"^\s*\d{6}([CP])\d{8}$")
+BUSY_TEXT = "Already in the Ticker trader, stop it first."
+WINDOW_TEXT = "Trades are taken 9:30 to 3:50 PM ET."
 
 
 class TraderError(Exception):
@@ -284,6 +289,58 @@ def clean_size(value: Any, default: float = START_BALANCE) -> float:
     return amount
 
 
+def clean_contract(value: Any, ticker: str, side: str) -> str:
+    """The chart's own contract: its symbol starts with the ticker. An OCC-style symbol must carry this side's letter."""
+    name = str(value or "").strip().upper() if isinstance(value, str) else ""
+    if not name or not name.startswith(ticker):
+        raise TraderError(400, f"The chart sent no {ticker} contract to trade.")
+    occ = OCC_RE.match(name[len(ticker):])
+    if occ and occ.group(1) != side[0]:
+        raise TraderError(400, f"That contract is not a {side.title()}.")
+    return name
+
+
+def clean_expiry(value: Any) -> str:
+    day = str(value or "").strip()[:10]
+    try:
+        datetime.strptime(day, "%Y-%m-%d")
+    except ValueError:
+        raise TraderError(400, "The contract's expiry date is missing.") from None
+    return day
+
+
+def clean_strike(value: Any) -> float:
+    strike = _pos(value)
+    if strike is None:
+        raise TraderError(400, "The contract's strike is missing.")
+    return float(strike)
+
+
+def clean_limit(value: Any) -> float:
+    """His limit price for the buy, in whole cents, above $0.00."""
+    price = _pos(value)
+    if price is None or round(price, 2) <= 0:
+        raise TraderError(400, "Type a price above $0.00.")
+    return round(price, 2)
+
+
+def clean_qty(value: Any) -> int:
+    count = _num(value)
+    if count is None or count != int(count) or not MIN_CHART_QTY <= count <= MAX_CHART_QTY:
+        raise TraderError(400, f"Contracts must be a whole number from {MIN_CHART_QTY} to {MAX_CHART_QTY}.")
+    return int(count)
+
+
+def clean_stop_stock(value: Any) -> float | None:
+    """The chart's stock stop, or None (then only the option stop and the trail can sell)."""
+    if value is None:
+        return None
+    stop = _pos(value)
+    if stop is None:
+        raise TraderError(400, "The chart's stock stop is not a price.")
+    return round(stop, 2)
+
+
 def size_for(balance: float, ask: float, cash: float | None = None) -> int:
     """3 contracts, fewer when 3 would cost more than 10% of the account (`balance`) or more
     than the `cash` left in it. When 10% does not cover even one, one contract is bought if
@@ -466,7 +523,60 @@ class TickerTrader:
             self._save()
             return self._public(run)
 
+    def start_chart(self, ticker: Any, side: Any, *, contract: Any, strike: Any, expiry: Any, price: Any, qty: Any,
+                    stop_stock: Any) -> dict:
+        """His chart Entry tap (2026-12-01): a run for the chart's exact contract, bought when its live ask is at or
+        under his limit `price`, `qty` contracts (fewer only when the cash is short), sold by his exit rule
+        (momx/runner_exit.py) instead of T1/T2/T3. No saved chain is needed: the contract is given."""
+        name, which = clean_ticker(ticker), clean_side(side)
+        symbol = clean_contract(contract, name, which)
+        chart = {"contract": symbol, "strike": clean_strike(strike), "expiry": clean_expiry(expiry),
+                 "limit": clean_limit(price), "qty": clean_qty(qty), "stopStock": clean_stop_stock(stop_stock)}
+        with self._lock:
+            now = self._clock()
+            stamp = now.replace(microsecond=0).isoformat()
+            run_id = f"{name}-{which}"
+            run = self._runs.get(run_id)
+            if run is not None and (run.get("open") or run.get("status") == "waiting"):
+                raise TraderError(409, BUSY_TEXT)
+            if not buying_open(now):
+                raise TraderError(409, WINDOW_TEXT)
+            if run is None:
+                if len(self._runs) >= MAX_RUNS:
+                    raise TraderError(409, f"The Ticker trader runs at most {MAX_RUNS} tickers at once.")
+                run = {"id": run_id, "ticker": name, "side": which, "status": "idle",
+                       "createdAt": stamp, "open": None, "trades": [], "pick": None}
+                self._runs[run_id] = run
+            run["chart"] = {"entryId": f"{run_id}-{int(now.timestamp())}", **chart}
+            run.update(status="waiting", pick=None, stopping=False, armedAt=stamp)
+            self._note(run, f"Buying at your ${chart['limit']:.2f} limit or better on the next price update", stamp)
+            self._save()
+            return self._public(run)
+
+    def entry_info(self, ticker: Any, side: Any) -> dict:
+        """What the chart's Entry box needs before he taps Trade: is this ticker and side already running,
+        is the trade window open, and the account."""
+        name, which = clean_ticker(ticker), clean_side(side)
+        with self._lock:
+            run = self._runs.get(f"{name}-{which}")
+            busy = bool(run is not None and (run.get("open") or run.get("status") == "waiting"))
+            return {"busy": busy, "busyText": BUSY_TEXT if busy else "", "windowOpen": buying_open(self._clock()),
+                    "account": self.account()}
+
+    def default_qty(self, price: Any) -> int:
+        """The contracts the Ticker trader's own sizing gives at this price today (the Entry box's default)."""
+        with self._lock:
+            return size_for(self._equity(), _pos(price) or 0.0, self._cash())
+
+    def chart_run(self, run_id: Any) -> dict | None:
+        """The chart Entry details of this run (a copy), or None for a Ticker-page run or no run."""
+        with self._lock:
+            run = self._runs.get(str(run_id or ""))
+            chart = run.get("chart") if run else None
+            return dict(chart) if isinstance(chart, Mapping) else None
+
     def _arm(self, run: dict, now: datetime, stamp: str) -> None:
+        run.pop("chart", None)          # Trade again (or a Ticker-page start) is a normal run, never a chart one
         run.update(status="waiting", pick=None, stopping=False, armedAt=stamp)
         self._note(run, "Buying on the next price update" if buying_open(now) else CLOSED_NOTE, stamp)
 
@@ -655,11 +765,17 @@ class TickerTrader:
                             changed = True
                         changed |= self._note(run, "Market closed: this trade is sold at the first fresh bid after the open", stamp)
                 elif run.get("status") == "waiting":
+                    chart = run.get("chart") if isinstance(run.get("chart"), Mapping) else None
                     if buying_open(now):
                         want.append(run["ticker"])
-                        if run.get("pick"):
+                        if chart:
+                            want.append(chart["contract"])
+                        elif run.get("pick"):
                             want.append(run["pick"]["contract"])
                         plan.append((run["id"], self._token(run)))
+                    elif chart:
+                        # His limit was never reached inside the window: the order is let go, never carried to tomorrow.
+                        changed |= self._idle(run, f"Your ${float(chart['limit']):.2f} limit was not reached by 3:50 PM.", stamp)
                     else:
                         changed |= self._note(run, CLOSED_NOTE, stamp)
             if changed:
@@ -702,7 +818,45 @@ class TickerTrader:
         self._note(run, why, stamp)
         return True
 
+    def _enter_chart(self, run: dict, chart: Mapping, quotes: Mapping, now: datetime, stamp: str) -> bool:
+        """A chart Entry run: his contract, bought at its live ask once that ask is at or under his limit."""
+        ticker, side = run["ticker"], run["side"]
+        strike, limit = float(chart["strike"]), float(chart["limit"])
+        quote = quotes.get(chart["contract"])
+        ask = _live_ask(quote, now)
+        what = f"the {strike:g} {side.title()}"
+        if not ask:
+            return self._note(run, _waiting(quote, now, what), stamp)
+        if round(ask * 100) > round(limit * 100):
+            return self._note(run, f"Waiting: the ask ${ask:.2f} is above your ${limit:.2f} limit.", stamp)
+        cash = self._cash()
+        qty = min(int(chart["qty"]), int((cash + 1e-9) // (ask * 100)))
+        if qty < 1:
+            return self._idle(run, f"Not enough cash in the simulation for 1 contract at ${ask:.2f}.", stamp)
+        spot = _stock_price(quotes.get(ticker)) if _stock_fresh(quotes.get(ticker), now) else None
+        stop = _num(chart.get("stopStock"))
+        number = len(run.get("trades") or []) + 1
+        run["open"] = {
+            "id": f"{run['id']}-{number}-{int(now.timestamp())}", "day": now.date().isoformat(), "ticker": ticker,
+            "side": side, "contract": chart["contract"], "strike": strike, "expiry": chart["expiry"],
+            "qty": qty, "held": qty, "split": [qty],
+            "entry": round(ask, 2), "entrySpot": round(spot, 2) if spot else None, "cost": round(ask * 100 * qty, 2),
+            "boughtAt": stamp, "stopStart": stop, "stopStock": stop, "stopKind": "stop",
+            "stopOption": option_stop({"entry": round(ask, 2)}),
+            "t1": None, "t2": None, "t3": None, "targets": [], "expectedMove": None, "chainAt": None,
+            "hits": [], "sells": [], "events": [], "status": "open", "pl": 0.0,
+            "mode": "chart", "entryId": chart["entryId"], "limit": limit, "exit": runner_exit.new_state(),
+            "why": f"From the chart: bought {qty} at the ask ${ask:.2f} (your limit ${limit:.2f}).",
+        }
+        run.update(status="open", pick=None)
+        if spot:
+            run.update(stock=round(spot, 2), stockAt=stamp)
+        self._note(run, f"In a trade: {qty} x {strike:g} {side.title()}", stamp)
+        return True
+
     def _enter(self, run: dict, quotes: Mapping, now: datetime, stamp: str) -> bool:
+        if isinstance(run.get("chart"), Mapping):
+            return self._enter_chart(run, run["chart"], quotes, now, stamp)
         ticker, side = run["ticker"], run["side"]
         spot = _stock_price(quotes.get(ticker)) if _stock_fresh(quotes.get(ticker), now) else None
         if not spot:
@@ -850,6 +1004,8 @@ class TickerTrader:
             self._sell(run, trade, held, bid, f"{full}: sold {held} at the bid ${bid:.2f}.", stamp)
             self._close(run, trade, stamp)
             return True
+        if trade.get("mode") == "chart":
+            return self._manage_chart(run, trade, bid, stock, dead, quiet, what, changed, stamp)
         call = trade["side"] != "PUT"
         stop = float(trade["stopStock"])
         if stock and ((stock <= stop) if call else (stock >= stop)):
@@ -919,6 +1075,41 @@ class TickerTrader:
                                    f"Still holding {trade['held']} of {trade['qty']}.", stamp) or changed
         changed |= self._note(run, f"In a trade: holding {trade['held']} of {trade['qty']}", stamp)
         return changed
+
+    def _manage_chart(self, run: dict, trade: dict, bid: float | None, stock: float | None, dead: bool, quiet: float,
+                      what: str, changed: bool, stamp: str) -> bool:
+        """A chart Entry trade after the full-sale checks: his exit rule (momx/runner_exit.py) on the live bid. The stock
+        stop is checked only on a fresh stock price. No T1/T2/T3 and no 0.20-delta stop here."""
+        if bid is None:
+            if dead:
+                return self._note(run, f"No live price on {what} for {int(quiet // 60)} min: the stops cannot be checked. "
+                                       f"Still holding {trade['held']} of {trade['qty']}.", stamp) or changed
+            return self._note(run, self._chart_note(trade), stamp) or changed
+        state = trade.get("exit") if isinstance(trade.get("exit"), dict) else runner_exit.new_state()
+        before = json.dumps(state, sort_keys=True)
+        act = runner_exit.step(state, bid=bid, entry=float(trade["entry"]), held=int(trade["held"]),
+                               side="PUT" if trade["side"] == "PUT" else "CALL",
+                               stock=round(stock, 2) if stock else None, stop_stock=_num(trade.get("stopStock")))
+        trade["exit"] = state
+        changed |= json.dumps(state, sort_keys=True) != before
+        if act:
+            if act["kind"] in ("stock-stop", "option-stop"):
+                trade.update(stopFired="stock" if act["kind"] == "stock-stop" else "option", stopLossPct=loss_pct(trade, bid))
+            if int(act["qty"]) > 0:
+                self._sell(run, trade, int(act["qty"]), bid, act["text"], stamp)
+            else:
+                trade["events"].append({"at": stamp, "text": act["text"]})
+            changed = True
+            if trade["held"] <= 0:
+                self._close(run, trade, stamp)
+                return True
+        return self._note(run, self._chart_note(trade), stamp) or changed
+
+    @staticmethod
+    def _chart_note(trade: Mapping) -> str:
+        note = f"In a trade: holding {trade['held']} of {trade['qty']}"
+        trail = runner_exit.trail_stop(trade.get("exit") or {}, float(trade["entry"]))
+        return note + (f", trailing at ${trail:.2f}" if trail is not None else "")
 
 
 _TRADERS: list[TickerTrader] = []

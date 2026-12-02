@@ -361,7 +361,9 @@ def test_the_module_has_no_broker_code():
                "momx.option_track._default_plan_chain", "momx.option_track.OPTION_QUOTES_URL",
                "momx.option_track._http_json",
                # The journal (2026-11-13); its own source test (test_momx_ticker_journal.py) holds it to no broker code.
-               "momx.ticker_journal"}
+               "momx.ticker_journal",
+               # The chart Entry exit rule (2026-12-01): pure logic, no I/O (tests/test_momx_runner_exit.py).
+               "momx.runner_exit"}
     assert imported <= allowed, imported - allowed
     low = source.lower()
     for word in ("alpaca", "schwab", "submit_order", "place_order", "paper_mirror", "client_factory", "requests", "urllib"):
@@ -1149,3 +1151,244 @@ def test_the_dead_quote_clock_starts_again_each_day(world):
     world.step(trader)
     run = run_of(trader)
     assert run["quoteDead"] is False and run["note"].startswith("Left open from an earlier day: Waiting for")
+
+
+# ---- 2026-12-01: chart Entry runs (his exact contract, his limit price, his exit rule: momx/runner_exit.py) ----
+
+from momx import runner_exit  # noqa: E402
+
+
+def start_on_chart(trader, price=1.10, qty=3, stop_stock=97.5, ticker="NVDA", side="CALL", contract=CALL, strike=104):
+    return trader.start_chart(ticker, side, contract=contract, strike=strike, expiry=EXPIRY, price=price, qty=qty,
+                              stop_stock=stop_stock)
+
+
+def chart_bought(world, price=1.10, qty=3, ask=1.10, stop_stock=97.5):
+    trader = world.trader()
+    start_on_chart(trader, price=price, qty=qty, stop_stock=stop_stock)
+    world.set(100.0, bid=round(ask - 0.1, 2), ask=ask)
+    world.step(trader)
+    assert run_of(trader)["status"] == "open"
+    return trader
+
+
+def test_start_chart_waits_then_buys_at_the_ask_when_it_reaches_the_limit(world):
+    chains_asked = []
+    world.chain_of = lambda symbol: chains_asked.append(symbol) or chain()
+    trader = world.trader()
+    out = start_on_chart(trader, price=1.10, qty=3)
+    started = int(world.now.timestamp())
+    assert out["status"] == "waiting" and out["id"] == "NVDA-CALL"
+    assert out["chart"] == {"entryId": f"NVDA-CALL-{started}", "contract": CALL, "strike": 104.0, "expiry": EXPIRY,
+                            "limit": 1.1, "qty": 3, "stopStock": 97.5}
+    assert trader.chart_run("NVDA-CALL") == out["chart"] and trader.chart_run("AAPL-CALL") is None
+    world.set(100, bid=1.1, ask=1.2)
+    world.step(trader)
+    run = run_of(trader)
+    assert run["status"] == "waiting" and run["open"] is None
+    assert run["note"] == "Waiting: the ask $1.20 is above your $1.10 limit."
+    world.set(100, bid=1.0, ask=1.08)
+    world.step(trader)
+    run = run_of(trader)
+    trade = run["open"]
+    assert run["status"] == "open" and trade["entry"] == 1.08 and trade["qty"] == 3 and trade["held"] == 3
+    assert trade["mode"] == "chart" and trade["entryId"] == f"NVDA-CALL-{started}" and trade["limit"] == 1.1
+    assert trade["contract"] == CALL and trade["strike"] == 104.0 and trade["expiry"] == EXPIRY
+    assert trade["exit"] == runner_exit.new_state() and trade["split"] == [3] and trade["targets"] == []
+    assert (trade["t1"], trade["t2"], trade["t3"]) == (None, None, None) and trade["stopStock"] == 97.5
+    assert trade["stopOption"] == ticker_trader.option_stop({"entry": 1.08}) and trade["cost"] == 324.0
+    assert trade["why"] == "From the chart: bought 3 at the ask $1.08 (your limit $1.10)."
+    assert run["balance"] == 10000.0 - 324.0
+    # The contract is given: no saved chain is read, and each tick asks for the contract and the ticker in one call.
+    assert chains_asked == [] and len(world.calls) == 2 and all(set(c) == {CALL, "NVDA"} for c in world.calls)
+
+
+def test_start_chart_refuses_a_second_run_for_the_same_ticker_side(world):
+    trader = world.trader()
+    start_on_chart(trader)
+    with pytest.raises(TraderError) as again:
+        start_on_chart(trader, price=1.5)
+    assert again.value.status == 409 and again.value.message == "Already in the Ticker trader, stop it first."
+    page = World(world.dir.parent / "page")
+    trader2 = bought(page)                                   # a Ticker-page trade is open on NVDA-CALL
+    with pytest.raises(TraderError) as busy:
+        start_on_chart(trader2)
+    assert busy.value.status == 409 and busy.value.message == "Already in the Ticker trader, stop it first."
+    assert "chart" not in run_of(trader2) and "mode" not in run_of(trader2)["open"]
+
+
+def test_start_chart_refuses_outside_the_trade_window(world):
+    trader = world.trader()
+    for when in (datetime(2026, 11, 13, 15, 51, 0, tzinfo=ET), datetime(2026, 11, 13, 9, 29, 0, tzinfo=ET),
+                 datetime(2026, 11, 14, 11, 0, 0, tzinfo=ET)):
+        world.now = when
+        with pytest.raises(TraderError) as shut:
+            start_on_chart(trader)
+        assert shut.value.status == 409 and shut.value.message == "Trades are taken 9:30 to 3:50 PM ET."
+    assert trader.snapshot()["runs"] == []
+
+
+@pytest.mark.parametrize("change", [
+    {"qty": 0}, {"qty": 21}, {"qty": 2.5}, {"qty": "x"}, {"price": 0}, {"price": -1}, {"price": "abc"}, {"price": None},
+    {"contract": ""}, {"contract": None}, {"contract": "AAPL  261120C00104000"}, {"contract": "NVDA  261120P00104000"},
+    {"strike": 0}, {"strike": None}, {"expiry": "11/20/2026"}, {"expiry": ""}, {"stop_stock": -3}, {"stop_stock": "x"},
+    {"ticker": "NV1DA"}, {"side": "BOTH"},
+])
+def test_start_chart_checks_price_and_contracts(world, change):
+    trader = world.trader()
+    args = {"ticker": "NVDA", "side": "CALL", "contract": CALL, "strike": 104, "expiry": EXPIRY, "price": 1.1, "qty": 3,
+            "stop_stock": 97.5, **change}
+    ticker, side = args.pop("ticker"), args.pop("side")
+    with pytest.raises(TraderError) as bad:
+        trader.start_chart(ticker, side, **args)
+    assert bad.value.status == 400 and bad.value.message
+    assert trader.snapshot()["runs"] == []
+
+
+def test_start_chart_takes_twenty_contracts_and_no_stock_stop(world):
+    trader = world.trader()
+    out = start_on_chart(trader, qty=20, stop_stock=None)
+    assert out["chart"]["qty"] == 20 and out["chart"]["stopStock"] is None
+
+
+def test_chart_trade_sells_80_at_double_and_trails_the_rest(world):
+    trader = chart_bought(world, price=1.10, qty=3, ask=1.10)
+    world.set(100.5, bid=2.20, ask=2.30)
+    world.step(trader)
+    run = run_of(trader)
+    trade = run["open"]
+    assert trade["held"] == 1 and trade["sells"][0]["qty"] == 2 and trade["sells"][0]["price"] == 2.2
+    assert trade["events"][-1]["text"] == "Up 100%: sold 2 at $2.20. The other 1 trail $1.10 (best bid less the $1.10 paid)."
+    assert run["note"] == "In a trade: holding 1 of 3, trailing at $1.10"
+    world.set(101.0, bid=3.30, ask=3.40)
+    world.step(trader)
+    assert run_of(trader)["note"] == "In a trade: holding 1 of 3, trailing at $2.20"
+    world.set(100.8, bid=2.20, ask=2.30)
+    world.step(trader)
+    assert run_of(trader)["open"]["held"] == 1                # one check at the trail: not sold yet
+    world.set(100.7, bid=2.10, ask=2.20)
+    world.step(trader)
+    run = run_of(trader)
+    trade = run["trades"][0]
+    assert run["open"] is None and run["status"] == "idle" and trade["pl"] == 320.0
+    assert trade["sells"][-1] == {"at": trade["closedAt"], "qty": 1, "price": 2.1, "pl": 100.0}
+    assert trade["reason"].endswith("Trailing stop: the bid $2.10 is at or under the stop $2.20 "
+                                    "(best bid $3.30 less $1.10 paid), sold 1 at $2.10.")
+    assert run["balance"] == 10320.0
+
+
+def test_one_chart_contract_sells_nothing_at_double_and_trails(world):
+    trader = chart_bought(world, price=1.10, qty=1, ask=1.10)
+    world.set(100.5, bid=2.20, ask=2.30)
+    world.step(trader)
+    trade = run_of(trader)["open"]
+    assert trade["held"] == 1 and trade["sells"] == []
+    assert trade["events"][-1]["text"] == "Up 100%: holding 1. Its stop is now break-even $1.10 and trails the best bid."
+
+
+def test_chart_trade_ignores_t1_t2_t3(world):
+    trader = chart_bought(world)
+    world.set(106.5, bid=1.5, ask=1.6)                        # past every target the chain's plan would have
+    world.step(trader)
+    run = run_of(trader)
+    assert run["open"]["held"] == 3 and run["open"]["sells"] == [] and run["open"]["hits"] == []
+    assert run["note"] == "In a trade: holding 3 of 3"
+
+
+def test_chart_trade_stock_stop_and_option_stop(world):
+    trader = chart_bought(world, stop_stock=97.5)
+    world.set(97.4, bid=0.9, ask=1.0)
+    world.step(trader)
+    trade = run_of(trader)["trades"][0]
+    assert trade["reason"] == "Stock stop: Call stop 97.50 reached with the stock at 97.40, sold 3 at $0.90."
+    assert trade["stopFired"] == "stock" and trade["pl"] == -60.0
+    world2 = World(world.dir.parent / "opt")
+    trader2 = chart_bought(world2, stop_stock=None)
+    world2.set(100.0, bid=0.55, ask=0.65)
+    world2.step(trader2)
+    assert run_of(trader2)["open"]["held"] == 3                # one check at half: not sold yet
+    world2.step(trader2)
+    trade = run_of(trader2)["trades"][0]
+    assert trade["reason"] == "Option stop: the bid $0.55 is down 50% from the $1.10 paid (the stop is 50%), sold 3 at $0.55."
+    assert trade["stopFired"] == "option"
+
+
+def test_unfilled_chart_limit_goes_idle_at_350(world):
+    trader = world.trader()
+    start_on_chart(trader, price=1.10)
+    world.set(100, bid=1.2, ask=1.3)
+    world.step(trader)
+    assert run_of(trader)["status"] == "waiting"
+    world.now = datetime(2026, 11, 13, 15, 49, 55, tzinfo=ET)
+    world.step(trader, 10)
+    run = run_of(trader)
+    assert run["status"] == "idle" and run["open"] is None and run["trades"] == []
+    assert run["note"] == "Your $1.10 limit was not reached by 3:50 PM."
+
+
+def test_chart_trade_still_sells_everything_at_350(world):
+    trader = chart_bought(world)
+    world.now = datetime(2026, 11, 13, 15, 49, 55, tzinfo=ET)
+    world.set(100.5, bid=1.2, ask=1.3)
+    world.step(trader, 10)
+    trade = run_of(trader)["trades"][0]
+    assert trade["reason"] == "15:50 close: sold 3 at the bid $1.20." and trade["pl"] == 30.0
+
+
+def test_chart_trade_still_sells_everything_on_stop(world):
+    trader = chart_bought(world)
+    world.set(100.4, bid=1.3, ask=1.4)
+    trader.stop("NVDA-CALL")
+    world.step(trader)
+    run = run_of(trader)
+    assert run["status"] == "stopped" and run["trades"][0]["reason"] == "Stopped by you: sold 3 at the bid $1.30."
+
+
+def test_chart_qty_is_capped_by_the_cash_and_no_cash_goes_idle(world):
+    trader = world.trader()
+    trader.reset(size=500)
+    start_on_chart(trader, price=2.0, qty=5)
+    world.set(100, bid=1.9, ask=2.0)
+    world.step(trader)
+    assert run_of(trader)["open"]["qty"] == 2                 # $500 buys two $200 contracts
+    world2 = World(world.dir.parent / "poor")
+    trader2 = world2.trader()
+    trader2.reset(size=500)
+    start_on_chart(trader2, price=6.0, qty=1)
+    world2.set(100, bid=5.9, ask=6.0)
+    world2.step(trader2)
+    run = run_of(trader2)
+    assert run["status"] == "idle" and run["open"] is None
+    assert run["note"] == "Not enough cash in the simulation for 1 contract at $6.00."
+
+
+def test_trade_again_after_a_chart_trade_is_a_normal_run(world):
+    trader = chart_bought(world)
+    world.set(100.4, bid=1.3, ask=1.4)
+    trader.stop("NVDA-CALL")
+    world.step(trader)
+    out = trader.again("NVDA-CALL")
+    assert out["status"] == "waiting" and "chart" not in out and trader.chart_run("NVDA-CALL") is None
+    # And a chart Entry may start again on the same ticker once the run is no longer open or waiting.
+    trader.stop("NVDA-CALL")
+    assert start_on_chart(trader, price=1.4)["chart"]["limit"] == 1.4
+
+
+def test_entry_info_reports_busy_and_window(world):
+    trader = world.trader()
+    info = trader.entry_info("nvda", "call")
+    assert info == {"busy": False, "busyText": "", "windowOpen": True, "account": trader.account()}
+    start_on_chart(trader)
+    info = trader.entry_info("NVDA", "CALL")
+    assert info["busy"] is True and info["busyText"] == "Already in the Ticker trader, stop it first."
+    assert trader.entry_info("NVDA", "PUT")["busy"] is False
+    world.now = datetime(2026, 11, 13, 15, 51, 0, tzinfo=ET)
+    assert trader.entry_info("NVDA", "PUT")["windowOpen"] is False
+
+
+def test_default_qty_matches_size_for(world):
+    trader = world.trader()
+    for price in (0.5, 1.1, 4.0, 12.0, 150.0):
+        assert trader.default_qty(price) == ticker_trader.size_for(10000.0, price, 10000.0)
+    trader.reset(size=2000)
+    assert trader.default_qty(4.4) == 1 and trader.default_qty(0.72) == 2
