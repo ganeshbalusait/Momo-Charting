@@ -1395,3 +1395,114 @@ def test_stop_run_sells_an_older_leg_that_is_still_held(tmp_path):
     assert [o["quantity"] for o in sells] == ["3"]          # the held older leg sells all 3
     legs = {l["entryId"]: l for l in eng.view()["legs"]}
     assert legs["NVDA-CALL-200"]["stopAsked"] is True
+
+
+# ==== Task 4 fix round 3 (proof of his own closes) ================================================
+
+def his_sell(fake, n, price=1.40, oid="his-1", at=None, side="SELL"):
+    fake.outside[MARGIN_ID].append({"id": oid, "symbol": SYM, "side": side, "qty": n, "status": "FILLED",
+                                    "filled": n, "price": price, "at": at})
+
+
+def confirm(eng, clock):
+    tick(eng, clock)
+    tick(eng, clock, 10)
+
+
+def test_one_order_of_his_proves_only_its_own_contracts(tmp_path):
+    """He sells 1 of 3 himself (proven by his order). Later the position lags by 1 more: the same order
+    cannot prove that too, so when Webull shows it again it is managed again."""
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    his_sell(fake, 1)
+    fake.lag(MARGIN_ID, 2)
+    confirm(eng, clock)
+    leg = leg_of(eng)
+    assert leg["held"] == 2 and leg["outsideCloses"][0]["evidence"] is True
+    assert leg["outsideCloses"][0]["orders"] == [{"id": "his-1", "qty": 1, "price": 1.40}]
+    fake.lag(MARGIN_ID, 1)                            # Webull lags; no new order of his
+    confirm(eng, clock)
+    leg = leg_of(eng)
+    assert leg["held"] == 1 and leg["outsideCloses"][-1]["evidence"] is False
+    fake.lag(MARGIN_ID, 2)                            # Webull shows it again
+    confirm(eng, clock)
+    leg = leg_of(eng)
+    assert leg["held"] == 2 and "Webull shows them again: managing 1 again." in texts(leg)
+
+
+def test_a_wrongly_closed_last_contract_is_still_watched_and_sold(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    his_sell(fake, 2)
+    fake.lag(MARGIN_ID, 1)
+    confirm(eng, clock)
+    fake.lag(MARGIN_ID, 0)                            # lags on the last one
+    confirm(eng, clock)
+    assert (leg_of(eng)["held"], leg_of(eng)["status"]) == (0, "closed")
+    fake.lag(MARGIN_ID, 1)
+    confirm(eng, clock)
+    leg = leg_of(eng)
+    assert (leg["held"], leg["status"], leg["closeReason"]) == (1, "open", None)
+    quotes.bid = 1.20
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    assert [o["quantity"] for o in fake.placed(MARGIN_ID, "SELL")] == ["1"]
+
+
+def test_an_order_from_before_the_trade_is_no_proof(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    his_sell(fake, 2, at="2026-12-01 09:45:00")      # before this trade opened at 10:00
+    fake.lag(MARGIN_ID, 1)
+    confirm(eng, clock)
+    leg = leg_of(eng)
+    assert leg["held"] == 1 and [c["evidence"] for c in leg["outsideCloses"]] == [False]
+
+
+def test_proof_covers_only_what_his_order_filled(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 1.30
+    tick(eng, clock)
+    his_sell(fake, 1, at="2026-12-01 10:00:10")
+    fake.lag(MARGIN_ID, 1)                            # 2 gone, his order shows 1
+    confirm(eng, clock)
+    closes = leg_of(eng)["outsideCloses"]
+    assert [(c["n"], c["evidence"], c["price"]) for c in closes] == [(1, True, 1.40), (1, False, 1.30)]
+
+
+def test_contracts_he_bought_back_himself_are_not_taken_over(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    fake.lag(MARGIN_ID, 2)
+    confirm(eng, clock)                               # 1 closed, no proof
+    his_sell(fake, 1, oid="his-b", side="BUY", at=clock.now.strftime("%Y-%m-%d %H:%M:%S"))
+    fake.lag(MARGIN_ID, 3)
+    for seconds in (3, 10, 10):
+        tick(eng, clock, seconds)
+    leg = leg_of(eng)
+    assert leg["held"] == 2 and not [t for t in texts(leg) if t.startswith("Webull shows them again")]
+
+
+def test_quick_reads_do_not_undo_a_close(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    fake.lag(MARGIN_ID, 2)
+    confirm(eng, clock)
+    fake.lag(MARGIN_ID, 3)
+    for _ in range(3):
+        tick(eng, clock)                              # 3 reads in 6 s
+    assert leg_of(eng)["held"] == 2
+    tick(eng, clock, 4)                               # 10 s after the first
+    assert leg_of(eng)["held"] == 3
+
+
+def test_stuck_clears_when_a_later_sale_fills(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 2.00
+    fake.refuse_sells = "Order rejected"
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    for _ in range(9):
+        tick(eng, clock, 30)
+    assert leg_of(eng)["stuck"] is True
+    fake.refuse_sells = None
+    tick(eng, clock, 300)                             # the 5-minute try goes through
+    fake.fill(MARGIN_ID, "SELL", 1, 1.90)
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert leg["stuck"] is False and leg["refusals"] == 0

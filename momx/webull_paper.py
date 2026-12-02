@@ -438,6 +438,7 @@ NO_BID_SECONDS = 10.0        # a forced sale (Stop / 3:50) waits this long for a
 MAX_REFUSALS = 10            # a sale Webull refuses this many times stops and says so
 STUCK_RETRY_SECONDS = 300.0  # ... but a forced sale (Stop / 3:50) still tries once every 5 minutes
 PRICE_FRESH_SECONDS = 60.0   # a last bid (or Webull's position price) older than this is not preferred
+REBUY_SLACK_SECONDS = 60.0   # his own buy this long before we saw a close still counts as "after" it
 OPEN_AT, SELL_OFF_AT, ALERT_AT, CLOSE_AT = dtime(9, 30), dtime(15, 50), dtime(15, 58), dtime(16, 0)
 DONE = frozenset({"FILLED", "CANCELLED", "REJECTED", "FAILED", "EXPIRED", "REFUSED"})
 KEEP_DAYS = 5                # finished legs kept in state.json this many days
@@ -482,6 +483,25 @@ def _selling(leg: Mapping) -> int:
 def _unproven(leg: Mapping) -> int:
     """Contracts marked "Closed in Webull" without his own order in Webull to prove it."""
     return sum(int(c.get("n") or 0) for c in leg.get("outsideCloses") or [] if not c.get("evidence"))
+
+
+def _watched(leg: Mapping, day: str) -> bool:
+    """Active, or closed today with a "Closed in Webull" we only inferred: Webull may still show it."""
+    return _active(leg) or (_unproven(leg) > 0 and leg.get("day") == day)
+
+
+def _epoch(value: Any) -> float | None:
+    """A reply's time as epoch seconds (epoch s or ms, or ISO text; text without a zone is ET), else None."""
+    if value in (None, ""):
+        return None
+    number = _num(value)
+    if number is not None:
+        return number / 1000 if number > 1e11 else number
+    try:
+        when = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=ET)).timestamp()
 
 
 def _active(leg: Mapping) -> bool:
@@ -698,7 +718,7 @@ class WebullPaper:
         with self._lock:
             hit = False
             for leg in self._legs:
-                if match(leg) and _active(leg) and not leg["stopAsked"]:
+                if match(leg) and (_active(leg) or _unproven(leg) > 0) and not leg["stopAsked"]:
                     leg["stopAsked"] = hit = True
                     self._event(leg, "Stop pressed in the app.", now)
             if hit:
@@ -707,7 +727,8 @@ class WebullPaper:
     # ---- the loop -------------------------------------------------------------------------------
     def pause(self) -> float:
         with self._lock:
-            return FAST_SECONDS if any(_active(l) for l in self._legs) else SLOW_SECONDS
+            day = self._clock().astimezone(ET).date().isoformat()
+            return FAST_SECONDS if any(_watched(l, day) for l in self._legs) else SLOW_SECONDS
 
     def _refresh_due(self, ts: float, busy: bool) -> bool:
         looking = self._viewed_at is not None and ts - self._viewed_at <= VIEW_SECONDS
@@ -772,7 +793,8 @@ class WebullPaper:
             ts = now.timestamp()
             with self._lock:
                 self._rules(now)
-                busy = [l for l in self._legs if _active(l)]
+                day = now.date().isoformat()
+                busy = [l for l in self._legs if _watched(l, day)]
                 refresh = self._refresh_due(ts, bool(busy))
                 alerts = self._late_check(now)
             self._send_alerts(alerts)            # needs no network: goes out even when Webull is down
@@ -820,14 +842,16 @@ class WebullPaper:
             with self._lock:
                 for leg, order, reply in details:
                     self._apply(leg, order, reply, now)
-                short = self._sync_positions(busy, positions, now)
-            for leg in short:
+                short, again = self._sync_positions(busy, positions, now)
+            for leg in short + [l for l, _ in again]:
                 if leg["account"] not in today:
                     today[leg["account"]] = self._read_today(client, ids[leg["account"]], now)
             with self._lock:
                 ours = self._our_ids()
                 for leg in short:
                     self._closed_in_webull(leg, today.get(leg["account"]), ours, now)
+                for leg, count in again:
+                    self._undo_unless_his(leg, count, today.get(leg["account"]), ours, now)
 
             # 4-5. the exit rule per account, 15:50, the chase
             quotes = self._quotes([l for l in busy if _held(l) > 0 or _selling(l) > 0])
@@ -1022,6 +1046,7 @@ class WebullPaper:
                 self._event(leg, f"Bought {new}{at}.", now)
             else:
                 leg["sold"] += new
+                leg["stuck"], leg["refusals"] = False, 0
                 if price and leg["paid"]:
                     leg["realized"] += (price - leg["paid"]) * new * 100
                 self._event(leg, f"Sold {new}{at}.", now)
@@ -1071,7 +1096,7 @@ class WebullPaper:
         CLOSE_SECONDS, with no new fill in between (Webull's position can lag a fill). A close we only
         inferred (no order of his seen) comes back when Webull shows more than all the legs hold, on the
         same 2 reads / 10 s, on a pass with no new fill of ours."""
-        short, ts, groups, moved = [], now.timestamp(), {}, set()
+        short, again, ts, groups, moved = [], [], now.timestamp(), {}, set()
         for leg in busy:
             if leg["filled"] <= 0 or not leg.get("accountId"):
                 continue
@@ -1090,8 +1115,8 @@ class WebullPaper:
             for leg in legs:
                 if count > 0 and value > 0:          # Webull's market value is in dollars
                     leg["mark"], leg["markTs"] = round(value / (count * 100), 2), ts
-            self._maybe_shown_again(legs, count - sum(_held(l) for l in legs),
-                                    any(id(l) in moved for l in legs), now)
+            again += self._maybe_shown_again(legs, count - sum(_held(l) for l in legs),
+                                             any(id(l) in moved for l in legs), now)
             pool = count
             for leg in legs:
                 held = _held(leg)
@@ -1107,26 +1132,48 @@ class WebullPaper:
                         short.append(leg)
                 else:
                     leg["shortChecks"], leg["shortSince"] = 0, None
-        return short
+        return short, again
 
-    def _maybe_shown_again(self, legs: list, extra: int, moved: bool, now: datetime) -> None:
+    def _maybe_shown_again(self, legs: list, extra: int, moved: bool, now: datetime) -> list:
+        """[(leg, count)] to undo once the extra count has shown on 2 reads over 10 s (no new fill of ours)."""
         ts = now.timestamp()
         loose = [l for l in legs if _unproven(l) > 0]
         if extra <= 0 or not loose or moved:
             for leg in legs:
                 leg["extraChecks"], leg["extraSince"] = 0, None
-            return
+            return []
         for leg in loose:
             leg["extraChecks"] = int(leg.get("extraChecks") or 0) + 1
             leg["extraSince"] = leg.get("extraSince") or ts
         if not all(l["extraChecks"] >= CLOSE_CHECKS and ts - l["extraSince"] >= CLOSE_SECONDS for l in loose):
-            return
+            return []
+        out = []
         for leg in loose:
             count = min(extra, _unproven(leg))
             if count > 0:
-                self._shown_again(leg, count, now)
+                out.append((leg, count))
                 extra -= count
             leg["extraChecks"], leg["extraSince"] = 0, None
+        return out
+
+    def _undo_unless_his(self, leg: dict, count: int, today: list | None, ours: set, now: datetime) -> None:
+        """Undo an inferred close, unless he bought that contract himself in Webull after it (then the
+        extra contracts are his, not ours). Today's orders not read: decide on a later pass."""
+        if today is None:
+            return
+        since = max((float(c.get("at") or 0) for c in leg.get("outsideCloses") or [] if not c.get("evidence")),
+                    default=0.0) - REBUY_SLACK_SECONDS
+        for row in today:
+            if (isinstance(row, Mapping) and row.get("symbol") == leg["symbol"] and row.get("id") not in ours
+                    and str(row.get("side") or "").upper() == "BUY" and int(row.get("filled") or 0) > 0):
+                at = _epoch(row.get("at"))
+                if at is None or at >= since:
+                    if not leg.get("rebuyNoted"):
+                        leg["rebuyNoted"] = True
+                        self._event(leg, "Webull shows more of this contract, but you bought them yourself "
+                                         "in Webull: they are not managed here.", now)
+                    return
+        self._shown_again(leg, count, now)
 
     def _shown_again(self, leg: dict, count: int, now: datetime) -> None:
         """Webull shows contracts we had marked "Closed in Webull" without proof: undo that (latest first).
@@ -1150,26 +1197,64 @@ class WebullPaper:
         leg["webullClosed"] = False
         if leg.get("reason") == "Closed in Webull":
             leg["reason"] = None
+        if leg.get("closeReason") == "Closed in Webull":
+            leg["closeReason"] = None
         self._event(leg, f"Webull shows them again: managing {undone} again.", now)
 
     def _our_ids(self) -> set:
         return {o["id"] for leg in self._legs for o in _orders(leg)}
 
+    def _used_outside(self) -> dict:
+        """How many contracts of each of his Webull orders already prove an earlier close."""
+        used: dict = {}
+        for leg in self._legs:
+            for close in leg.get("outsideCloses") or []:
+                for row in close.get("orders") or []:
+                    used[row["id"]] = used.get(row["id"], 0) + int(row["qty"])
+        return used
+
     def _closed_in_webull(self, leg: dict, today: list | None, ours: set, now: datetime) -> None:
+        """Record contracts gone from Webull's position. A part is proven (never undone) only by his own
+        SELL orders on that contract, filled after this trade opened (when their time can be read), each
+        order's filled contracts counting once; the rest is inferred and comes back if Webull shows it."""
         held = _held(leg)
         count = held - int(leg["webullQty"] or 0)
         leg["shortChecks"], leg["shortSince"] = 0, None
         if count <= 0:
             return
-        theirs = [(str(r.get("at") or ""), i, _num(r.get("price"))) for i, r in enumerate(today or [])
-                  if isinstance(r, Mapping) and r.get("symbol") == leg["symbol"]
-                  and str(r.get("side") or "").upper() == "SELL" and r.get("id") not in ours and _num(r.get("price"))]
-        price = max(theirs)[2] if theirs else leg.get("lastBid")
+        used, floor, found = self._used_outside(), _epoch(leg.get("openedAt")), []
+        for i, row in enumerate(today or []):
+            if (not isinstance(row, Mapping) or row.get("symbol") != leg["symbol"] or not row.get("id")
+                    or row.get("id") in ours or str(row.get("side") or "").upper() != "SELL"):
+                continue
+            price, at = _num(row.get("price")), _epoch(row.get("at"))
+            free = int(row.get("filled") or 0) - used.get(row["id"], 0)
+            if not price or free <= 0 or (at is not None and floor is not None and at < floor):
+                continue
+            found.append((at or 0.0, i, str(row["id"]), free, price))
+        orders, left = [], count
+        for _at, _i, oid, free, price in sorted(found, reverse=True):     # newest first
+            if left <= 0:
+                break
+            take = min(left, free)
+            orders.append({"id": oid, "qty": take, "price": price})
+            left -= take
+        proven = count - left
+        proven_price = round(sum(o["qty"] * o["price"] for o in orders) / proven, 2) if proven else None
+        guess_price = leg.get("lastBid") or proven_price
+        parts = []
+        if proven:
+            parts.append({"n": proven, "price": proven_price, "evidence": True, "orders": orders,
+                          "at": now.timestamp()})
+        if left:
+            parts.append({"n": left, "price": guess_price, "evidence": False, "orders": [], "at": now.timestamp()})
+        for part in parts:
+            if part["price"] and leg["paid"]:
+                leg["realized"] += (part["price"] - leg["paid"]) * part["n"] * 100
         leg["outside"] += count
-        leg.setdefault("outsideCloses", []).append({"n": count, "price": price, "evidence": bool(theirs)})
-        if price and leg["paid"]:
-            leg["realized"] += (price - leg["paid"]) * count * 100
-        self._event(leg, f"Closed in Webull: {count} at ${price:.2f}." if price else f"Closed in Webull: {count}.", now)
+        leg.setdefault("outsideCloses", []).extend(parts)
+        shown = proven_price or guess_price
+        self._event(leg, f"Closed in Webull: {count} at ${shown:.2f}." if shown else f"Closed in Webull: {count}.", now)
         leg["keep"] = min(leg["keep"], _held(leg))
         if _held(leg) == 0:
             leg["reason"], leg["webullClosed"] = "Closed in Webull", True
