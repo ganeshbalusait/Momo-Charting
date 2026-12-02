@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { entryTradeQuestion, entryTradeRequest, labelAt } from "./chartEntryTrade.js";
+import {
+  ENTRY_URL, chainMid, chainAsOfText, entryBlock, entryContractLabel, entryDestination, entryDoneText,
+  entryTradeQuestion, entryTradeRequest, labelAt, tradeWindowOpen,
+} from "./chartEntryTrade.js";
 
 const boxes = { entry: { x: 10, y: 100, w: 120, h: 14 }, target: { x: 10, y: 40, w: 140, h: 14 } };
 
@@ -21,16 +24,98 @@ test("no boxes or no point is no label", () => {
   assert.equal(labelAt(boxes, { x: NaN, y: 1 }), null);
 });
 
-test("the trade request is the chart's ticker and side; Both/Auto use the plan's side", () => {
-  assert.deepEqual(entryTradeRequest("aapl", { side: "PUT", both: true }), { ticker: "AAPL", side: "PUT" });
-  assert.deepEqual(entryTradeRequest("NVDA", { side: "CALL", auto: true }), { ticker: "NVDA", side: "CALL" });
-  assert.deepEqual(entryTradeRequest("TSLA", {}), { ticker: "TSLA", side: "CALL" });
+// The chart plan's contract (buildProjectRoi result): NVDA 104 Call expiring Fri Dec 5.
+const nvda = {
+  side: "CALL", strike: 104, expiry: "2026-12-05", stopStock: 101.37, askEntry: 1.2,
+  contract: { symbol: "NVDA  261205C00104000", bid: 1.0, ask: 1.2, mark: 1.1, last: 1.15 },
+};
+const plan = { side: "CALL" };
+
+test("the Entry box talks to the Ticker trader's entry route", () => {
+  assert.equal(ENTRY_URL, "/api/momx-scanner/ticker-trader/entry");
 });
 
-test("nothing to trade with no ticker, no plan or a hidden plan", () => {
-  assert.equal(entryTradeRequest("", { side: "CALL" }), null);
-  assert.equal(entryTradeRequest("AAPL", null), null);
-  assert.equal(entryTradeRequest("AAPL", { side: "CALL", hidden: true }), null);
+test("the box names the contract like a trader says it", () => {
+  assert.equal(entryContractLabel("nvda", nvda), "NVDA 104 Call Dec 5");
+  assert.equal(entryContractLabel("AAPL", { side: "PUT", strike: 222.5, expiry: "2027-01-15" }), "AAPL 222.5 Put Jan 15");
+  assert.equal(entryContractLabel("AAPL", null), "AAPL");
+});
+
+test("the trade request is the chart's exact contract at his price and contracts", () => {
+  assert.deepEqual(entryTradeRequest("nvda", plan, nvda, { price: "1.05", qty: "3" }), {
+    ticker: "NVDA", side: "CALL", contract: "NVDA  261205C00104000", strike: 104, expiry: "2026-12-05",
+    price: 1.05, qty: 3, stopStock: 101.37,
+  });
+  const put = { ...nvda, side: "PUT", stopStock: null, contract: { ...nvda.contract, symbol: "NVDA  261205P00104000" } };
+  assert.equal(entryTradeRequest("NVDA", { side: "PUT", both: true }, put, { price: 1, qty: 1 }).side, "PUT");
+  assert.equal(entryTradeRequest("NVDA", { side: "PUT" }, put, { price: 1, qty: 1 }).stopStock, null);
+  assert.equal(entryTradeRequest("NVDA", plan, { ...nvda, stopStock: undefined }, { price: 1, qty: 1 }).stopStock, null);
+});
+
+test("nothing to trade: no ticker, no plan, hidden plan, no contract, price 0, contracts outside 1-20", () => {
+  const form = { price: 1.1, qty: 3 };
+  assert.equal(entryTradeRequest("", plan, nvda, form), null);
+  assert.equal(entryTradeRequest("NVDA", null, nvda, form), null);
+  assert.equal(entryTradeRequest("NVDA", { side: "CALL", hidden: true }, nvda, form), null);
+  assert.equal(entryTradeRequest("NVDA", plan, { ...nvda, contract: null }, form), null);
+  assert.equal(entryTradeRequest("NVDA", plan, null, form), null);
+  assert.equal(entryTradeRequest("NVDA", plan, nvda, { price: 0, qty: 3 }), null);
+  assert.equal(entryTradeRequest("NVDA", plan, nvda, { price: "", qty: 3 }), null);
+  assert.equal(entryTradeRequest("NVDA", plan, nvda, { price: 1.1, qty: 0 }), null);
+  assert.equal(entryTradeRequest("NVDA", plan, nvda, { price: 1.1, qty: 21 }), null);
+  assert.equal(entryTradeRequest("NVDA", plan, nvda, { price: 1.1, qty: 2.5 }), null);
+  assert.ok(entryTradeRequest("NVDA", plan, nvda, { price: 1.1, qty: 20 }));
+});
+
+test("the chain price is the bid/ask middle, else the ask the card used", () => {
+  assert.equal(chainMid(nvda), 1.1);
+  assert.equal(chainMid({ ...nvda, contract: { bid: 1.01, ask: 1.04 } }), 1.03);
+  assert.equal(chainMid({ ...nvda, contract: { bid: 0, ask: 1.2 } }), 1.2);
+  assert.equal(chainMid({ contract: null, askEntry: 0 }), null);
+  assert.equal(chainMid(null), null);
+});
+
+// Monday 2026-11-30 (EST, UTC-5).
+const et = (hour, minute, day = 30, month = 11) => Date.UTC(2026, month - 1, day, hour + 5, minute);
+
+test("the chain price says when it was read, on the ET clock", () => {
+  assert.equal(chainAsOfText(et(10, 41)), "Chain price as of 10:41");
+  assert.equal(chainAsOfText(et(14, 5)), "Chain price as of 2:05");
+});
+
+test("trades are taken on a weekday from 9:30 up to 3:50 PM ET", () => {
+  assert.equal(tradeWindowOpen(et(9, 29)), false);
+  assert.equal(tradeWindowOpen(et(9, 30)), true);
+  assert.equal(tradeWindowOpen(et(15, 49)), true);
+  assert.equal(tradeWindowOpen(et(15, 50)), false);
+  assert.equal(tradeWindowOpen(et(12, 0, 5, 12)), false, "Saturday");
+});
+
+test("where the trade goes, by the Bot page switch", () => {
+  assert.equal(entryDestination("off"), "Ticker trader only");
+  assert.equal(entryDestination("margin"), "Ticker trader + Webull Margin");
+  assert.equal(entryDestination("cash"), "Ticker trader + Webull Cash");
+  assert.equal(entryDestination("both"), "Ticker trader + Webull Cash and Margin");
+});
+
+test("Trade is blocked outside the window or while that ticker and side is already running", () => {
+  const open = et(10, 0);
+  assert.equal(entryBlock({ windowOpen: true, busy: false }, open), "");
+  assert.equal(entryBlock({ windowOpen: false, busy: false }, open), "Trades are taken 9:30 to 3:50 PM ET.");
+  assert.equal(entryBlock({ windowOpen: true, busy: false }, et(16, 0)), "Trades are taken 9:30 to 3:50 PM ET.");
+  assert.equal(entryBlock({ windowOpen: true, busy: true, busyText: "Already in the Ticker trader, stop it first" }, open),
+    "Already in the Ticker trader, stop it first");
+  // The read failed: only the clock decides; the server checks again on Trade.
+  assert.equal(entryBlock(null, open), "");
+  assert.equal(entryBlock(null, et(9, 0)), "Trades are taken 9:30 to 3:50 PM ET.");
+});
+
+test("the sent line names the contract, contracts, price and where it went", () => {
+  assert.equal(entryDoneText("NVDA 104 Call Dec 5", 1, 1.05, "margin"),
+    "NVDA 104 Call Dec 5: limit buy 1 at $1.05 sent. Ticker trader + Webull Margin.");
+  assert.equal(entryDoneText("NVDA 104 Call Dec 5", 3, 1.1, "off"), "NVDA 104 Call Dec 5: limit buy 3 at $1.10 sent. Ticker trader.");
+  assert.equal(entryDoneText("NVDA 104 Call Dec 5", 2, 1.1, "both"),
+    "NVDA 104 Call Dec 5: limit buy 2 at $1.10 sent. Ticker trader + Webull Cash and Margin.");
 });
 
 test("the question names the ticker and side", () => {
