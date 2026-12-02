@@ -92,15 +92,16 @@ function fakes() {
 const text = async (locator) => (await locator.innerText()).replace(/\s+/g, " ").trim();
 
 for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
-  e2eTest(`${label}: Webull practice shows both accounts, the trades, the orders and the 3:58 banner; the switch saves Cash`, async () => {
+  e2eTest(`${label}: Webull practice shows only the chosen account (plus one with a live trade), the trades, the orders and the 3:58 banner; the switch saves Cash`, async () => {
     await withApp({ view: "Bot", ...(viewport ? { viewport } : {}), storage: HOME, ...fakes() }, async (app) => {
       const { page } = app;
       const section = page.locator(SECTION);
       await section.locator(tid("wb-account-margin")).waitFor({ timeout: 60_000 });
 
-      // Both cards mirror Webull's own account value.
+      // Margin chosen: only the Margin box, with Webull's own account value (his "In margin why I see cash account
+      // details?", 2026-12-02); Cash has no live trade, so its box and orders are not shown.
       assert.ok((await text(section.locator(tid("wb-account-margin")))).includes("$5,062.66"));
-      assert.ok((await text(section.locator(tid("wb-account-cash")))).includes("$2,010.58"));
+      assert.equal(await section.locator(tid("wb-account-cash")).count(), 0);
       assert.ok((await text(section.locator(tid("wb-account-margin")))).includes("as of 3:58:20 PM"));
 
       // The red banner, above the switch.
@@ -118,8 +119,8 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.ok(closedRow.includes("Simulation: +$220.00"), closedRow);
       assert.ok((await text(legs.nth(0))).includes("Simulation: +$66.00"));
 
-      // Today's orders: his own Webull order carries the pill; the open sell shows once.
-      assert.equal(await section.locator(tid("wb-order")).count(), 4);
+      // Today's orders, Margin's only: his own Webull order carries the pill; the open sell shows once.
+      assert.equal(await section.locator(tid("wb-order")).count(), 3);
       assert.equal(await section.locator(`${tid("wb-order")} ${tid("wb-placed")}`).count(), 1);
       assert.ok((await text(section.locator(tid("wb-placed")))).includes("Placed in Webull"));
 
@@ -129,33 +130,11 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
         await page.screenshot({ path: `${SHOTS}/webull-${label}-trades.png` });
       }
 
-      // Margin is the default; a tap on Cash sends {mode: "cash"} and Cash stays pressed after the re-read.
-      assert.equal(await section.locator(tid("wb-mode-margin")).getAttribute("aria-pressed"), "true");
-      // The account chart trades go to comes first and is marked (his "It choose margin ... why I see cash", 2026-12-02).
-      const order = () => section.locator(".wb-cards > .wb-card").evaluateAll((els) => els.map((el) => el.dataset.testid));
-      assert.deepEqual(await order(), ["wb-account-margin", "wb-account-cash"]);
-      assert.equal(await section.locator(tid("wb-target")).count(), 1);
-      assert.equal((await text(section.locator(`${tid("wb-account-margin")} ${tid("wb-target")}`))), "Chart trades go here");
-      await section.locator(tid("wb-mode-cash")).click();
-      await page.waitForFunction((sel) => document.querySelector(sel)?.getAttribute("aria-pressed") === "true",
-        `${SECTION} ${tid("wb-mode-cash")}`, { timeout: 15_000 });
-      const sent = app.writes.filter((w) => w.path === "/api/momx-scanner/ticker-trader/webull-mode");
-      assert.equal(sent.length, 1);
-      assert.deepEqual(JSON.parse(sent[0].body), { mode: "cash" });
-      await page.waitForTimeout(600);
-      assert.equal(await section.locator(tid("wb-mode-cash")).getAttribute("aria-pressed"), "true");
-      assert.equal(await section.locator(tid("wb-mode-margin")).getAttribute("aria-pressed"), "false");
-      assert.deepEqual(await order(), ["wb-account-cash", "wb-account-margin"]);
-      assert.equal(await section.locator(`${tid("wb-account-cash")} ${tid("wb-target")}`).count(), 1);
-      assert.equal(await section.locator(tid("wb-target")).count(), 1);
-      assert.equal(app.writes.length, 1, "the switch tap is the only write");
-
-      // The P&L journal, like Webull's P&L page (his "I want journal like Webull", 2026-12-02). Cash was just
-      // chosen above, so the card follows it to Cash (nothing closed there yet); Margin and All show the rest.
+      // The P&L journal, like Webull's P&L page (his "I want journal like Webull", 2026-12-02): Margin chosen, so
+      // it is Margin's P&L only, with no Cash / Margin buttons.
       const pnl = section.locator(tid("wb-pnl"));
-      assert.equal(await pnl.locator(tid("wb-pnl-acct-cash")).getAttribute("aria-pressed"), "true");
-      assert.equal(await text(pnl.locator(tid("wb-pnl-money"))), "$0.00");
-      await pnl.locator(tid("wb-pnl-acct-margin")).click();
+      assert.equal(await text(pnl.locator(tid("wb-pnl-title"))), "MARGIN P&L");
+      assert.equal(await pnl.locator(tid("wb-pnl-acct-cash")).count(), 0);
       await pnl.locator(tid("wb-pnl-range-ALL")).click();
       assert.equal(await text(pnl.locator(tid("wb-pnl-money"))), "+$667.70");
       assert.equal(await text(pnl.locator(tid("wb-pnl-pct"))), "+15.19%");          // on the $4,394.96 before the range
@@ -180,7 +159,32 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       for (const bit of ["GOOGL · Call", "287.5 Call · exp Nov 30 · 3 contracts", "Nov 30, 9:43 → 1:51 ET", "Bought 0.35 · sold 2.45 · fees $0.30", "+$629.70", "+600%"]) {
         assert.ok(googl.includes(bit), `${bit} in ${googl}`);
       }
-      assert.equal(app.writes.length, 1, "the P&L card only reads");
+      // Margin is the default; a tap on Cash sends {mode: "cash"} and Cash stays pressed after the re-read.
+      assert.equal(await section.locator(tid("wb-mode-margin")).getAttribute("aria-pressed"), "true");
+      // The chosen account is marked (his "It choose margin ... why I see cash", 2026-12-02).
+      const order = () => section.locator(".wb-cards > .wb-card").evaluateAll((els) => els.map((el) => el.dataset.testid));
+      assert.deepEqual(await order(), ["wb-account-margin"]);
+      assert.equal(await section.locator(tid("wb-target")).count(), 1);
+      assert.equal((await text(section.locator(`${tid("wb-account-margin")} ${tid("wb-target")}`))), "Chart trades go here");
+      await section.locator(tid("wb-mode-cash")).click();
+      await page.waitForFunction((sel) => document.querySelector(sel)?.getAttribute("aria-pressed") === "true",
+        `${SECTION} ${tid("wb-mode-cash")}`, { timeout: 15_000 });
+      const sent = app.writes.filter((w) => w.path === "/api/momx-scanner/ticker-trader/webull-mode");
+      assert.equal(sent.length, 1);
+      assert.deepEqual(JSON.parse(sent[0].body), { mode: "cash" });
+      await page.waitForTimeout(600);
+      assert.equal(await section.locator(tid("wb-mode-cash")).getAttribute("aria-pressed"), "true");
+      assert.equal(await section.locator(tid("wb-mode-margin")).getAttribute("aria-pressed"), "false");
+      // Cash is chosen and first; Margin still shows, after it, because its NVDA trade is still live (never hidden).
+      assert.deepEqual(await order(), ["wb-account-cash", "wb-account-margin"]);
+      assert.equal(await section.locator(`${tid("wb-account-cash")} ${tid("wb-target")}`).count(), 1);
+      assert.equal(await section.locator(tid("wb-target")).count(), 1);
+      assert.equal(await section.locator(tid("wb-order")).count(), 4);
+      // ... and the P&L card is Cash's now (nothing closed there yet)
+      assert.equal(await text(pnl.locator(tid("wb-pnl-title"))), "CASH P&L");
+      assert.equal(await text(pnl.locator(tid("wb-pnl-money"))), "$0.00");
+      assert.equal(app.writes.length, 1, "the switch tap is the only write");
+
 
       assert.equal(await overflowsSideways(page), false);
       assert.deepEqual(app.pageErrors, []);
@@ -200,7 +204,7 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       const section = page.locator(SECTION);
       await section.locator(tid("wb-account-margin")).waitFor({ timeout: 60_000 });
       assert.ok((await text(section.locator(tid("wb-account-margin")))).includes("$5,062.66"));
-      assert.ok((await text(section.locator(tid("wb-account-cash")))).includes("$2,010.58"));
+      assert.equal(await section.locator(tid("wb-account-cash")).count(), 0, "Margin chosen: no Cash box");
       const words = await text(root);
       for (const gone of ["Paper 3", "Paper 5", "Rules bot", "AI bot", "Journal", "Learned", "Scorecard"]) {
         assert.ok(!words.includes(gone), `the Bot page still says ${gone}`);

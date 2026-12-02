@@ -4,7 +4,7 @@
 // (the engine's `journal`), so his own Webull trades are in it too. Words and numbers: webullPnl.js.
 import { useState } from "react";
 import {
-  PNL_DEFAULT_RANGE, PNL_RANGES, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlTradeDays, shiftMonth,
+  PNL_DEFAULT_RANGE, PNL_RANGES, pnlAccountChoices, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlTradeDays, shiftMonth,
 } from "./webullPnl.js";
 
 const ACCOUNTS = [["cash", "Cash"], ["margin", "Margin"]];
@@ -95,7 +95,8 @@ export default function WebullPnl({ view, mode, today }) {
   const [picked, setPicked] = useState(null);
   const [range, setRange] = useState(PNL_DEFAULT_RANGE);
   const journal = view?.journal;
-  const key = picked || pnlAccountKey(mode);
+  const choices = pnlAccountChoices(mode);
+  const key = picked && choices.includes(picked) ? picked : pnlAccountKey(mode);
   const acct = journal?.accounts?.[key];
   const value = (Array.isArray(view?.accounts) ? view.accounts : []).find((a) => a.key === key)?.value;
   const overview = pnlOverview(acct, range, today, value);
@@ -104,13 +105,15 @@ export default function WebullPnl({ view, mode, today }) {
   const readYet = !!acct?.readThrough;
   return (
     <div className="tt-card wb-pnl" data-testid="wb-pnl">
-      <div className="tt-card-head"><h4>P&amp;L</h4>{acct?.since ? <span className="tt-dim">since {acct.since}</span> : null}</div>
+      <div className="tt-card-head"><h4 data-testid="wb-pnl-title">{choices.length > 1 ? "P&L" : `${key.toUpperCase()} P&L`}</h4>{acct?.since ? <span className="tt-dim">since {acct.since}</span> : null}</div>
       <div className="wb-pnl-switches">
-        <div className="bh-seg" role="group" aria-label="P&L account">
-          {ACCOUNTS.map(([k, label]) => (
-            <button type="button" key={k} data-testid={`wb-pnl-acct-${k}`} aria-pressed={key === k} onClick={() => setPicked(k)}>{label}</button>
-          ))}
-        </div>
+        {choices.length > 1 ? (
+          <div className="bh-seg" role="group" aria-label="P&L account">
+            {ACCOUNTS.map(([k, label]) => (
+              <button type="button" key={k} data-testid={`wb-pnl-acct-${k}`} aria-pressed={key === k} onClick={() => setPicked(k)}>{label}</button>
+            ))}
+          </div>
+        ) : null}
         <div className="bh-seg wb-pnl-ranges" role="group" aria-label="P&L range">
           {PNL_RANGES.map(([k, label]) => (
             <button type="button" key={k} data-testid={`wb-pnl-range-${k}`} aria-pressed={range === k} onClick={() => setRange(k)}>{label}</button>

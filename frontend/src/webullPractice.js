@@ -245,14 +245,27 @@ export function unsoldBanner(view, now = new Date()) {
   return `${lead} ${rows.join(" ")}`;
 }
 
-// 2026-12-02 (his "It choose margin account but why I see cash account details?"): both cards stay, but the account
-// the switch sends chart trades to comes first, marked with this tag. Off marks none.
+// 2026-12-02 (his "It choose margin account but why I see cash account details?", asked twice): Cash or Margin shows
+// only that account (its box, its orders, its P&L); Both and Off show both. The chosen account is marked with this tag.
 export const TARGET_TEXT = "Chart trades go here";
 
-/** The cards in showing order: [{account, target}]. Targets first, otherwise Webull's order. */
-export function tradeCards(accounts, mode) {
+/** The account keys to show: the chosen one (Cash / Margin), plus any account with a live chart trade or something
+ *  unsold, so a live trade is never hidden. Both, Off, or a chosen account that is not on the keys: all of them. */
+export function shownAccounts(accounts, mode, view) {
   const list = Array.isArray(accounts) ? accounts : [];
+  const all = new Set(list.map((a) => a?.key));
+  if ((mode !== "cash" && mode !== "margin") || !all.has(mode)) return all;
+  const shown = new Set([mode]);
+  for (const leg of Array.isArray(view?.legs) ? view.legs : []) if (ACTIVE.has(leg?.status) && all.has(leg.account)) shown.add(leg.account);
+  for (const row of Array.isArray(view?.unsold) ? view.unsold : []) if (all.has(row?.account)) shown.add(row.account);
+  return shown;
+}
+
+/** The cards in showing order: [{account, target}], only the shown accounts. Targets first, otherwise Webull's order. */
+export function tradeCards(accounts, mode, view) {
+  const list = Array.isArray(accounts) ? accounts : [];
+  const shown = shownAccounts(list, mode, view);
   const isTarget = (a) => mode === "both" ? a.key === "cash" || a.key === "margin" : a.key === mode;
-  const cards = list.map((account) => ({ account, target: isTarget(account) }));
+  const cards = list.filter((a) => shown.has(a?.key)).map((account) => ({ account, target: isTarget(account) }));
   return [...cards.filter((c) => c.target), ...cards.filter((c) => !c.target)];
 }

@@ -185,6 +185,12 @@ export function pnlTradeDays(acct, range, today) {
   });
 }
 
+/** The accounts the P&L card can show (2026-12-02, "In margin why I see cash account details?"): the chosen one
+ *  only for Cash / Margin; either for Both / Off. */
+export function pnlAccountChoices(mode) {
+  return mode === "cash" || mode === "margin" ? [mode] : ["cash", "margin"];
+}
+
 /** Which account the journal opens on: the one chart trades go to (Margin for Both / Off). */
 export function pnlAccountKey(mode) {
   return mode === "cash" ? "cash" : "margin";

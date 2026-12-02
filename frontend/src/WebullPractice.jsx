@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   NO_KEYS_TEXT, WEBULL_DEFAULT_MODE, WEBULL_MODES, WEBULL_MODE_URL, WEBULL_STOP_URL, WEBULL_URL, accountTiles, asOfText, legRows,
-  modeFailText, orderRows, TARGET_TEXT, tradeCards, stopFailText, positionRows, readFailText, unsoldBanner, webullPollMs,
+  modeFailText, orderRows, TARGET_TEXT, tradeCards, shownAccounts, stopFailText, positionRows, readFailText, unsoldBanner, webullPollMs,
 } from "./webullPractice.js";
 import WebullPnl from "./WebullPnl.jsx";
 import "./tickerTrader.css";   // 2026-12-02: the same boxes as the Ticker trader page
@@ -122,7 +122,9 @@ export default function WebullPractice() {
   const banner = unsoldBanner(view);
   const legs = legRows(view);
   const accounts = Array.isArray(view?.accounts) ? view.accounts : [];
-  const orders = accounts.flatMap((a) => orderRows(a).map((o) => ({ ...o, key: `${a.key}-${o.key}`, account: a.name })));
+  const shown = shownAccounts(accounts, mode, view);   // 2026-12-02: Cash / Margin shows only that account
+  const orders = accounts.filter((a) => shown.has(a.key))
+    .flatMap((a) => orderRows(a).map((o) => ({ ...o, key: `${a.key}-${o.key}`, account: a.name })));
   const noKeys = view && view.keysSet === false;
   const otherError = view && view.keysSet !== false && typeof view.error === "string" && view.error ? view.error : "";
 
@@ -188,7 +190,7 @@ export default function WebullPractice() {
         <>
           {otherError ? <p className="wb-note" data-testid="wb-error">{otherError}</p> : null}
           <div className="wb-cards">
-            {tradeCards(accounts, mode).map(({ account: a, target }) => <AccountCard key={a.key} account={a} target={target} />)}
+            {tradeCards(accounts, mode, view).map(({ account: a, target }) => <AccountCard key={a.key} account={a} target={target} />)}
           </div>
         </>
       )}

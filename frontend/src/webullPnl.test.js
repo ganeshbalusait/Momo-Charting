@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  PNL_RANGES, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlTradeDays, rangeStart, shiftMonth,
+  PNL_RANGES, pnlAccountChoices, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlTradeDays, rangeStart, shiftMonth,
 } from "./webullPnl.js";
 
 const day = (d, pl, byTicker, byClass = { options: pl }, fees = 0.3) => ({ day: d, pl, fees, byTicker, byClass });
@@ -119,6 +119,13 @@ test("trades by day: newest first, Webull's contract, times, money and how it en
   assert.equal(expired.when, "Nov 25, 9:31 ET · expired");
   assert.equal(expired.reason, "Bought 0.83 · expired worthless · fees $0.14");
   assert.equal(expired.tone, "is-down");
+});
+
+test("Cash or Margin chosen: the P&L is that account only; Both and Off can pick either", () => {
+  assert.deepEqual(pnlAccountChoices("cash"), ["cash"]);
+  assert.deepEqual(pnlAccountChoices("margin"), ["margin"]);
+  assert.deepEqual(pnlAccountChoices("both"), ["cash", "margin"]);
+  assert.deepEqual(pnlAccountChoices("off"), ["cash", "margin"]);
 });
 
 test("the journal opens on the account chart trades go to", () => {

@@ -213,19 +213,27 @@ test("Stop names every account the entry went to", () => {
   assert.equal(legRows(otherEnded)[0].stopLabel, "Stop");
 });
 
-// 2026-12-02 (his "It choose margin account but why I see cash account details?"): both cards stay (he asked for both
-// accounts in sync), but the account the switch sends chart trades to comes first and says so.
-test("the account chart trades go to comes first and is marked; Off marks none and keeps Webull's order", async () => {
-  const { tradeCards, TARGET_TEXT } = await import("./webullPractice.js");
+// 2026-12-02 (his "It choose margin account but why I see cash account details?", asked twice): Cash or Margin
+// shows only that account; Both and Off show both. An account with a live chart trade still shows, so it can be
+// watched and stopped. If the chosen account is not on the keys at all, nothing is hidden.
+test("only the chosen account shows; Both and Off show both; a live trade keeps its account on screen", async () => {
+  const { tradeCards, shownAccounts, TARGET_TEXT } = await import("./webullPractice.js");
   const cash = { key: "cash", name: "Cash" };
   const margin = { key: "margin", name: "Margin" };
   const keys = (cards) => cards.map((c) => `${c.account.key}:${c.target ? "target" : "-"}`);
   assert.equal(TARGET_TEXT, "Chart trades go here");
-  assert.deepEqual(keys(tradeCards([cash, margin], "margin")), ["margin:target", "cash:-"]);
-  assert.deepEqual(keys(tradeCards([cash, margin], "cash")), ["cash:target", "margin:-"]);
+  assert.deepEqual(keys(tradeCards([cash, margin], "margin")), ["margin:target"]);
+  assert.deepEqual(keys(tradeCards([cash, margin], "cash")), ["cash:target"]);
   assert.deepEqual(keys(tradeCards([cash, margin], "both")), ["cash:target", "margin:target"]);
   assert.deepEqual(keys(tradeCards([cash, margin], "off")), ["cash:-", "margin:-"]);
   assert.deepEqual(keys(tradeCards([cash, margin], "nonsense")), ["cash:-", "margin:-"]);
   assert.deepEqual(keys(tradeCards([margin], "cash")), ["margin:-"]);
   assert.deepEqual(tradeCards(null, "margin"), []);
+  // a Cash trade still open after the switch moved to Margin: Cash stays, after Margin
+  const live = { legs: [{ account: "cash", status: "open" }, { account: "margin", status: "closed" }] };
+  assert.deepEqual(keys(tradeCards([cash, margin], "margin", live)), ["margin:target", "cash:-"]);
+  assert.deepEqual(keys(tradeCards([cash, margin], "margin", { legs: [{ account: "cash", status: "closed" }] })), ["margin:target"]);
+  assert.deepEqual(keys(tradeCards([cash, margin], "margin", { unsold: [{ account: "cash", held: 1 }] })), ["margin:target", "cash:-"]);
+  assert.deepEqual([...shownAccounts([cash, margin], "margin", live)].sort(), ["cash", "margin"]);
+  assert.deepEqual([...shownAccounts([cash, margin], "margin", {})], ["margin"]);
 });
