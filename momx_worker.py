@@ -941,8 +941,10 @@ class Handler(BaseHTTPRequestHandler):
                                     "price": _tt_chart.get("limit"), "qty": _tt_chart.get("qty"),
                                     "stopStock": _tt_chart.get("stopStock")})
                             except Exception as exc:  # noqa: BLE001 - the simulated trade stands regardless
+                                print(f"[webull-paper] open_trade failed: {type(exc).__name__}: {exc}", flush=True)
                                 _wb_out = {"mode": None, "accounts": [],
-                                           "error": f"Webull practice could not take it: {type(exc).__name__}"}
+                                           "error": "Webull practice could not take this trade. "
+                                                    "The Ticker trader has it."}
                         self._json(HTTPStatus.OK, {"ok": True, "run": _tt_run, "account": _tt.account(),
                                                    "webull": _wb_out})
                         return
@@ -953,14 +955,13 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         _tt_run = getattr(_tt, _tt_action)(body.get("id"))
                     if _tt_action == "stop" and _wb is not None:
-                        # Stop on a chart Entry run also stops its Webull practice trade: the engine's next
-                        # pass cancels the open buy and sells what Webull holds.
-                        _tt_chart = _tt.chart_run(body.get("id"))
-                        if _tt_chart and _tt_chart.get("entryId"):
-                            try:
-                                _wb.stop_entry(_tt_chart["entryId"])
-                            except Exception as exc:  # noqa: BLE001 - the simulated Stop stands regardless
-                                print(f"[webull-paper] stop not passed on: {type(exc).__name__}: {exc}", flush=True)
+                        # Stop on a Ticker trader run also stops EVERY Webull practice leg of that run (an older
+                        # chart Entry the run no longer points at included): the engine's next pass cancels
+                        # the open buys and sells what Webull holds.
+                        try:
+                            _wb.stop_run(_tt_run.get("id") if isinstance(_tt_run, dict) else body.get("id"))
+                        except Exception as exc:  # noqa: BLE001 - the simulated Stop stands regardless
+                            print(f"[webull-paper] stop not passed on: {type(exc).__name__}: {exc}", flush=True)
                 except ticker_trader.TraderError as exc:
                     self._json(HTTPStatus(exc.status), {"ok": False, "error": exc.message})
                     return

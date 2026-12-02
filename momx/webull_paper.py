@@ -680,11 +680,25 @@ class WebullPaper:
 
     def stop_entry(self, entry_id: Any) -> None:
         """Stop in the app: every leg of that entry cancels its open buy and sells what it holds (chased)."""
+        wanted = str(entry_id)
+        self._stop_where(lambda leg: leg["entryId"] == wanted)
+
+    def stop_run(self, run_id: Any) -> None:
+        """Stop on a Ticker trader run: every active leg of every chart Entry of that run (entry ids are
+        "<run id>-<epoch>"), including an older entry the run no longer points at."""
+        name = str(run_id or "").strip()
+        if not name:
+            return
+        prefix = name + "-"
+        self._stop_where(lambda leg: str(leg["entryId"]).startswith(prefix)
+                         and str(leg["entryId"])[len(prefix):].isdigit())
+
+    def _stop_where(self, match: Callable[[dict], bool]) -> None:
         now = self._clock().astimezone(ET)
         with self._lock:
             hit = False
             for leg in self._legs:
-                if leg["entryId"] == str(entry_id) and _active(leg) and not leg["stopAsked"]:
+                if match(leg) and _active(leg) and not leg["stopAsked"]:
                     leg["stopAsked"] = hit = True
                     self._event(leg, "Stop pressed in the app.", now)
             if hit:

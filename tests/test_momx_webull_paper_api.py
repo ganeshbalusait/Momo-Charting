@@ -278,3 +278,52 @@ def test_viewer_gets_403_on_every_new_route(tmp_path, monkeypatch, world):
     assert worker_gets == [403, 403] and worker_posts == [403, 403]
     assert world.trader.snapshot()["runs"] == [] and world.engine.mode() == "margin"
     assert world.engine.view()["legs"] == []
+
+
+def test_stop_sells_an_older_webull_leg_after_the_sim_closed_and_a_new_entry_replaced_it(tmp_path, monkeypatch, world):
+    """The sim trade closes on its own while Webull still holds the first entry; a second chart Entry replaces
+    the run's chart. Stop must still reach BOTH Webull legs of the run, not just the newest entry."""
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, first = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+            world.work()                                            # first buy goes to Webull Margin
+            world.fake.fill(MARGIN_ID, "BUY", 3, 1.10)
+            world.work()                                            # Webull holds 3
+            world.trader.tick()                                     # the sim buys at 1.10
+            world.quotes["NVDA"] = {"last": 90.0}                   # under the 95 stock stop: the sim sells
+            for _ in range(4):
+                world.now = datetime.fromtimestamp(world.now.timestamp() + 5, ticker_trader.ET)
+                world.trader.tick()
+            sim_after = world.trader.snapshot()["runs"][0]
+            world.quotes["NVDA"] = {"last": 100.0}
+            world.now = datetime.fromtimestamp(world.now.timestamp() + 60, ticker_trader.ET)
+            second_status, second = api.post(ROUTE + "/entry", dict(BODY, price=0.90), headers=ADMIN)
+            world.work()                                            # second buy goes out, unfilled
+            stop_status, _ = api.post(ROUTE + "/stop", {"id": "NVDA-CALL"}, headers=ADMIN)
+            legs_after_stop = {leg["entryId"]: leg for leg in world.engine.view()["legs"]}
+            world.work()                                            # the next pass cancels and sells
+    first_id, second_id = first["run"]["chart"]["entryId"], second["run"]["chart"]["entryId"]
+    assert sim_after["open"] is None and sim_after["trades"][0]["status"] == "closed"     # the sim is out
+    assert second_status == 200 and first_id != second_id and stop_status == 200
+    assert legs_after_stop[first_id]["stopAsked"] is True and legs_after_stop[second_id]["stopAsked"] is True
+    sells = [o for o in world.places(MARGIN_ID) if o["side"] == "SELL"]
+    assert [o["quantity"] for o in sells] == ["3"]                  # the older leg sells what Webull holds
+    second_buy = [o for o in world.places(MARGIN_ID) if o["side"] == "BUY"][1]["client_order_id"]
+    assert ("cancel", MARGIN_ID, second_buy) in world.fake.calls     # the newer leg's open buy is cancelled
+
+
+def test_a_failing_webull_leg_logs_the_cause_and_answers_in_plain_words(tmp_path, monkeypatch, world, capfd):
+    def boom(spec):
+        raise RuntimeError("state.json is locked")
+
+    monkeypatch.setattr(world.engine, "open_trade", boom)
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            status, out = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+    logged = capfd.readouterr().out
+    assert status == 200 and out["run"]["status"] == "waiting"         # the sim trade stands
+    assert out["webull"]["error"] == "Webull practice could not take this trade. The Ticker trader has it."
+    assert "RuntimeError" not in out["webull"]["error"]
+    assert "[webull-paper] open_trade failed: RuntimeError: state.json is locked" in logged

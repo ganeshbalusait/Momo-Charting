@@ -398,22 +398,38 @@ def test_a_contract_with_no_bid_never_reaches_the_engine_so_it_claims_no_reason(
 
 
 def test_the_charts_entry_tap_request_starts_the_trade_through_the_proxy(tmp_path, monkeypatch, trader):
-    """2026-11-30: tapping Entry on the chart sends the request the real frontend module builds from the
-    chart's plan (chartEntryTrade.js entryTradeRequest) to /start; it starts the same simulated run."""
+    """2026-12-01 (popup): Trade in the chart's Entry box sends the request the real frontend module builds
+    (chartEntryTrade.js entryTradeRequest) to its ENTRY_URL. Through the proxy it starts the simulated run for
+    the chart's own contract at his limit, and the Webull practice block comes back. Webull is a fake
+    (FakeWebull); the route only saves the leg and never touches the network."""
     import subprocess
     from pathlib import Path
+    from momx import webull_paper
+    from test_momx_webull_paper import FakeWebull
     module = (Path(__file__).resolve().parents[1] / "frontend" / "src" / "chartEntryTrade.js").as_uri()
-    script = (f"import {{ entryTradeRequest }} from {json.dumps(module)};"
-              "console.log(JSON.stringify(entryTradeRequest('nvda', { side: 'CALL', both: true, show: 'odds' })));")
-    body = json.loads(subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True,
+    result = {"contract": {"symbol": CALL, "bid": 1.0, "ask": 1.1}, "strike": 104, "expiry": "2026-11-20",
+              "side": "CALL", "stopStock": 95}
+    script = (f"import {{ entryTradeRequest, ENTRY_URL }} from {json.dumps(module)};"
+              f"console.log(JSON.stringify({{url: ENTRY_URL, body: entryTradeRequest('nvda', {{ side: 'CALL' }}, "
+              f"{json.dumps(result)}, {{ price: '1.10', qty: 3 }})}}));")
+    made = json.loads(subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True,
                                      check=True, timeout=30).stdout)
+    fake = FakeWebull()
+    engine = webull_paper.WebullPaper(tmp_path / "momx_webull_paper", client=fake, clock=trader._clock)
+    monkeypatch.setattr(webull_paper, "_ENGINES", [engine])
     with running_worker(tmp_path, monkeypatch) as worker:
         worker.as_admin(monkeypatch, email=OWNER)
         with running_api(worker_port=worker.port) as api:
-            status, started = api.post(ROUTE + "/start", body, headers=ADMIN)
-    assert body == {"ticker": "NVDA", "side": "CALL"}
+            status, started = api.post(made["url"], made["body"], headers=ADMIN)
+    assert made["url"] == ROUTE + "/entry"
+    assert made["body"] == {"ticker": "NVDA", "side": "CALL", "contract": CALL, "strike": 104,
+                            "expiry": "2026-11-20", "price": 1.1, "qty": 3, "stopStock": 95}
     assert status == 200 and started["ok"] is True and started["run"]["id"] == "NVDA-CALL"
     assert started["run"]["status"] == "waiting"
+    assert started["run"]["chart"]["contract"] == CALL and started["run"]["chart"]["limit"] == 1.1
+    assert started["webull"] == {"mode": "margin", "accounts": ["Margin"], "error": None}
+    assert fake.calls == []
+    assert [leg["entryId"] for leg in engine.view()["legs"]] == [started["run"]["chart"]["entryId"]]
 
 
 def test_a_ticker_started_later_sorts_on_top_while_it_waits_to_buy(tmp_path, monkeypatch, trader):

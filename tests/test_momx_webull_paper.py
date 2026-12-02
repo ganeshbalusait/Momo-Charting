@@ -1360,3 +1360,38 @@ def test_start_runs_the_loop_thread(tmp_path, monkeypatch):
     engine = wp.start(tmp_path, client=FakeWebull(), clock=clock, quotes_fetch=Quotes(clock))
     assert engine is wp.current()
     assert any(t.name == "momx-webull-paper" and t.daemon and t.is_alive() for t in threading.enumerate())
+
+
+def test_stop_run_stops_every_active_leg_of_that_run_only(tmp_path):
+    """Stop on a Ticker trader run sells every Webull leg of it, even an older entry the run no longer points at.
+    Entry ids are "<run id>-<epoch>"; NVDA-CALL must not catch NVDA-CALLX-... or NVDA-PUT-..."""
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    for entry in ("NVDA-CALL-100", "NVDA-CALL-200", "NVDA-PUT-300", "NVDA-CALLX-400"):
+        eng.open_trade(dict(SPEC, entryId=entry))
+    eng.work()
+    eng.stop_run("NVDA-CALL")
+    eng.stop_run("NVDA-CALL")                     # a second Stop adds nothing
+    stopped = {l["entryId"]: l["stopAsked"] for l in eng.view()["legs"]}
+    assert stopped == {"NVDA-CALL-100": True, "NVDA-CALL-200": True, "NVDA-PUT-300": False, "NVDA-CALLX-400": False}
+    for leg in eng.view()["legs"]:
+        assert texts(leg).count("Stop pressed in the app.") == (1 if leg["stopAsked"] else 0)
+    eng.stop_run("")                              # no run id stops nothing
+    eng.stop_run(None)
+    assert sum(l["stopAsked"] for l in eng.view()["legs"]) == 2
+
+
+def test_stop_run_sells_an_older_leg_that_is_still_held(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(dict(SPEC, entryId="NVDA-CALL-100"))
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+    tick(eng, clock)
+    eng.open_trade(dict(SPEC, entryId="NVDA-CALL-200"))   # a newer entry replaced the run's chart
+    tick(eng, clock)
+    quotes.bid = 1.10
+    eng.stop_run("NVDA-CALL")
+    tick(eng, clock)
+    sells = fake.placed(MARGIN_ID, "SELL")
+    assert [o["quantity"] for o in sells] == ["3"]          # the held older leg sells all 3
+    legs = {l["entryId"]: l for l in eng.view()["legs"]}
+    assert legs["NVDA-CALL-200"]["stopAsked"] is True
