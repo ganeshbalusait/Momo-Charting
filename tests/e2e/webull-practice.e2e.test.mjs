@@ -223,7 +223,7 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.equal(await text(pnl.locator(tid("wb-cal-month"))), "December 2026");
       assert.equal(await pnl.locator(tid("wb-cal-this")).isDisabled(), true);
       assert.equal(await pnl.locator(tid("wb-cal-next")).isDisabled(), true);
-      assert.equal(await text(pnl.locator(tid("wb-cal-total"))), "Month: −$12 · 1 day traded");
+      assert.equal(await text(pnl.locator(tid("wb-cal-total"))), "Month: −$12 · 1 day traded · 1 trade");
       // under the calendar, the Ticker trader's tables over the chosen range (All) (his "I want CALL VS PUT, TIME OF
       // DAY BOUGHT (ET), HOLD TIME, BY TICKER", 2026-12-02)
       const rows = async (key) => (await pnl.locator(`${tid(`wb-breakdown-${key}`)} .tj-tr:not(.is-head)`).allInnerTexts())
