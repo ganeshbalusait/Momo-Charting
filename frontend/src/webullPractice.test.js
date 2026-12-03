@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 
 import {
   WEBULL_STOP_URL, canStopLeg, stopFailText,
-  WEBULL_MODES, WEBULL_MODE_URL, WEBULL_URL, accountTiles, asOfText, legRows, modeFailText, orderRows, positionRows,
+  WEBULL_MODES, WEBULL_MODE_URL, WEBULL_URL, accountSummary, asOfText, legRows, modeFailText, orderRows, positionTable,
   readFailText, unsoldBanner, webullMoney, webullPollMs, webullSigned,
 } from "./webullPractice.js";
 
@@ -64,26 +64,40 @@ test("reads every 3 s while a Webull trade is open, else every 10 s", () => {
   assert.equal(webullPollMs(null), 10000);
 });
 
-test("account tiles mirror Webull's own numbers", () => {
-  const tiles = accountTiles(VIEW.accounts[1]);
-  assert.deepEqual(tiles.map((t) => t.label), ["Account value", "Cash", "Buying power", "Today P&L", "Open P&L"]);
-  assert.deepEqual(tiles.map((t) => t.value), ["$5,062.66", "$3,802.10", "$7,604.20", "+$66.00", "+$24.00"]);
-  assert.deepEqual(tiles.map((t) => t.tone), ["", "", "", "is-up", "is-up"]);
-  assert.equal(accountTiles(VIEW.accounts[0])[3].tone, "is-down");
-  assert.deepEqual(accountTiles({ key: "cash", name: "Cash" }).map((t) => t.value), ["–", "–", "–", "–", "–"]);
+test("account box mirrors Webull's Assets page (2026-12-02, \"I want like this position in our app\")", () => {
+  // his Webull screenshot: $5,076.02, Day's P&L +13.36 +0.26%, Open P&L +13.50 +13.24%, Market Value 115.50
+  const s = accountSummary({ value: 5076.02, cash: 4960.52, buyingPower: 4960.52, dayPl: 13.36, openPl: 13.5, marketValue: 115.5,
+    intradayBp: 19842.08, overnightBp: 9921.04 });
+  assert.deepEqual([s.value, s.dayPl, s.dayPct, s.dayTone], ["$5,076.02", "+13.36", "+0.26%", "is-up"]);
+  assert.deepEqual([s.openPl, s.openPct, s.openTone, s.marketValue], ["+13.50", "+13.24%", "is-up", "115.50"]);
+  assert.deepEqual(s.bp.map((t) => [t.label, t.value]),
+    [["Cash Balance", "4,960.52"], ["Intraday BP", "19,842.08"], ["Overnight BP", "9,921.04"], ["Options BP", "4,960.52"]]);
+  // a Cash account has no intraday / overnight buying power; a loss reads with a minus; nothing read yet reads as dashes
+  const cash = accountSummary({ value: 2010.58, cash: 2010.58, buyingPower: 2010.58, dayPl: -12, openPl: 0, marketValue: 0 });
+  assert.deepEqual(cash.bp.map((t) => t.label), ["Cash Balance", "Options BP"]);
+  assert.deepEqual([cash.dayPl, cash.dayPct, cash.dayTone, cash.openPl, cash.openPct], ["−12.00", "−0.59%", "is-down", "0.00", ""]);
+  const none = accountSummary({});
+  assert.deepEqual([none.value, none.dayPl, none.dayPct, none.marketValue], ["–", "–", "", "–"]);
 });
 
-test("positions read as contracts, with Placed in Webull for his own", () => {
-  const rows = positionRows(VIEW.accounts[1]);
-  assert.equal(rows.length, 2);
-  assert.equal(rows[0].title, "NVDA 104 Call");
-  assert.equal(rows[0].sub, "2 held · cost $1.20");
-  assert.equal(rows[0].pl, "+$24.00");
-  assert.equal(rows[0].tone, "is-up");
-  assert.equal(rows[0].placedInWebull, false);
-  assert.equal(rows[1].title, "AAPL 230 Put");
+test("My Positions: Webull's table columns, Placed in Webull for his own", () => {
+  // his screenshot: NVDA $155 / 02 Dec 26 (W) Call 100 · 112.50 / 3 · +10.50 +10.29% · 0.38 / $0.34 · +10.36 +10.14%
+  const [nvda] = positionTable({ positions: [{ symbol: "NVDA261202C00155000", qty: 3, cost: 0.34, value: 112.5, pl: 10.5, plPct: 10.29,
+    last: 0.375, dayPl: 10.36, ours: true }] }, "2026-12-02");
+  assert.deepEqual([nvda.title, nvda.sub, nvda.expiresToday], ["NVDA $155", "02 Dec 26 (W) Call 100", true]);
+  assert.deepEqual([nvda.value, nvda.qty, nvda.openPl, nvda.openPct, nvda.openTone], ["112.50", "3", "+10.50", "+10.29%", "is-up"]);
+  assert.deepEqual([nvda.last, nvda.avg, nvda.dayPl, nvda.dayPct, nvda.dayTone], ["0.375", "$0.34", "+10.36", "+10.14%", "is-up"]);
+  assert.equal(nvda.placedInWebull, false);
+  const rows = positionTable(VIEW.accounts[1], "2026-12-01");
+  assert.deepEqual(rows.map((r) => [r.title, r.sub, r.expiresToday]),
+    [["NVDA $104", "05 Dec 26 (W) Call 100", false], ["AAPL $230", "05 Dec 26 (W) Put 100", false]]);
+  // no Webull % sent: worked out from P&L and market value; no day's P&L: a dash
+  assert.deepEqual([rows[0].openPct, rows[0].dayPl, rows[0].dayPct, rows[0].last], ["+10.00%", "–", "", "–"]);
   assert.equal(rows[1].placedInWebull, true);
-  assert.deepEqual(positionRows({}), []);
+  // the third Friday is a monthly expiry (no W); shares are shares
+  assert.equal(positionTable({ positions: [{ symbol: "SPY261218P00600000", qty: 1 }] })[0].sub, "18 Dec 26 Put 100");
+  assert.deepEqual(positionTable({ positions: [{ symbol: "TSLA", qty: 10, cost: 400 }] }).map((r) => [r.title, r.sub, r.avg]), [["TSLA", "Shares", "$400.00"]]);
+  assert.deepEqual(positionTable({}), []);
 });
 
 test("today's orders: open ones once, newest first, his own marked Placed in Webull", () => {

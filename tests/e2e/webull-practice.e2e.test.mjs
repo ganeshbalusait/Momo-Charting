@@ -26,8 +26,9 @@ function view(mode) {
       { key: "cash", name: "Cash", idTail: "7781", value: 2010.58, cash: 2010.58, buyingPower: 2010.58, dayPl: -12, openPl: 0,
         positions: [], openOrders: [], todayOrders: [order("app-c-1", "BUY", 2, 1.2, "CANCELLED")], error: null, asOf: "2026-12-01T15:58:20-05:00" },
       { key: "margin", name: "Margin", idTail: "4410", value: 5062.66, cash: 3802.1, buyingPower: 7604.2, dayPl: 66, openPl: 24,
+        marketValue: 304, intradayBp: 15208.4, overnightBp: 7604.2,
         positions: [
-          { symbol: "NVDA261205C00104000", qty: 2, cost: 1.2, value: 264, pl: 24, ours: true },
+          { symbol: "NVDA261205C00104000", qty: 2, cost: 1.2, value: 264, pl: 24, plPct: 10, last: 1.32, dayPl: 20, ours: true },
           { symbol: "AAPL261205P00230000", qty: 1, cost: 0.5, value: 40, pl: -10, ours: false, label: "Placed in Webull" },
         ],
         openOrders: [order("app-m-2", "SELL", 2, 1.45, "SUBMITTED")],
@@ -103,6 +104,32 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.ok((await text(section.locator(tid("wb-account-margin")))).includes("$5,062.66"));
       assert.equal(await section.locator(tid("wb-account-cash")).count(), 0);
       assert.ok((await text(section.locator(tid("wb-account-margin")))).includes("as of 3:58:20 PM"));
+      // laid out like Webull's Assets page (his "I want like this position in our app", 2026-12-02)
+      const margin = section.locator(tid("wb-account-margin"));
+      assert.equal(await text(margin.locator(tid("wb-nav"))), "$5,062.66");
+      assert.equal(await text(margin.locator(tid("wb-day-pl"))), "Day's P&L +66.00 +1.32%");
+      assert.equal(await text(margin.locator(tid("wb-open-pl"))), "Open P&L +24.00 +8.57%");
+      assert.equal(await text(margin.locator(tid("wb-market-value"))), "Market Value 304.00");
+      assert.deepEqual(await margin.locator(".wb-stat[data-tile]").allInnerTexts().then((l) => l.map((t) => t.replace(/\s+/g, " ").trim())),
+        ["Cash Balance 3,802.10", "Intraday BP 15,208.40", "Overnight BP 7,604.20", "Options BP 7,604.20"]);
+      assert.equal(await text(margin.locator(tid("wb-pos-head"))), "My Positions (2)");
+      assert.deepEqual(await margin.locator(".wb-pos-row.is-head span").allInnerTexts(),
+        ["Symbol", "Mkt Value/Qty", "Open P&L", "Last/Avg Price", "Day's P&L"]);
+      const pos = margin.locator(tid("wb-position"));
+      assert.equal(await text(pos.nth(0)), "NVDA $104 05 Dec 26 (W) Call 100 264.00 2 +24.00 +10.00% 1.32 $1.20 +20.00 +8.20%");
+      assert.ok((await text(pos.nth(1))).startsWith("AAPL $230 05 Dec 26 (W) Put 100 Placed in Webull 40.00 1 −10.00"));
+      // on a phone the table scrolls inside its box (as in Webull) with the symbol column held in place; the page never does
+      if (viewport) {
+        const scroller = margin.locator(".wb-pos-scroll");
+        assert.ok(await scroller.evaluate((el) => el.scrollWidth > el.clientWidth), "the positions table scrolls sideways on a phone");
+        const before = await pos.nth(0).locator(".wb-pos-sym").boundingBox();
+        await scroller.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+        const after = await pos.nth(0).locator(".wb-pos-sym").boundingBox();
+        assert.equal(Math.round(after.x), Math.round(before.x), "the symbol column stays put");
+        assert.ok(await pos.nth(0).locator("span[role='cell']").last().isVisible());
+        await scroller.evaluate((el) => { el.scrollLeft = 0; });
+        assert.equal(await overflowsSideways(page), false);
+      }
 
       // The red banner, above the switch.
       const banner = section.locator(tid("wb-unsold"));

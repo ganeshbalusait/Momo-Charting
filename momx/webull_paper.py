@@ -107,7 +107,7 @@ def _row_symbol(row: Mapping) -> str:
     for part in (row, leg):
         built = _occ(_first(part, "symbol", "underlying_symbol") or _first(row, "symbol", "underlying_symbol"),
                      _first(part, "option_expire_date", "expiry"), _first(part, "option_type"),
-                     _first(part, "strike_price", "strike"))
+                     _first(part, "strike_price", "strike", "option_exercise_price"))   # positions say option_exercise_price
         if built:
             return built
     return webull_symbol(_first(row, "symbol") or instrument.get("symbol") or leg.get("symbol"))
@@ -154,7 +154,8 @@ def option_order(leg: Mapping, kind: str, qty: int, price: float, order_id: str)
 # ---- reply readers --------------------------------------------------------------------------------
 
 def read_balance(doc: Any) -> dict:
-    """Account balance -> {value, cash, buyingPower, dayPl, openPl} (keys checked on the sandbox, 2026-12-01)."""
+    """Account balance -> {value, cash, buyingPower (options), dayPl, openPl, marketValue, intradayBp, overnightBp}
+    (keys checked on the sandbox, 2026-12-01; the last three for the Webull-style box, 2026-12-02)."""
     row = doc if isinstance(doc, Mapping) else {}
     assets = row.get("account_currency_assets")
     first = assets[0] if isinstance(assets, list) and assets and isinstance(assets[0], Mapping) else {}
@@ -162,11 +163,15 @@ def read_balance(doc: Any) -> dict:
             "cash": _num(row.get("total_cash_balance")),
             "buyingPower": _num(_first(first, "option_buying_power", "buying_power")),
             "dayPl": _num(row.get("total_day_profit_loss")),
-            "openPl": _num(row.get("total_unrealized_profit_loss"))}
+            "openPl": _num(row.get("total_unrealized_profit_loss")),
+            "marketValue": _num(_first(row, "total_market_value", "market_value")),
+            "intradayBp": _num(_first(first, "day_buying_power")),
+            "overnightBp": _num(_first(first, "overnight_buying_power"))}
 
 
 def read_positions(doc: Any) -> list[dict]:
-    """Positions -> [{symbol, qty, cost, value, pl}]; rows without a symbol and a quantity are skipped."""
+    """Positions -> [{symbol, qty, cost, value, pl, last, plPct, dayPl}]; rows without a symbol and a quantity are
+    skipped. last / plPct / dayPl (2026-12-02) are Webull's last price, open P&L % and day's P&L for the positions table."""
     out = []
     for row in _rows(doc):
         if not isinstance(row, Mapping):
@@ -174,10 +179,16 @@ def read_positions(doc: Any) -> list[dict]:
         symbol, qty = _row_symbol(row), _int(_first(row, "quantity", "qty", "position"))
         if not symbol or qty is None:
             continue
+        legs = row.get("legs")
+        leg = legs[0] if isinstance(legs, list) and legs and isinstance(legs[0], Mapping) else {}
+        rate = _num(_first(row, "unrealized_profit_loss_rate"))
         out.append({"symbol": symbol, "qty": qty,
                     "cost": _num(_first(row, "cost_price", "avg_cost", "average_price", "cost")),
                     "value": _num(_first(row, "market_value", "value")),
-                    "pl": _num(_first(row, "unrealized_profit_loss", "unrealized_pl", "profit_loss"))})
+                    "pl": _num(_first(row, "unrealized_profit_loss", "unrealized_pl", "profit_loss")),
+                    "last": _num(_first(row, "last_price")) if _num(_first(row, "last_price")) is not None else _num(_first(leg, "last_price")),
+                    "plPct": round(rate * 100, 2) if rate is not None else None,
+                    "dayPl": _num(_first(row, "day_profit_loss")) if _num(_first(row, "day_profit_loss")) is not None else _num(_first(leg, "day_profit_loss"))})
     return out
 
 

@@ -15,12 +15,33 @@
 .bh .wb-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .bh .wb-card-head h3 { font-size: 16px; font-weight: 700; }
 .bh .wb-tail { font-weight: 500; }
-.bh .wb-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.bh .wb-tile { background: var(--bh-well); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.bh .wb-tile.is-main { grid-column: 1 / -1; }
-.bh .wb-tile.is-main b { font-size: 24px; }
-.bh .wb-tile-label { font-size: 12px; color: var(--bh-mute); }
-.bh .wb-tile b { font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }
+/* 2026-12-02 (his "I want like this position in our app"): the account box as Webull's Assets page. */
+.bh .wb-assets { display: flex; flex-direction: column; gap: 2px; }
+.bh .wb-k { font-size: 13px; color: var(--tt-dim); }
+.bh .wb-nav { font-size: 30px; font-weight: 700; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.bh .wb-daypl { font-size: 14px; color: var(--tt-soft); }
+.bh .wb-daypl b { font-weight: 600; margin-left: 6px; }
+.bh .wb-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 10px; }
+.bh .wb-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.bh .wb-stat b { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.bh .wb-stat.is-wide { grid-column: span 2; }
+.bh .wb-stat.is-end, .bh .wb-stat:nth-child(3n + 2):not(.is-end) { text-align: right; }
+.bh .wb-pos-head { margin: 4px 0 0; font-size: 17px; font-weight: 700; }
+.bh .wb-pos-scroll { overflow-x: auto; margin: 0 -4px; padding: 0 4px; }
+.bh .wb-pos { display: grid; min-width: 560px; }
+.bh .wb-pos-row { display: grid; grid-template-columns: minmax(150px, 1.6fr) repeat(4, minmax(0, 1fr)); gap: 10px; align-items: center;
+  padding: 10px 0; border-top: 1px solid var(--tt-line); font-variant-numeric: tabular-nums; }
+.bh .wb-pos-row.is-head { border-top: 0; padding: 4px 0; font-size: 12px; color: var(--tt-dim); }
+.bh .wb-pos-row.is-head span:first-child { color: var(--tt-cyan); }
+.bh .wb-pos-row > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; text-align: right; }
+.bh .wb-pos-row > span:first-child { text-align: left; align-items: flex-start; }
+.bh .wb-pos-row b { font-size: 15px; font-weight: 600; white-space: nowrap; }
+.bh .wb-pos-row small { font-size: 13px; color: var(--tt-soft); white-space: nowrap; }
+.bh .wb-pos-row > span.is-up small { color: var(--tt-up); }
+.bh .wb-pos-row > span.is-down small { color: var(--tt-down); }
+.bh .wb-pos-sym { position: sticky; left: 0; background: var(--tt-card); z-index: 1; }
+.bh .wb-pos-sym small { color: var(--tt-dim); }
+.bh .wb-pos-exp { color: var(--tt-dim); font-weight: 400; }
 
 .bh .wb-list { display: flex; flex-direction: column; }
 .bh .wb-line { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--bh-line); min-width: 0; }
@@ -50,9 +71,6 @@
 .wb.tt { display: flex; flex-direction: column; gap: 14px; }
 .wb.tt > * { max-width: none; }
 .wb .wb-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
-.wb .wb-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.wb .wb-tile.is-main { grid-column: 1 / -1; }
-.wb .wb-tile.is-main b { font-size: 26px; }
 .wb .wb-tail { font-weight: 500; letter-spacing: 0; }
 .wb .wb-day { display: flex; flex-direction: column; gap: 8px; }
 .wb .wb-day-head { margin: 6px 0 0; font-size: 15px; font-weight: 600; color: var(--tt-soft); }

@@ -93,26 +93,56 @@ export function modeFailText(status, body) {
   return "The switch did not save. Try again.";
 }
 
-/** Account value, Cash, Buying power, Today P&L, Open P&L: Webull's own numbers. */
-export function accountTiles(account) {
+// ---- The account box, laid out like Webull's Assets page (2026-12-02, his "I want like this position in our app").
+// Numbers are Webull's own; percents are worked out the way Webull shows them (P&L over what it stood on before it).
+const plain = (value) => { const n = num(value); return n === null ? "–" : (Math.round(n * 100) < 0 ? "−" : "") + cents(n); };
+const signed = (value) => { const n = num(value); if (n === null) return "–"; const c = Math.round(n * 100); return (c > 0 ? "+" : c < 0 ? "−" : "") + cents(n); };
+const pctOf = (pct) => { const n = num(pct); if (n === null) return ""; const c = Math.round(n * 100); return (c > 0 ? "+" : c < 0 ? "−" : "") + Math.abs(n).toFixed(2) + "%"; };
+const pctOver = (pl, total) => { const p = num(pl), t = num(total); if (p === null || t === null || t - p <= 0) return ""; return pctOf((p / (t - p)) * 100); };
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Net Account Value, Day's P&L, Open P&L, Market Value, Cash Balance, Intraday / Overnight / Options BP. */
+export function accountSummary(account) {
   const a = account || {};
-  return [
-    { key: "value", label: "Account value", value: webullMoney(a.value), tone: "" },
-    { key: "cash", label: "Cash", value: webullMoney(a.cash), tone: "" },
-    { key: "buyingPower", label: "Buying power", value: webullMoney(a.buyingPower), tone: "" },
-    { key: "dayPl", label: "Today P&L", value: webullSigned(a.dayPl), tone: tone(a.dayPl) },
-    { key: "openPl", label: "Open P&L", value: webullSigned(a.openPl), tone: tone(a.openPl) },
-  ];
+  const bp = [
+    { key: "cash", label: "Cash Balance", value: plain(a.cash) },
+    a.intradayBp !== null && a.intradayBp !== undefined ? { key: "intraday", label: "Intraday BP", value: plain(a.intradayBp) } : null,
+    a.overnightBp !== null && a.overnightBp !== undefined ? { key: "overnight", label: "Overnight BP", value: plain(a.overnightBp) } : null,
+    { key: "options", label: "Options BP", value: plain(a.buyingPower) },
+  ].filter(Boolean);
+  return {
+    value: num(a.value) === null ? "–" : `$${cents(a.value)}`,
+    dayPl: signed(a.dayPl), dayPct: pctOver(a.dayPl, a.value), dayTone: tone(a.dayPl),
+    openPl: signed(a.openPl), openPct: pctOver(a.openPl, a.marketValue), openTone: tone(a.openPl),
+    marketValue: plain(a.marketValue), bp,
+  };
 }
 
-/** What the account holds now; positions the app did not buy say "Placed in Webull". */
-export function positionRows(account) {
+/** A weekly expiry is any day but the month's third Friday. */
+const isWeekly = (y, m, d) => { const day = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); return !(day === 5 && d >= 15 && d <= 21); };
+
+/** My Positions, as Webull's table: "NVDA $155" over "02 Dec 26 (W) Call 100"; Mkt Value / Qty; Open P&L and %;
+ *  Last / Avg price; Day's P&L and %. A position his own Webull trade opened says Placed in Webull. */
+export function positionTable(account, today = "") {
   return (account?.positions || []).map((p, i) => {
-    const cost = num(p.cost);
+    const m = /^([A-Z.]+)\s*(\d{2})(\d{2})(\d{2})([CP])(\d{8})$/.exec(String(p.symbol || "").toUpperCase());
+    const value = num(p.value), pl = num(p.pl), day = num(p.dayPl), last = num(p.last), cost = num(p.cost);
+    let title = String(p.symbol || ""), sub = "Shares", expiresToday = false;
+    if (m) {
+      const [, ticker, yy, mm, dd, cp, strike] = m;
+      const expiry = `20${yy}-${mm}-${dd}`;
+      expiresToday = expiry === today;
+      title = `${ticker} $${strikeText(Number(strike) / 1000)}`;
+      sub = `${dd} ${MON[Number(mm) - 1]} ${yy}${isWeekly(2000 + Number(yy), Number(mm), Number(dd)) ? " (W)" : ""} ${cp === "P" ? "Put" : "Call"} 100`;
+    }
+    const lastText = last === null ? "–" : last < 1 && Math.round(last * 1000) % 10 ? last.toFixed(3) : last.toFixed(2);
     return {
-      key: `${p.symbol || "pos"}-${i}`, title: contractName(p.symbol),
-      sub: `${num(p.qty) ?? 0} held${cost !== null ? ` · cost ${webullMoney(cost)}` : ""}`,
-      pl: num(p.pl) === null ? "" : webullSigned(p.pl), tone: tone(p.pl), placedInWebull: p.ours === false,
+      key: `${p.symbol || "pos"}-${i}`, title, sub, expiresToday,
+      value: plain(value), qty: String(num(p.qty) ?? 0),
+      openPl: signed(pl), openPct: num(p.plPct) !== null ? pctOf(p.plPct) : pctOver(pl, value), openTone: tone(pl),
+      last: lastText, avg: cost === null ? "–" : `$${cents(cost)}`,
+      dayPl: day === null ? "–" : signed(day), dayPct: day === null ? "" : pctOver(day, value), dayTone: tone(day),
+      placedInWebull: p.ours === false,
     };
   });
 }

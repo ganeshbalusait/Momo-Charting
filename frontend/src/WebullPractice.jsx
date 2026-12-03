@@ -6,8 +6,8 @@
 // Words and numbers: webullPractice.js.
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  NO_KEYS_TEXT, WEBULL_DEFAULT_MODE, WEBULL_MODES, WEBULL_MODE_URL, WEBULL_STOP_URL, WEBULL_URL, accountTiles, asOfText, legRows,
-  modeFailText, orderRows, TARGET_TEXT, tradeCards, shownAccounts, stopFailText, positionRows, readFailText, unsoldBanner, webullPollMs,
+  NO_KEYS_TEXT, WEBULL_DEFAULT_MODE, WEBULL_MODES, WEBULL_MODE_URL, WEBULL_STOP_URL, WEBULL_URL, accountSummary, asOfText, legRows,
+  modeFailText, orderRows, TARGET_TEXT, tradeCards, shownAccounts, stopFailText, positionTable, readFailText, unsoldBanner, webullPollMs,
 } from "./webullPractice.js";
 import WebullPnl from "./WebullPnl.jsx";
 import "./tickerTrader.css";   // 2026-12-02: the same boxes as the Ticker trader page
@@ -70,9 +70,11 @@ function useWebull() {
   }) };
 }
 
-function AccountCard({ account, target }) {
-  const tiles = accountTiles(account);
-  const positions = positionRows(account);
+// 2026-12-02 (his "I want like this position in our app", Webull's Assets page): Net Account Value and Day's P&L,
+// Open P&L / Market Value, the buying powers, then My Positions as Webull's table.
+function AccountCard({ account, target, today }) {
+  const s = accountSummary(account);
+  const positions = positionTable(account, today);
   const asOf = asOfText(account.asOf);
   return (
     <div className={"tt-card wb-card" + (target ? " is-target" : "")} data-testid={"wb-account-" + account.key}>
@@ -81,27 +83,42 @@ function AccountCard({ account, target }) {
         {target ? <span className="bh-pill wb-target" data-testid="wb-target">{TARGET_TEXT}</span> : null}
         {asOf ? <span className="tt-dim" data-testid="wb-asof">{asOf}</span> : null}
       </div>
-      <div className="wb-tiles">
-        {tiles.map((t) => (
-          <div className={"tt-tile wb-tile" + (t.key === "value" ? " is-main" : "")} key={t.key} data-tile={t.key}>
-            <span>{t.label.toUpperCase()}</span>
-            <b className={t.tone}>{t.value}</b>
-          </div>
+      <div className="wb-assets">
+        <span className="wb-k">Net Account Value</span>
+        <b className="wb-nav" data-testid="wb-nav">{s.value}</b>
+        <span className="wb-daypl" data-testid="wb-day-pl">Day's P&amp;L <b className={s.dayTone}>{s.dayPl}{s.dayPct ? ` ${s.dayPct}` : ""}</b></span>
+      </div>
+      <div className="wb-stats">
+        <div className="wb-stat is-wide" data-testid="wb-open-pl"><span className="wb-k">Open P&amp;L</span>
+          <b className={s.openTone}>{s.openPl}{s.openPct ? ` ${s.openPct}` : ""}</b></div>
+        <div className="wb-stat is-end" data-testid="wb-market-value"><span className="wb-k">Market Value</span><b>{s.marketValue}</b></div>
+        {s.bp.map((t) => (
+          <div className="wb-stat" key={t.key} data-tile={t.key}><span className="wb-k">{t.label}</span><b>{t.value}</b></div>
         ))}
       </div>
       {account.error ? <p className="wb-note">{account.error}</p> : null}
+      <h5 className="wb-pos-head" data-testid="wb-pos-head">My Positions ({positions.length})</h5>
       {positions.length ? (
-        <div className="wb-list" aria-label={account.name + " positions"}>
-          {positions.map((p) => (
-            <div className="wb-line" key={p.key} data-testid="wb-position">
-              <span className="wb-line-l">
-                <b>{p.title}</b>
-                <span className="bh-mute bh-num">{p.sub}</span>
-                {p.placedInWebull ? <span className="bh-pill is-grey">Placed in Webull</span> : null}
-              </span>
-              {p.pl ? <b className={"bh-num " + p.tone}>{p.pl}</b> : null}
+        <div className="wb-pos-scroll">
+          <div className="wb-pos" role="table" aria-label={account.name + " positions"}>
+            <div className="wb-pos-row is-head" role="row">
+              <span role="columnheader">Symbol</span><span role="columnheader">Mkt Value/Qty</span><span role="columnheader">Open P&amp;L</span>
+              <span role="columnheader">Last/Avg Price</span><span role="columnheader">Day's P&amp;L</span>
             </div>
-          ))}
+            {positions.map((p) => (
+              <div className="wb-pos-row" role="row" key={p.key} data-testid="wb-position">
+                <span role="cell" className="wb-pos-sym">
+                  <b>{p.title}{p.expiresToday ? <span className="wb-pos-exp" title="Expires today" aria-label="Expires today"> ◷</span> : null}</b>
+                  <small>{p.sub}</small>
+                  {p.placedInWebull ? <span className="bh-pill is-grey">Placed in Webull</span> : null}
+                </span>
+                <span role="cell"><b>{p.value}</b><small>{p.qty}</small></span>
+                <span role="cell" className={p.openTone}><b>{p.openPl}</b><small>{p.openPct}</small></span>
+                <span role="cell"><b>{p.last}</b><small>{p.avg}</small></span>
+                <span role="cell" className={p.dayTone}><b>{p.dayPl}</b><small>{p.dayPct}</small></span>
+              </div>
+            ))}
+          </div>
         </div>
       ) : <p className="tt-why">No positions.</p>}
     </div>
@@ -190,7 +207,7 @@ export default function WebullPractice() {
         <>
           {otherError ? <p className="wb-note" data-testid="wb-error">{otherError}</p> : null}
           <div className="wb-cards">
-            {tradeCards(accounts, mode, view).map(({ account: a, target }) => <AccountCard key={a.key} account={a} target={target} />)}
+            {tradeCards(accounts, mode, view).map(({ account: a, target }) => <AccountCard key={a.key} account={a} target={target} today={etToday()} />)}
           </div>
         </>
       )}

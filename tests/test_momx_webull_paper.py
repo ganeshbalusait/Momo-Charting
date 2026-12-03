@@ -67,7 +67,8 @@ def test_option_order_buy_and_sell_shape():
 
 def test_read_balance_from_the_real_sandbox_reply():
     assert wp.read_balance(REAL_MARGIN_BALANCE) == {
-        "value": 5062.66, "cash": 5062.66, "buyingPower": 5062.66, "dayPl": 0.0, "openPl": 0.0}
+        "value": 5062.66, "cash": 5062.66, "buyingPower": 5062.66, "dayPl": 0.0, "openPl": 0.0,
+        "marketValue": 0.0, "intradayBp": 20250.64, "overnightBp": 10125.32}
 
 
 def test_read_balance_falls_back_to_plain_buying_power():
@@ -88,9 +89,31 @@ def test_read_positions_accepts_the_likely_shapes():
     ]
     rows = wp.read_positions(doc)
     assert [r["symbol"] for r in rows] == ["NVDA261120C00104000", "AAPL261120C00200000", "SPY261205P00600000"]
-    assert rows[0] == {"symbol": "NVDA261120C00104000", "qty": 2, "cost": 1.1, "value": 260.0, "pl": 40.0}
+    assert rows[0] == {"symbol": "NVDA261120C00104000", "qty": 2, "cost": 1.1, "value": 260.0, "pl": 40.0,
+                       "last": None, "plPct": None, "dayPl": None}
     assert rows[1]["qty"] == 1 and rows[2]["qty"] == 4
     assert wp.read_positions({"positions": [{"symbol": "X", "quantity": 1}]})[0]["symbol"] == "X"
+
+
+# The sandbox's real positions reply (samples.json, 2026-12-02): the strike is "option_exercise_price" on the leg.
+REAL_POSITION = json.loads(
+    '[{"currency": "USD", "quantity": "3", "cost": "102.00", "proportion": "1.0000", "legs": [{"symbol": "NVDA", '
+    '"cost": "0.34", "instrument_type": "OPTION", "last_price": "0.335", "unrealized_profit_loss": "-1.50", '
+    '"day_profit_loss": "-1.64", "option_type": "CALL", "option_expire_date": "2026-12-02", "option_exercise_price": "155", '
+    '"option_contract_multiplier": "100"}], "symbol": "NVDA", "option_strategy": "SINGLE", "instrument_type": "OPTION", '
+    '"cost_price": "0.34", "last_price": "0.34", "market_value": "100.50", "unrealized_profit_loss": "-1.50", '
+    '"unrealized_profit_loss_rate": "-0.0147", "day_profit_loss": "-1.64", "day_realized_profit_loss": "-0.14"}]')
+
+
+def test_read_positions_from_the_real_sandbox_reply():
+    """2026-12-02 ("I want like this position in our app"): the contract is read from the leg's
+    option_exercise_price (before, it read as plain "NVDA" and never matched our trade), and Webull's last price,
+    open P&L % and day's P&L come through for the positions table."""
+    assert wp.read_positions(REAL_POSITION) == [{
+        "symbol": "NVDA261202C00155000", "qty": 3, "cost": 0.34, "value": 100.5, "pl": -1.5,
+        "last": 0.34, "plPct": -1.47, "dayPl": -1.64}]
+    no_top_last = [dict(REAL_POSITION[0], last_price=None)]
+    assert wp.read_positions(no_top_last)[0]["last"] == 0.335      # the leg's last price when the row has none
 
 
 def test_read_order_flat_row_and_nested_orders_shape():
@@ -111,11 +134,12 @@ def test_read_order_flat_row_and_nested_orders_shape():
 def test_normalizers_survive_unknown_shapes():
     for doc in ({}, None, [{"x": 1}], "text", 5, {"orders": "no"}, {"account_currency_assets": "no"}):
         balance = wp.read_balance(doc)
-        assert set(balance) == {"value", "cash", "buyingPower", "dayPl", "openPl"}
+        assert set(balance) == {"value", "cash", "buyingPower", "dayPl", "openPl", "marketValue", "intradayBp", "overnightBp"}
         assert wp.read_positions(doc) == []
         order = wp.read_order(doc)
         assert set(order) == {"id", "symbol", "side", "qty", "limit", "status", "filled", "price", "at", "filledAt"}
-    assert wp.read_balance({}) == {"value": None, "cash": None, "buyingPower": None, "dayPl": None, "openPl": None}
+    assert wp.read_balance({}) == {"value": None, "cash": None, "buyingPower": None, "dayPl": None, "openPl": None,
+                                   "marketValue": None, "intradayBp": None, "overnightBp": None}
     assert wp.read_order({})["filled"] == 0 and wp.read_order({})["id"] is None
 
 
