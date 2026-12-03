@@ -72,7 +72,9 @@ CONTRACTS = 3
 MAX_TRADE_SHARE = 0.10
 #: The most tickers buying or holding at once. Finished and stopped tickers keep their history and do not count
 #: (2026-12-02: all 10 slots held finished trades, so his chart Entry popup refused a new NVDA Put).
-MAX_RUNS = 10
+#: 25 since 2026-12-02 (his "Why 10 tickers trade? I want more"); each trade is still at most 10% of the
+#: account and never more than the cash left, so the cash, not this number, limits how many can be bought.
+MAX_RUNS = 25
 FULL_TEXT = f"The Ticker trader runs at most {MAX_RUNS} tickers at once. Stop one to add another."
 #: A quote whose OWN time (quoteAt, the exchange's) is older than this is never used for a
 #: fill, the stop or a target. 60 s, not 15: outside the busiest names an option's quote

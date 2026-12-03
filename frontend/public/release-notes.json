@@ -2,6 +2,14 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-02T22:50:00-05:00",
+      "heading": "Ticker trader: up to 25 tickers at once, up from 10",
+      "items": [
+        "The Ticker trader (and the chart's Trade box) now runs up to 25 tickers buying or holding at the same time. Finished tickers still don't take a slot.",
+        "Each trade is still at most 10% of the account and never more than the cash left, so with many trades open, new ones buy fewer contracts, or none once the cash is used up."
+      ]
+    },
+    {
       "at": "2026-12-02T22:35:00-05:00",
       "heading": "Chart Trade no longer refused when your 10 tickers are finished",
       "items": [

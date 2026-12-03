@@ -364,14 +364,14 @@ test("Active trades are their own list: open trades and tickers buying now, newe
   assert.deepEqual(splitRuns(null), { active: [], rest: [] });
 });
 
-test("Your tickers counts only tickers buying or holding toward the 10 (2026-12-02)", async () => {
+test("Your tickers counts only tickers buying or holding toward the limit (2026-12-02)", async () => {
   const { runningCount } = await import("./tickerTrader.js");
   const done = { id: "SPY-PUT", status: "idle", open: null, trades: [{ id: "t" }] };
   const holding = { id: "NVDA-CALL", status: "idle", open: { id: "o" } };
   const waiting = { id: "TSLA-PUT", status: "waiting", open: null };
-  assert.equal(runningCount([done, holding, waiting], 10), "2 of 10 running");
+  assert.equal(runningCount([done, holding, waiting], 25), "2 of 25 running");
   assert.equal(runningCount(Array.from({ length: 10 }, (_, i) => ({ ...done, id: `X${i}` })), 10), "0 of 10 running");
-  assert.equal(runningCount([done], undefined), "0 of 10 running");
+  assert.equal(runningCount([done], undefined), "0 of 25 running");
   assert.equal(runningCount([], 10), "");
   assert.equal(runningCount(undefined, 10), "");
 });

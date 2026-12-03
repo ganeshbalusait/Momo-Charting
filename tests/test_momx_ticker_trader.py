@@ -331,48 +331,56 @@ def test_start_validates_the_ticker_the_side_and_the_saved_chain(world):
     assert missing.value.status == 404
 
 
-def test_at_most_ten_runs(world):
+def _names(count):
+    """Letters-only test tickers: AAA, AAB, ..."""
+    return ["A" + chr(65 + i // 26) + chr(65 + i % 26) for i in range(count)]
+
+
+def test_at_most_max_runs(world):
+    # 2026-12-02 ("Why 10 tickers trade? I want more"): 25 tickers buying or holding at once, up from 10.
+    assert ticker_trader.MAX_RUNS == 25
     trader = world.trader()
-    names = ["AA", "BB", "CC", "DD", "EE"]
-    for name in names + ["FF"]:
-        world.chains[name] = chain()
+    names = _names(ticker_trader.MAX_RUNS + 1)
     for name in names:
+        world.chains[name] = chain()
+    for name in names[:-1]:
         trader.start(name, "CALL")
-        trader.start(name, "PUT")
     with pytest.raises(TraderError) as full:
-        trader.start("FF", "CALL")
-    assert full.value.status == 409 and len(trader.snapshot()["runs"]) == 10
+        trader.start(names[-1], "CALL")
+    assert full.value.status == 409 and len(trader.snapshot()["runs"]) == 25
 
 
-def test_finished_tickers_do_not_fill_the_ten(world):
+def test_finished_tickers_do_not_fill_the_limit(world):
     """2026-12-02 (his chart Entry popup: "The Ticker trader runs at most 10 tickers at once" with all 10 tickers
-    finished): only tickers buying or holding count toward the 10; finished and stopped ones keep their history."""
+    finished): only tickers buying or holding count toward the limit; finished and stopped ones keep their history."""
+    top = ticker_trader.MAX_RUNS
     trader = world.trader()
-    names = ["AA", "BB", "CC", "DD", "EE"]
-    for name in names + ["FF", "GG"]:
-        world.chains[name] = chain()
+    names = _names(top + 2)
+    first, extra, last = names[0], names[top], names[top + 1]
     for name in names:
+        world.chains[name] = chain()
+    for name in names[:top]:
         trader.start(name, "CALL")
-        trader.start(name, "PUT")
-    trader.stop("AA-CALL")                       # one finished: a slot is free
-    assert trader.snapshot()["activeRuns"] == 9
-    trader.start("FF", "CALL")
-    assert len(trader.snapshot()["runs"]) == 11 and trader.snapshot()["activeRuns"] == 10
-    with pytest.raises(TraderError) as full:     # ten running: still refused
-        trader.start("GG", "CALL")
+    trader.stop(f"{first}-CALL")                 # one finished: a slot is free
+    assert trader.snapshot()["activeRuns"] == top - 1
+    trader.start(extra, "CALL")
+    assert len(trader.snapshot()["runs"]) == top + 1 and trader.snapshot()["activeRuns"] == top
+    with pytest.raises(TraderError) as full:     # all running: still refused
+        trader.start(last, "CALL")
     assert full.value.status == 409
-    assert full.value.message == "The Ticker trader runs at most 10 tickers at once. Stop one to add another."
+    assert full.value.message == "The Ticker trader runs at most 25 tickers at once. Stop one to add another."
+    contract = f"{last}    261120C00104000"
     with pytest.raises(TraderError) as chart_full:
-        start_on_chart(trader, ticker="GG", contract="GG    261120C00104000")
+        start_on_chart(trader, ticker=last, contract=contract)
     assert chart_full.value.message == full.value.message
-    trader.stop("AA-PUT")                        # the chart Entry may use a freed slot too
-    assert start_on_chart(trader, ticker="GG", contract="GG    261120C00104000")["status"] == "waiting"
-    # ten running again: Trade again on a finished ticker would make eleven, so it is refused the same way
-    for tap in (lambda: trader.again("AA-CALL"), lambda: trader.start("AA", "CALL")):
+    trader.stop(f"{names[1]}-CALL")              # the chart Entry may use a freed slot too
+    assert start_on_chart(trader, ticker=last, contract=contract)["status"] == "waiting"
+    # all running again: Trade again on a finished ticker would go one over, so it is refused the same way
+    for tap in (lambda: trader.again(f"{first}-CALL"), lambda: trader.start(first, "CALL")):
         with pytest.raises(TraderError) as again:
             tap()
         assert again.value.message == full.value.message
-    assert run_of(trader, "AA-CALL")["status"] == "stopped"
+    assert run_of(trader, f"{first}-CALL")["status"] == "stopped"
 
 
 def test_the_module_has_no_broker_code():

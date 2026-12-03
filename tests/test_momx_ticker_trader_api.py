@@ -464,8 +464,8 @@ def test_a_ticker_started_later_sorts_on_top_while_it_waits_to_buy(tmp_path, mon
 
 def test_ten_finished_tickers_leave_room_for_a_new_one(tmp_path, monkeypatch, trader):
     """2026-12-02, Ganesh's chart Entry popup said "The Ticker trader runs at most 10 tickers at once" while all
-    10 of his tickers were finished. Through the proxy: finished tickers do not count, ten running ones still do."""
-    for i in range(10):
+    10 of his tickers were finished. Through the proxy: finished tickers do not count, a full set of running ones still does."""
+    for i in range(ticker_trader.MAX_RUNS):
         trader._runs[f"F{i}-CALL"] = {"id": f"F{i}-CALL", "ticker": f"F{i}", "side": "CALL", "status": "idle",
                                       "createdAt": "2026-11-12T10:00:00-05:00", "open": None, "trades": [], "pick": None}
     with running_worker(tmp_path, monkeypatch) as worker:
@@ -477,7 +477,7 @@ def test_ten_finished_tickers_leave_room_for_a_new_one(tmp_path, monkeypatch, tr
                 run["status"] = "waiting"                         # now ten-plus are buying
             full_status, full = api.post(ROUTE + "/start", {"ticker": "NVDA", "side": "PUT"}, headers=ADMIN)
     assert status == 200 and started["run"]["status"] == "waiting", started
-    assert len(listed["runs"]) == 11 and listed["activeRuns"] == 1 and listed["maxRuns"] == 10
+    assert len(listed["runs"]) == ticker_trader.MAX_RUNS + 1 and listed["activeRuns"] == 1 and listed["maxRuns"] == 25
     assert full_status == 409 and full["error"] == ticker_trader.FULL_TEXT, full
 
 

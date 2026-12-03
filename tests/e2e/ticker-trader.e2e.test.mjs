@@ -42,7 +42,7 @@ const waiting = (ticker, side) => ({ id: `${ticker}-${side}`, ticker, side, stat
 /** A tiny stand-in for the server: the runs, and what each button does to them. */
 function fakeServer(initial = [NVDA], account = ACCOUNT) {
   const state = { runs: initial.map((r) => structuredClone(r)), account: structuredClone(account) };
-  const doc = () => ({ runs: state.runs.map((r) => ({ ...r, account: state.account })), account: state.account, maxRuns: 10, startBalance: 10000,
+  const doc = () => ({ runs: state.runs.map((r) => ({ ...r, account: state.account })), account: state.account, maxRuns: 25, startBalance: 10000,
     marketOpen: true, asOf: "2026-11-13T10:42:05-05:00", simulated: true });
   const find = (write) => state.runs.find((r) => r.id === JSON.parse(write.body).id);
   const fakeReads = {
@@ -541,8 +541,8 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.deepEqual(await texts(active.locator("[data-testid='tt-row'] b")), ["TSLA · Put", "NVDA · Call"]);
       const yours = panel.locator(".tt-card", { has: app.page.locator("h4", { hasText: "YOUR TICKERS" }) });
       assert.deepEqual(await texts(yours.locator("[data-testid='tt-row'] b")), ["SPY · Put"]);
-      // only the two buying or holding count toward the 10 (2026-12-02); the finished SPY does not
-      assert.equal((await yours.locator(".tt-card-head .tt-dim").textContent()).trim(), "2 of 10 running");
+      // only the two buying or holding count toward the 25 (2026-12-02); the finished SPY does not
+      assert.equal((await yours.locator(".tt-card-head .tt-dim").textContent()).trim(), "2 of 25 running");
       // Above the Trade box.
       const activeBox = await active.boundingBox();
       const tradeBox = await panel.locator("[data-testid='tt-trade']").boundingBox();
