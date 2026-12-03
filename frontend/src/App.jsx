@@ -270,7 +270,7 @@ import { buildHighOiContractList, expectedMoveFromExpiries, formatCompactVolume,
 import { OI_SIDE_NOTE, oiSideCell } from "./oiSideEstimate";
 import { buildRoiAutofill, roiAutoTargets, roiEntryPrice, roiStopLevel } from "./roiCalcAutofill";
 import ChartProjectRoiCard, { ChartProjectRoiToolbar } from "./ChartProjectRoiCard";
-import { roiAutoOpen, roiAutoPhase } from "./chartRoiAutoSide.js";
+import { getRoiAutoReading, publishRoiAutoReading, roiAutoReading, subscribeRoiAutoReadings } from "./chartRoiAutoSide.js";
 import ChartEventMarkers, { ChartEventsToggle } from "./ChartEventMarkers";
 import {
   OI_AUTO_ALERT_MIRROR_SOURCE,
@@ -18414,24 +18414,20 @@ function OiFinderCandleChart({
   // quote packet cannot resend the complete indicator stack while the trader
   // is dragging or zooming.
   const chartReferencePrice = Number(latestChartPrice || underlyingPrice || 0);
-  // The open the ROI card's Auto side compares with (chartRoiAutoSide.js): today's 9:30 open, or before 9:30 / on a
-  // weekend / a holiday the last session's (2026-12-03, the phone said Put while the web said Call). Two plain values,
-  // so the ROI toolbar and card re-render only when they change.
-  // The open comes from the minute tape first (the same for every timeframe), so a 1h chart on the phone and a 5m chart
-  // on the web agree. roiPhase ticks at midnight ET and 9:30 ET so a screen left open relabels its open.
-  const [roiPhase, setRoiPhase] = useState(() => roiAutoPhase());
+  // The line the ROI card's Auto side compares with (chartRoiAutoSide.js): the 20 EMA on 5-minute candles (2026-12-03,
+  // his "20 ema"). Built from the minute tape and the server's 5-minute tape only, never the chart's own timeframe, so
+  // a 1h chart on the phone and a 5m chart on the web agree. One plain number, so the ROI toolbar and card re-render
+  // only when it changes. Every panel of a ticker uses the freshest reading on the screen (price and EMA), so a panel
+  // whose minute tape has fallen behind does not draw a different side (2026-12-03, 5m 350.95 against 1h 348.46).
+  const roiAutoOwnReading = useMemo(() => (barsOwnerSymbol === normalizedChartSymbol
+    ? roiAutoReading({ liveBars: bars, fineBars: fineStudyTape })
+    : null), [bars, fineStudyTape, barsOwnerSymbol, normalizedChartSymbol]);
   useEffect(() => {
-    const timer = window.setInterval(() => setRoiPhase(roiAutoPhase()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
-  const roiAutoOpenNow = useMemo(() => (barsOwnerSymbol === normalizedChartSymbol
-    ? roiAutoOpen({ liveBars: bars, fineBars: fineStudyTape, chartBars, dailyBars })
-    : { open: 0, day: "", today: false }),
-  // roiPhase is the clock: a new phase re-reads the open with the time now.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  [bars, fineStudyTape, chartBars, dailyBars, barsOwnerSymbol, normalizedChartSymbol, roiPhase]);
-  const roiSessionOpenPrice = roiAutoOpenNow.open;
-  const roiSessionOpenDay = roiAutoOpenNow.today ? "" : roiAutoOpenNow.day;
+    if (roiAutoOwnReading) publishRoiAutoReading(normalizedChartSymbol, roiAutoOwnReading);
+  }, [roiAutoOwnReading, normalizedChartSymbol]);
+  const roiAutoShared = useSyncExternalStore(subscribeRoiAutoReadings, () => getRoiAutoReading(normalizedChartSymbol));
+  const roiAutoLevel = roiAutoShared?.level || 0;
+  const roiAutoSpot = roiAutoShared?.spot || 0;
   const gammaModel = useMemo(() => buildChartGamma({
     rows: indicatorSettings.gammaConcentration ? selectedChainRows : [],
     symbol: normalizedChartSymbol,
@@ -24065,8 +24061,8 @@ function OiFinderCandleChart({
           <ChartProjectRoiToolbar
             symbol={normalizedChartSymbol}
             spot={chartReferencePrice}
-            sessionOpen={roiSessionOpenPrice}
-            sessionOpenDay={roiSessionOpenDay}
+            autoLevel={roiAutoLevel}
+            autoSpot={roiAutoSpot}
             cardOpen={projectRoiOpen}
             onCardOpenChange={setProjectRoiOpen}
           />
@@ -24778,8 +24774,8 @@ function OiFinderCandleChart({
             symbol={normalizedChartSymbol}
             rows={selectedChainRows}
             spot={chartReferencePrice}
-            sessionOpen={roiSessionOpenPrice}
-            sessionOpenDay={roiSessionOpenDay}
+            autoLevel={roiAutoLevel}
+            autoSpot={roiAutoSpot}
             defaultExpiry={currentAtm?.expiry}
             expectedMove={currentAtm?.expectedMove}
             walls={wallLevels}

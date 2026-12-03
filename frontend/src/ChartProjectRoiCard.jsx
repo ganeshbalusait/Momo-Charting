@@ -21,7 +21,7 @@ import {
 import { ChartProjectRoiPrimitive } from "./chartProjectRoiPrimitive.js";
 import ChartTimeMachine, { CHART_SHOW_OPTIONS, chartShowOf, useTimeMachine } from "./ChartTimeMachine.jsx";
 import { chartPlanLines } from "./chartTimeMachine.js";
-import { roiAutoNote, roiAutoSide, roiNextView, roiViewOf } from "./chartRoiAutoSide.js";
+import { AUTO_RULE_TEXT, roiAutoNote, roiAutoSide, roiNextView, roiViewOf } from "./chartRoiAutoSide.js";
 import { oddsButtonTap, roiButtonTap, roiToolbarState } from "./chartRoiToolbar.js";
 import {
   ENTRY_URL, MAX_QTY, chainMid, chainPriceNote, entryBlock, entryContractLabel, entryDestination, entryDoneText,
@@ -78,9 +78,10 @@ export default function ChartProjectRoiCard({
   symbol = "",
   rows: rowsProp = null,
   spot = 0,
-  // Today's 9:30 open (0 before it, or on a day with no session): the Auto side's yardstick.
-  sessionOpen = 0,
-  sessionOpenDay = "",
+  // The Auto side's yardstick: the 20 EMA on 5-minute candles (0 until there is one), and the price Auto compares
+  // with it, both from the freshest panel of this ticker (App.jsx).
+  autoLevel = 0,
+  autoSpot = 0,
   defaultExpiry = "",
   expectedMove = 0,
   walls = [],
@@ -429,9 +430,9 @@ export default function ChartProjectRoiCard({
           role="status"
           data-testid="chart-project-roi-auto"
           data-side={result.side}
-          data-open={Number(sessionOpen) > 0 ? Number(sessionOpen).toFixed(2) : ""}
-          title="Auto picks Call above today's open and Put below it. In the Mag7 back-test that side reached its target a little more often (a small lean, not a sure thing)."
-        >{roiAutoNote({ ticker, spot, open: sessionOpen, openDay: sessionOpenDay, side: result.side })}</p> : null}
+          data-ema={Number(autoLevel) > 0 ? Number(autoLevel).toFixed(2) : ""}
+          title={`${AUTO_RULE_TEXT}. Your pick (2026-12-03); not back-tested yet.`}
+        >{roiAutoNote({ ticker, spot: Number(autoSpot) > 0 ? autoSpot : spot, level: autoLevel, side: result.side })}</p> : null}
         {result.quoteMismatch ? <p className="chart-project-roi-warn" role="status">
           ⚠ Option prices were quoted with {ticker} near ${result.quoteSpot.toFixed(2)}; it is ${result.spot.toFixed(2)} now (overnight move or a bad print). They reprice at the open - treat these numbers as rough.
         </p> : null}
@@ -485,7 +486,7 @@ export default function ChartProjectRoiCard({
               className={savedPlan?.auto === true ? "is-active" : ""}
               aria-pressed={savedPlan?.auto === true}
               aria-label="Pick the side automatically"
-              title="Auto: Call when the price is above today's open, Put when it is below"
+              title={AUTO_RULE_TEXT}
               onClick={() => { setEntryDraft(null); setTargetDraft(null); updatePlan({ auto: true, both: false }); }}
             >Auto</button>
           </span>
@@ -607,9 +608,9 @@ export default function ChartProjectRoiCard({
 //  - ROI: selected = the plan's lines are ON for this ticker; tap again = OFF
 //    (the plan is kept, so ON brings it back unchanged).
 //  - Call / Put / Auto (shown while ROI is on): which side the chart draws (Both removed 2026-12-03).
-//    Auto follows today's open (chartRoiAutoSide.js).
+//    Auto follows the 20 EMA on 5-minute candles (chartRoiAutoSide.js).
 //    Tapping the side already picked opens or closes the card.
-export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0, sessionOpenDay = "", cardOpen = false, onCardOpenChange }) {
+export function ChartProjectRoiToolbar({ symbol = "", spot = 0, autoLevel = 0, autoSpot = 0, cardOpen = false, onCardOpenChange }) {
   const ticker = String(symbol || "").trim().toUpperCase();
   const plans = useSyncExternalStore(subscribePlans, getPlans);
   const plan = plans[ticker] || null;
@@ -628,11 +629,11 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ticker, spotReady]);
 
-  // Auto (2026-11-26): the drawn side follows today's open. Above it = Call, below = Put; right at it the side
-  // is kept. 2026-12-03: before 9:30, on a weekend or a holiday it follows the last session's open (App.jsx,
-  // roiAutoOpen), so the phone and the web draw the same side instead of each keeping its own saved one.
+  // Auto: the drawn side follows the 20 EMA on 5-minute candles (2026-12-03, his "20 ema"; App.jsx roiAutoEma). Above
+  // it = Call, below = Put; right at it the side is kept. The same line on every screen and timeframe.
   const planSide = plan ? sideOfPlan(plan) : "";
-  const autoWanted = plan?.auto === true && on ? roiAutoSide({ spot, open: sessionOpen, current: planSide }) : null;
+  const autoPrice = Number(autoSpot) > 0 ? autoSpot : spot;
+  const autoWanted = plan?.auto === true && on ? roiAutoSide({ spot: autoPrice, level: autoLevel, current: planSide }) : null;
   useEffect(() => {
     if (!ticker || !autoWanted || autoWanted === planSide) return;
     const current = getPlans()[ticker];
@@ -657,7 +658,7 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
       return;
     }
     if (wanted === "AUTO") {
-      const side = roiAutoSide({ spot, open: sessionOpen, current: planSide }) || planSide;
+      const side = roiAutoSide({ spot: autoPrice, level: autoLevel, current: planSide }) || planSide;
       save({ ...projectRoiSwapSide(plan, side), auto: true, both: false, hidden: false });
     } else save({ ...projectRoiSwapSide(plan, wanted), both: false, auto: false, hidden: false });
   };
@@ -678,7 +679,7 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
         type="button"
         onClick={(event) => { event.stopPropagation(); pick(value); }}
         title={value === "AUTO"
-          ? (view === value ? `${roiAutoNote({ ticker, spot, open: sessionOpen, openDay: sessionOpenDay, side: planSide })}. Tap to ${cardOpen ? "close" : "open"} the ROI card` : "Auto: Call when the price is above today's open, Put when it is below (before 9:30, the last session's open)")
+          ? (view === value ? `${roiAutoNote({ ticker, spot: autoPrice, level: autoLevel, side: planSide })}. Tap to ${cardOpen ? "close" : "open"} the ROI card` : AUTO_RULE_TEXT)
           : view === value ? `${label} is drawn: tap to ${cardOpen ? "close" : "open"} the ROI card` : `Draw the ${label.toLowerCase()} plan`}
         data-auto-side={value === "AUTO" && view === value ? planSide : undefined}
         aria-label={`ROI ${label.toLowerCase()} side`}

@@ -325,9 +325,14 @@ export function buildProjectRoi({
   const entryTyped = positive(plan?.entry) > 0;
   const entrySpot = entryTyped ? (positive(plan?.entrySpot) || price) : price;
   const stopPremium = entry > 0 ? round2(entry * 0.5) : 0;
-  const stopStock = row && stopPremium ? projectRoiStopStock(entryTyped
+  const stopFrom = entryTyped ? entrySpot : valueSpot;
+  const modelStop = row && stopPremium ? projectRoiStopStock(entryTyped
     ? { side, spot: entrySpot, price: entry, delta, gamma, strike, stopPremium }
     : { side, spot: valueSpot, price: livePrice, delta, gamma, strike, stopPremium }) : null;
+  // The move that halves the contract is measured from the stock price its quote belongs to, then drawn from the
+  // Entry line (QBTS 2026-12-03, premarket: quotes from the 9.38 close, stock at 10.10; the put stop drew at 9.70,
+  // BELOW the entry. Ganesh: "the stop loss should be above the entry?"). With fresh quotes the two are the same point.
+  const stopStock = modelStop == null ? null : Math.max(0, round2(entrySpot + (modelStop - stopFrom)));
   const stopLoss = stopPremium ? round2(-(entry - stopPremium) * 100 * contracts) : null;
 
   return {

@@ -104,6 +104,7 @@ e2eTest("the chart ROI card fills from the live chain and draws Entry / Target /
     const stops = lines.filter((line) => line.key.endsWith("stop"));
     assert.equal(stops.length, 1, "one stop");
     stops.forEach((line) => assert.match(line.title, /^Stop \d+\.\d\d {2}−50% {2}\d+(\.\d+)?C \$\d+\.\d\d$/));
+    assert.ok(stops[0].price < lines[0].price, "the call stop sits below the entry (also with quotes from the close)");
     // The card: broker prices for the one side.
     const orders = roi.locator(".chart-project-roi-orders");
     assert.equal(await orders.count(), 1);
@@ -346,10 +347,9 @@ e2eTest("on a phone ROI + one C/P/A button fit the toolbar row; the button steps
 }, { timeout: 420_000 });
 
 // 2026-11-26 ("I have to choose call or puts or both, can we do automatic based on trend" -> "Build it now"):
-// Auto draws Call when the price is above today's 9:30 open and Put when it is below. The chart is the real AAPL
-// chart, so the spec reads the card's own line and checks the side against the two prices in it. Before 9:30, on a
-// weekend or a holiday (2026-12-03) it is the last session's open, named with its date; "waiting" only when the chart
-// has no open at all.
+// 2026-12-03 (his "20 ema"): Auto draws Call when the price is above the 20 EMA on 5-minute candles and Put when it is
+// below. The chart is the real AAPL chart, so the spec reads the card's own line and checks the side against the two
+// prices in it; "waiting" only while the chart has fewer than 20 five-minute candles.
 async function autoIsConsistent(page, chart, roi) {
   const note = roi.locator('[data-testid="chart-project-roi-auto"]');
   await note.waitFor({ state: "visible", timeout: 15_000 });
@@ -359,24 +359,30 @@ async function autoIsConsistent(page, chart, roi) {
   assert.equal(plan.auto, true);
   assert.equal(plan.both, false, "Auto draws one side");
   assert.equal(plan.side, drawnSide, "the card shows the side the plan holds");
-  if ((await note.getAttribute("data-open")) === "") {
-    assert.match(text, /^Auto: waiting for today's open \(9:30 AM ET\) · (Call|Put) kept$/);
+  if ((await note.getAttribute("data-ema")) === "") {
+    assert.match(text, /^Auto: waiting for the 20 EMA \(5m\) · (Call|Put) kept$/);
   } else {
-    const found = text.match(/^Auto: (Call|Put) · AAPL ([\d.]+) is (above|below|right at) (?:today's open|the last session's open) ([\d.]+)(?: \([A-Z][a-z]{2} \d{1,2}\))?/);
+    const found = text.match(/^Auto: (Call|Put) · AAPL ([\d.]+) is (above|below|right at) the 20 EMA \(5m\) ([\d.]+)/);
     assert.ok(found, text);
-    const [, name, price, where, open] = found;
+    const [, name, price, where, ema] = found;
+    assert.equal(ema, await note.getAttribute("data-ema"), "the line named is the one Auto used");
     assert.equal(name.toUpperCase(), drawnSide);
-    if (where === "above") { assert.equal(name, "Call"); assert.ok(Number(price) > Number(open), text); }
-    if (where === "below") { assert.equal(name, "Put"); assert.ok(Number(price) < Number(open), text); }
+    if (where === "above") { assert.equal(name, "Call"); assert.ok(Number(price) > Number(ema), text); }
+    if (where === "below") { assert.equal(name, "Put"); assert.ok(Number(price) < Number(ema), text); }
   }
   const letter = drawnSide === "PUT" ? "P" : "C";
   const lines = await drawnLines(chart);
   assert.ok(lines.length >= 3, "Entry, a target and the stop are drawn");
   assert.ok(lines.some((line) => line.key === "entry" && line.title.includes(letter)), `the Entry box names a ${drawnSide} contract: ${JSON.stringify(lines)}`);
+  // 2026-12-03 (QBTS premarket, "the stop loss should be above the entry?"): a put's stop is above the Entry line and
+  // a call's below it, also when the option quotes are still from the close.
+  const entryLine = lines.find((line) => line.key === "entry");
+  const stopLine = lines.find((line) => line.key === "stop");
+  if (stopLine) assert.ok(drawnSide === "PUT" ? stopLine.price > entryLine.price : stopLine.price < entryLine.price, `${drawnSide} stop on the losing side: ${JSON.stringify(lines)}`);
   return text;
 }
 
-e2eTest("ROI Auto on the toolbar: one side is drawn from today's open, and a hand pick turns Auto off", async () => {
+e2eTest("ROI Auto on the toolbar: one side is drawn from the 20 EMA, and a hand pick turns Auto off", async () => {
   await withApp(chartAppOptions(), async (app) => {
     const { page } = app;
     const chart = await chartCard(page, "AAPL");
@@ -434,8 +440,7 @@ e2eTest("on a phone a plan saved on Auto opens on Auto: the card says why and no
 }, { timeout: 420_000 });
 
 // 2026-12-03 (his "I clicked auto and ROI for both sides and it says puts on my app but the web version says calls"):
-// two screens that saved different sides draw the SAME side on Auto, at any hour. Before 9:30 there used to be no open,
-// so each kept its own saved side.
+// two screens that saved different sides draw the SAME side on Auto, at any hour (the 20 EMA since the same day).
 e2eTest("Auto draws the same side whatever side the screen had saved before", async () => {
   const drawn = [];
   for (const savedSide of ["PUT", "CALL"]) {
@@ -446,21 +451,20 @@ e2eTest("Auto draws the same side whatever side the screen had saved before", as
       const roi = await openCard(chart);
       const note = roi.locator('[data-testid="chart-project-roi-auto"]');
       await note.waitFor({ state: "visible", timeout: 60_000 });
-      await page.waitForFunction(() => document.querySelector('[data-testid="chart-project-roi-auto"]')?.getAttribute("data-open"), null, { timeout: 60_000 });
+      await page.waitForFunction(() => document.querySelector('[data-testid="chart-project-roi-auto"]')?.getAttribute("data-ema"), null, { timeout: 60_000 });
       const text = await autoIsConsistent(page, chart, roi);
-      assert.doesNotMatch(text, /waiting/, "the chart has a session's open to compare with");
+      assert.doesNotMatch(text, /waiting/, "the chart has a 20 EMA to compare with");
       drawn.push({ savedSide, side: await note.getAttribute("data-side"), text });
       noPageErrors(app);
     });
   }
-  // Right at the open (inside 0.05%) the side is kept on purpose, so only then may the two differ.
+  // Right at the line (inside 0.05%) the side is kept on purpose, so only then may the two differ.
   if (!drawn.some((d) => d.text.includes("right at"))) assert.equal(drawn[0].side, drawn[1].side, JSON.stringify(drawn));
 }, { timeout: 600_000 });
 
-// 2026-12-03 review: the open Auto compares with must not depend on the timeframe. A 1h chart has no 9:30 candle and
-// used the daily candle's open (an overnight print on some days), so a phone on 1h and the web on 5m disagreed. Two
-// AAPL charts, 5m and 1h, now read the same open from the minute tape.
-e2eTest("a 5m and a 1h AAPL chart compare with the same open and draw the same Auto side", async () => {
+// 2026-12-03 review: the line Auto compares with must not depend on the timeframe, or a phone on 1h and the web on 5m
+// disagree. Two AAPL charts, 5m and 1h, both use the 20 EMA of 5-minute candles.
+e2eTest("a 5m and a 1h AAPL chart compare with the same 20 EMA and draw the same Auto side", async () => {
   const saved = { AAPL: { side: "CALL", auto: true, both: false, contracts: 1, targetCount: 3, show: "roi", createdAt: Date.now() - 60_000 } };
   await withCharts({ workspace: { layoutId: "two-columns", symbols: ["AAPL"], timeframes: ["5m", "1h"] }, storage: { [PLAN_KEY]: JSON.stringify(saved) } }, async (app) => {
     const { page } = app;
@@ -473,16 +477,16 @@ e2eTest("a 5m and a 1h AAPL chart compare with the same open and draw the same A
       const until = Date.now() + 60_000;
       while (Date.now() < until) {
         title = (await button.getAttribute("title")) || "";
-        if (/open \d/.test(title)) break;
+        if (/EMA \(5m\) \d/.test(title)) break;
         await page.waitForTimeout(500);
       }
-      const found = title.match(/^Auto: (Call|Put) · AAPL [\d.]+ is (above|below|right at) (?:today's open|the last session's open) ([\d.]+)/);
+      const found = title.match(/^Auto: (Call|Put) · AAPL [\d.]+ is (above|below|right at) the 20 EMA \(5m\) ([\d.]+)/);
       assert.ok(found, `panel ${index}: ${title}`);
-      return { side: found[1], where: found[2], open: found[3], title };
+      return { side: found[1], where: found[2], ema: found[3], title };
     };
     const fiveMinute = await readAuto(0);
     const hourly = await readAuto(1);
-    assert.equal(hourly.open, fiveMinute.open, `same open on 5m and 1h: ${fiveMinute.title} | ${hourly.title}`);
+    assert.equal(hourly.ema, fiveMinute.ema, `same 20 EMA on 5m and 1h: ${fiveMinute.title} | ${hourly.title}`);
     if (fiveMinute.where !== "right at" && hourly.where !== "right at") assert.equal(hourly.side, fiveMinute.side);
     noPageErrors(app);
   });

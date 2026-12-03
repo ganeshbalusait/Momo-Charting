@@ -84,3 +84,40 @@ def test_the_chain_route_payload_fills_the_chart_roi_card(schwab):
     assert "chain ENTRY" in put["reason"] and "nearest 0.20 delta" in put["reason"], put["reason"]
     # Stop is on the losing side of spot.
     assert call["stop"] < SPOT < put["stop"]
+
+
+STALE_SCRIPT = """
+import { readFileSync } from "node:fs";
+const { buildProjectRoi, projectRoiChartLines } = await import(process.argv[1]);
+const { body, spot } = JSON.parse(readFileSync(0, "utf8"));
+const atm = body.currentAtm || {};
+const moves = atm.expiry && atm.expectedMove ? { [atm.expiry]: atm.expectedMove } : body.expiryExpectedMoves;
+const out = {};
+for (const side of ["CALL", "PUT"]) {
+  const result = buildProjectRoi({ rows: body.selectedExpiryChainRows, spot, defaultExpiry: atm.expiry, expiryExpectedMoves: moves, plan: { side } });
+  const lines = Object.fromEntries(projectRoiChartLines(result).map((line) => [line.key, line.price]));
+  out[side] = { stale: result.quoteMismatch, entry: lines.entry, stop: lines.stop };
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def test_quotes_from_the_close_keep_each_stop_on_its_losing_side(schwab):
+    """QBTS 2026-12-03 premarket ("the stop loss should be above the entry?"): the stock had moved 7.8% from the close
+    the option quotes belong to, and the put stop drew below the Entry line. Real chain route; the live price is moved
+    up and down while the quotes stay at the close."""
+    with running_api() as api:
+        status, body = api.get(f"/api/oi-finder-chain?symbol={SYMBOL}&force=true")
+    assert status == 200, body
+    # Up 7.8% like QBTS (the fake chain's parity flags the gap up; the unit test covers a gap down too).
+    for moved in (1.078,):
+        run = subprocess.run(["node", "--input-type=module", "-e", STALE_SCRIPT, MODULE],
+                             input=json.dumps({"body": body, "spot": round(SPOT * moved, 2)}),
+                             capture_output=True, text=True, timeout=60, check=False)
+        assert run.returncode == 0, run.stderr
+        out = json.loads(run.stdout)
+        for side in ("CALL", "PUT"):
+            assert out[side]["stale"] is True, (moved, side, out)
+            assert out[side]["entry"] == pytest.approx(SPOT * moved, abs=0.01)
+        assert out["CALL"]["stop"] < out["CALL"]["entry"], (moved, out)
+        assert out["PUT"]["stop"] > out["PUT"]["entry"], (moved, out)

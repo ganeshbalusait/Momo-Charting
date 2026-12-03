@@ -326,3 +326,28 @@ test("the stop is never on the wrong side of the entry (SPY 2026-11-12: stop dre
     assert.ok(side === "CALL" ? stopLine.price < entryLine.price : stopLine.price > entryLine.price, `${side} stop line on the wrong side`);
   }
 });
+
+test("quotes from the close: the stop is still on the losing side of the Entry line (QBTS 2026-12-03)", () => {
+  // Ganesh, premarket: "In auto, see the stop loss should be above the entry?" QBTS was up 7.8% (10.10) while the
+  // option quotes still belonged to the close (~9.38); the 8.5P stop was measured from 9.38 (9.70) and drew BELOW the
+  // Entry line at 10.10. The move that halves the contract is now measured from the Entry line.
+  for (const moved of [1.078, 0.94]) {
+    const live = Math.round(SPOT * moved * 100) / 100;
+    for (const side of ["CALL", "PUT"]) {
+      const result = buildProjectRoi({ now: NOW, rows: ROWS, spot: live, walls: WALLS, defaultExpiry: DAY1, plan: { side } });
+      assert.equal(result.quoteMismatch, true, `${side} ${moved}: the quotes are stale`);
+      assert.equal(result.entrySpot, live);
+      assert.ok(result.stopStock > 0, `${side} ${moved}: a stop`);
+      if (side === "CALL") assert.ok(result.stopStock < result.entrySpot, `${moved}: call stop ${result.stopStock} not below entry ${result.entrySpot}`);
+      else assert.ok(result.stopStock > result.entrySpot, `${moved}: put stop ${result.stopStock} not above entry ${result.entrySpot}`);
+      // Same distance as the option model gives from the quote's own stock price.
+      const row = ROWS.find((item) => item.side === side && item.strike === result.strike && item.expiry === result.expiry);
+      const fromQuote = projectRoiStopStock({ side, spot: result.quoteSpot, price: result.entry, delta: row.delta, gamma: row.gamma, strike: row.strike, stopPremium: result.stopPremium });
+      assert.ok(Math.abs((result.stopStock - result.entrySpot) - (fromQuote - result.quoteSpot)) < 0.011, `${side} ${moved}: same adverse move`);
+      const lines = projectRoiChartLines(result);
+      const entryLine = lines.find((line) => line.key === "entry");
+      const stopLine = lines.find((line) => line.key === "stop");
+      assert.ok(side === "CALL" ? stopLine.price < entryLine.price : stopLine.price > entryLine.price, `${side} ${moved}: stop line on the wrong side`);
+    }
+  }
+});
