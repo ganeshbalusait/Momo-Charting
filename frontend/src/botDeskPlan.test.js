@@ -114,8 +114,8 @@ test("the rules text says the plan in his words", () => {
   assert.ok(!text.includes("10:00"), "the 10:00 rule is gone");
   for (const words of ["from 9:35 to 11:30 AM", "1:00 to 3:30 PM", "as soon as the setup is there", "from 9:45 it has to stay there for 5 minutes",
     "A signal with no chart plan",
-    "limit order at the option's ask", "down 50%", "stock trades through it, everything is sold", "T1 is half the expected move",
-    "T2 is the full expected move", "biggest open-interest strike", "sell 1 at T1 and move the stop to break-even",
+    "limit order at the option's ask", "down 50%", "stock trades through it, everything is sold", "T1, T2, T3 are the C/P Levels strikes past the stock",
+    "the full move", "biggest open-interest strike", "sell 1 at T1 and move the stop to break-even",
     "sell 1 at T2 and move the stop to T1", "sell the last at T3", "With 2 contracts: T1 and T2. With 1: T2.", "21 EMA"]) {
     assert.ok(text.includes(words), words);
   }

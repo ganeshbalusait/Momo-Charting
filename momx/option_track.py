@@ -1028,7 +1028,7 @@ PLAN_EXIT_WORDS = {"below EMA21": "5-minute candle closed below the 21 EMA",
 PLAN_BACKSTOP_WHY = "Stop: option down 50% (backstop)"
 #: What is kept of chart_plan.build on the trade (the per-target list is dropped: t1..t3 say it).
 PLAN_KEYS = ("side", "expiry", "strike", "entry", "entrySpot", "expectedMove", "delta", "gamma", "stopPremium",
-             "stopStock", "t1", "t2", "t3", "t3FromOi", "chartExpiry", "chartStrike", "chainAt", "walls")
+             "stopStock", "t1", "t2", "t3", "t3FromOi", "chartExpiry", "chartStrike", "chainAt", "walls", "levels")
 PLAN_CHAIN_DIR = "oi_chain_cache"
 
 

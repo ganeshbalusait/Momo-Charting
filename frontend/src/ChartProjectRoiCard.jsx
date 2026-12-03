@@ -85,6 +85,9 @@ export default function ChartProjectRoiCard({
   defaultExpiry = "",
   expectedMove = 0,
   walls = [],
+  // The C/P Levels side tables (the chain payload's callRows / putRows): the targets (2026-12-03).
+  callLevels = [],
+  putLevels = [],
   seriesRef,
   seriesVersion = 0,
   // App.jsx's price-range fit reads this, so target and stop stay on screen.
@@ -160,9 +163,13 @@ export default function ChartProjectRoiCard({
     () => (defaultExpiry && Number(expectedMove) > 0 ? { [String(defaultExpiry).slice(0, 10)]: Number(expectedMove) } : null),
     [defaultExpiry, expectedMove],
   );
+  const levelRows = useMemo(() => [
+    ...(Array.isArray(callLevels) ? callLevels.map((row) => ({ ...row, side: row?.side || "CALL" })) : []),
+    ...(Array.isArray(putLevels) ? putLevels.map((row) => ({ ...row, side: row?.side || "PUT" })) : []),
+  ], [callLevels, putLevels]);
   const result = useMemo(() => (savedPlan || open ? buildProjectRoi({
-    rows, spot, walls, defaultExpiry, expiryExpectedMoves, plan: savedPlan || {},
-  }) : null), [savedPlan, open, rows, spot, walls, defaultExpiry, expiryExpectedMoves]);
+    rows, spot, walls, levelRows, defaultExpiry, expiryExpectedMoves, plan: savedPlan || {},
+  }) : null), [savedPlan, open, rows, spot, walls, levelRows, defaultExpiry, expiryExpectedMoves]);
   const resultRef = useRef(result);
   resultRef.current = result;
 

@@ -2,6 +2,17 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-03T16:45:00-05:00",
+      "heading": "Chart targets are the C/P Levels strikes",
+      "items": [
+        "The chart's T1, T2, T3 (and T4-T6) are now the strikes on the Options C/P Levels tab past the stock: CALL SIDE strikes above it for calls, PUT SIDE strikes below it for puts, nearest first. On IBM today the put targets start at the 270-area walls instead of half the expected move.",
+        "A strike closer than a quarter of the expected move is skipped (no target 35 cents away), and so are strikes more than 4 expected moves out (the far 150-170 puts with no delta).",
+        "When the list has fewer strikes than targets, half the expected move, the full move and the biggest open-interest strike past it fill the gaps, as before. A target you drag yourself is always kept.",
+        "The Ticker trader and the BOT paper and tracked trades sell at the same T1, T2, T3. Chart Entry trades sent to Webull keep their +100% / trailing-stop rule.",
+        "A C/P Level is a place the stock may reach, not a forecast that it will."
+      ]
+    },
+    {
       "at": "2026-12-03T16:10:00-05:00",
       "heading": "Option chain ROI: targets are the tagged strikes",
       "items": [

@@ -77,7 +77,8 @@ e2eTest("the chart ROI card fills from the live chain and draws Entry / Target /
     await chart.locator(LINES).waitFor({ state: "attached", timeout: 60_000 });
     const single = (await drawnLines(chart)).map((line) => line.key);
     assert.ok(single.every((key) => !key.startsWith("c-") && !key.startsWith("p-")), "one side by default");
-    assert.ok(single.includes("t1") && single.includes("target"), "call targets drawn");
+    // targets: the C/P Levels strikes ("lvl-<strike>", 2026-12-03), the old levels filling in when there are fewer
+    assert.ok(single.filter((key) => key === "t1" || key === "target" || key === "t3" || key.startsWith("lvl-")).length >= 3, "call targets drawn");
     assert.equal(await side(chart, "call").getAttribute("aria-pressed"), "true");
     assert.equal(await side(chart, "both").count(), 0, "no Both button");
 
@@ -258,6 +259,36 @@ e2eTest("a plan saved with Both on draws one side, and the toolbar has no Both b
     assert.equal(await side(chart, "both").count(), 0, "no Both button");
     assert.deepEqual(await chart.locator("button.oi-finder-chart-roi-side").allInnerTexts(), ["Call", "Put", "Auto"]);
     assert.equal(await side(chart, "put").getAttribute("aria-pressed"), "true", "Put is lit");
+    noPageErrors(app);
+  });
+});
+
+// 2026-12-03 Ganesh (IBM put chart): "270 is the next target in puts" ... "Use this reference [C/P Levels] for calls
+// and puts for targets". On the live AAPL chain: every C/P Levels call strike past the stock, from a quarter of the
+// expected move to 4 moves out, is a target line, nearest first, and the first target is the nearest of them.
+e2eTest("the chart's targets are the C/P Levels strikes past the stock", async () => {
+  await withApp(chartAppOptions(), async (app) => {
+    const { page } = app;
+    const chart = await chartCard(page, "AAPL");
+    await openCard(chart);
+    await chart.locator(LINES).waitFor({ state: "attached", timeout: 60_000 });
+    const chain = await page.evaluate(async () => (await fetch("/api/oi-finder-chain?symbol=AAPL", { credentials: "include" })).json());
+    const lines = await drawnLines(chart);
+    const entry = lines.find((line) => line.key === "entry");
+    const move = Number(chain?.currentAtm?.expectedMove || 0);
+    const spot = entry.price;
+    const strikes = (chain?.callRows || []).map((row) => Number(row.strike))
+      .filter((k) => k - spot >= move * 0.25 - 0.02 && k - spot <= move * 4 + 0.02).sort((a, b) => a - b);
+    const targets = lines.filter((line) => /^T\d /.test(line.title));
+    const levelLines = targets.filter((line) => line.key.startsWith("lvl-"));
+    assert.ok(levelLines.every((line) => (chain.callRows || []).some((row) => Math.abs(Number(row.strike) - line.price) < 0.006)),
+      "every level target is a C/P Levels call strike");
+    if (strikes.length) {
+      assert.ok(levelLines.length > 0, `C/P Levels ${strikes.join(", ")} but no level target`);
+      assert.ok(Math.abs(levelLines[0].price - strikes[0]) < 0.6, `T-level ${levelLines[0].price} vs nearest level ${strikes[0]}`);
+    }
+    const prices = targets.map((line) => line.price);
+    assert.deepEqual(prices, [...prices].sort((a, b) => a - b), "nearest first");
     noPageErrors(app);
   });
 });

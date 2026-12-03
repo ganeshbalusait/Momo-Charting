@@ -351,3 +351,44 @@ test("quotes from the close: the stop is still on the losing side of the Entry l
     }
   }
 });
+
+// 2026-12-03 Ganesh (IBM put chart): "270 is the next target in puts" ... "Use this reference [C/P Levels] for calls and
+// puts for targets". The targets are the C/P Levels strikes past the stock in the trade's direction, nearest first,
+// from a quarter of the expected move out to 4 expected moves; the old levels only fill when there are too few.
+const LEVELS = [
+  { side: "CALL", strike: 200.5, liquidity_labels: ["HIGH VOL"] },          // 0.10 away: under a quarter move
+  { side: "CALL", strike: 205, liquidity_labels: ["OI WALL", "HIGH VOL"] },
+  { side: "CALL", strike: 210, liquidity_labels: [] },
+  { side: "CALL", strike: 215, liquidity_labels: ["HIGH OI"] },
+  { side: "CALL", strike: 230, liquidity_labels: [] },                      // past 4 moves (220.40)
+  { side: "PUT", strike: 197.5, liquidity_labels: ["OI WALL"] },
+  { side: "PUT", strike: 195, liquidity_labels: [] },
+  { side: "PUT", strike: 150, liquidity_labels: ["HIGH OI"] },              // the far 0-delta junk
+  { side: "PUT", strike: 202.5, liquidity_labels: [] },                     // above the stock: never a put target
+];
+
+test("C/P Levels targets: past the stock, nearest first, a quarter move to four moves out", async () => {
+  const { projectRoiLevelTargets } = await import("./chartProjectRoi.js");
+  assert.deepEqual(projectRoiLevelTargets({ levelRows: LEVELS, side: "CALL", spot: SPOT, expectedMove: MOVE }),
+    [{ stock: 205, reason: "C/P Levels OI WALL · HIGH VOL" }, { stock: 210, reason: "C/P Levels" }, { stock: 215, reason: "C/P Levels HIGH OI" }]);
+  assert.deepEqual(projectRoiLevelTargets({ levelRows: LEVELS, side: "PUT", spot: SPOT, expectedMove: MOVE }).map((l) => l.stock), [197.5, 195]);
+  assert.deepEqual(projectRoiLevelTargets({ levelRows: LEVELS, side: "CALL", spot: SPOT, expectedMove: 0 }), [], "no move, no reach");
+  assert.deepEqual(projectRoiLevelTargets({ levelRows: null, side: "CALL", spot: SPOT, expectedMove: MOVE }), []);
+});
+
+test("the chart's targets are the C/P Levels; the old levels only fill when there are too few", () => {
+  const call = buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls: WALLS, levelRows: LEVELS, defaultExpiry: DAY1, plan: { entrySpot: SPOT } });
+  assert.deepEqual(call.targets.map((l) => [l.label, l.stock, l.reason]),
+    [["T1", 205, "C/P Levels OI WALL · HIGH VOL"], ["T2", 210, "C/P Levels"], ["T3", 215, "C/P Levels HIGH OI"]]);
+  // Two put levels, three wanted: the nearest of the old levels past them fills T3 (197.90 half move sits between).
+  const put = buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls: WALLS, levelRows: LEVELS, defaultExpiry: DAY1, plan: { side: "PUT" } });
+  assert.deepEqual(put.targets.map((l) => l.stock), [197.9, 197.5, 195]);
+  const six = buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls: WALLS, levelRows: LEVELS, defaultExpiry: DAY1, plan: { targetCount: 6 } });
+  assert.deepEqual(six.targets.map((l) => l.stock), [202.9, 205, 205.4, 210, 215, 217.5]);
+  // a typed target is always one of them
+  const typed = buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls: WALLS, levelRows: LEVELS, defaultExpiry: DAY1, plan: { target: 207 } });
+  assert.deepEqual(typed.targets.map((l) => l.stock), [205, 207, 210]);
+  // no C/P Levels: exactly the old three
+  const old = buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls: WALLS, defaultExpiry: DAY1 });
+  assert.deepEqual(old.targets.map((l) => l.stock), [202.9, 205.4, 210]);
+});

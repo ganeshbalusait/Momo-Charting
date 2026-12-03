@@ -41,6 +41,17 @@ def _row(strike, side="CALL", expiry="2026-11-20", bid=1.0, ask=1.2, delta=0.2, 
             "open_interest": oi, "expected_move": em, "days_to_expiration": 8, **more}
 
 
+#: C/P Levels side tables for the edge cases: one too close, one past four moves, one on the wrong side.
+LEVEL_CALLS = [{"side": "CALL", "strike": 100.75, "liquidity_labels": ["HIGH VOL"]},
+               {"side": "CALL", "strike": 103, "liquidity_labels": ["OI WALL", "HIGH VOL"]},
+               {"side": "CALL", "strike": 106.5, "liquidity_labels": []},
+               {"side": "CALL", "strike": 109, "liquidity_labels": ["HIGH OI"]},
+               {"side": "CALL", "strike": 140, "liquidity_labels": ["HIGH OI"]}]
+LEVEL_PUTS = [{"side": "PUT", "strike": 97, "liquidity_labels": ["OI WALL"]},
+              {"side": "PUT", "strike": 60, "liquidity_labels": ["HIGH OI"]},
+              {"side": "PUT", "strike": 101, "liquidity_labels": []}]
+
+
 def edge_cases() -> list[dict]:
     """Made-up chains for the corners real chains rarely show."""
     now = "2026-11-12T15:30:00Z"
@@ -83,6 +94,15 @@ def edge_cases() -> list[dict]:
          "expiry": "2026-11-20", "strike": 101, "entry": 0.5, "spot": 100.0},
         # No fill price given: the chart falls back to the chain's own price (the bid/ask middle).
         {**base, "name": "no entry", "rows": calls + puts, "side": "CALL", "expiry": "2026-11-20", "strike": 104, "entry": None, "spot": 100.5},
+        # C/P Levels targets (2026-12-03, "Use this reference for calls and puts for targets"): the side table's
+        # strikes past the stock, a quarter move to four moves out, nearest first; the old levels fill the rest.
+        {**base, "name": "call levels", "rows": calls + puts, "side": "CALL", "expiry": "2026-11-20", "strike": 104,
+         "entry": 1.2, "spot": 100.5, "callRows": LEVEL_CALLS, "putRows": LEVEL_PUTS},
+        {**base, "name": "put levels fill", "rows": calls + puts, "side": "PUT", "expiry": "2026-11-20", "strike": 96,
+         "entry": 1.2, "spot": 99.5, "callRows": LEVEL_CALLS, "putRows": LEVEL_PUTS},
+        {**base, "name": "levels half cents", "rows": [_row(k, em=1.005) for k in (100, 101, 102, 103)], "side": "CALL",
+         "expiry": "2026-11-20", "strike": 101, "entry": 0.125, "spot": 100.125,
+         "callRows": [{"side": "CALL", "strike": 100.375, "liquidity_labels": []}, {"side": "CALL", "strike": 102.5, "liquidity_labels": ["OI WALL"]}]},
         # A penny option.
         {**base, "name": "penny", "rows": [_row(110, bid=0.0, ask=0.01, delta=0.004, gamma=0.001)], "side": "CALL",
          "expiry": "2026-11-20", "strike": 110, "entry": 0.01, "spot": 100.0},
@@ -126,7 +146,8 @@ def _mine(case: dict) -> dict | None:
     else:
         plan = cp.build(case["rows"], side=case["side"], expiry=case["expiry"], strike=case["strike"], entry=case["entry"],
                         spot=case["spot"], expiry_expected_moves=case.get("moves"), first_live=day,
-                        default_expiry=case.get("defaultExpiry", ""))
+                        default_expiry=case.get("defaultExpiry", ""),
+                        level_rows=cp.cp_levels({"callRows": case.get("callRows"), "putRows": case.get("putRows")}, case["side"]))
     return plan
 
 
@@ -164,7 +185,7 @@ def _differences(truth, names) -> list:
 
 def test_every_edge_chain_matches_the_chart_exactly(truth):
     names = [c["name"] for c in edge_cases()]
-    assert len(names) == 16
+    assert len(names) == 19
     assert _differences(truth, names) == []
 
 
@@ -304,3 +325,22 @@ def test_rebase_invents_nothing():
     # No stock price, or not a plan: nothing.
     assert cp.rebase(old, 1.2, None) is None and cp.rebase(None, 1.2, 100.0) is None
     assert cp.walls([_row(104)], "CALL", "2026-11-20", 100.0, None) == []
+
+
+def test_cp_levels_become_the_targets_and_rebase_keeps_them():
+    """2026-12-03 IBM: "270 is the next target in puts" - the C/P Levels put strikes are the targets, nearest first;
+    the 0-delta far puts and a strike right at the stock are not; rebase from another stock price re-applies it."""
+    puts = [_row(k, "PUT", em=6.16, delta=0.2) for k in (262.5, 265, 267.5, 270, 272.5)]
+    chain = {"selectedExpiryChainRows": puts, "currentAtm": {}, "scannedAt": "x",
+             "putRows": [{"side": "PUT", "strike": 270, "liquidity_labels": ["OI WALL", "HIGH VOL"]},
+                         {"side": "PUT", "strike": 155, "liquidity_labels": ["HIGH OI"]},
+                         {"side": "PUT", "strike": 274, "liquidity_labels": []},
+                         {"side": "PUT", "strike": 267.5, "liquidity_labels": []},
+                         {"side": "PUT", "strike": 260, "liquidity_labels": ["HIGH OI"]}]}
+    plan = cp.from_chain(chain, bear=True, expiry="2026-11-20", strike=267.5, entry=0.62, spot=274.6)
+    assert [(t["label"], t["stock"], t["reason"]) for t in plan["targets"]] == [
+        ("T1", 270.0, "C/P Levels OI WALL · HIGH VOL"), ("T2", 267.5, "C/P Levels"), ("T3", 260.0, "C/P Levels HIGH OI")]
+    assert (plan["t1"], plan["t2"], plan["t3"]) == (270.0, 267.5, 260.0)
+    # bought a little later with the stock at 271.5: 270 is now under a quarter move away, so it drops out
+    based = cp.rebase(plan, 0.9, 271.5)
+    assert [t["stock"] for t in based["targets"]][:2] == [268.42, 267.5]

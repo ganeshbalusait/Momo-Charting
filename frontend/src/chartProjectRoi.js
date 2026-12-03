@@ -190,6 +190,35 @@ function wallNearestExit({ walls = [], spot, target, isCall }) {
     .sort((left, right) => Math.abs(Number(left.price) - target) - Math.abs(Number(right.price) - target))[0] || null;
 }
 
+// The C/P Levels targets (Ganesh 2026-12-03, IBM put chart: "270 is the next target in puts" ... "Use this reference
+// for calls and puts for targets"): the strikes of the C/P Levels side table (the chain payload's callRows / putRows)
+// past the stock in the trade's direction, nearest first. A strike closer than a quarter of the expected move is no
+// target (IBM 275 call with the stock at 274.65), nor one past four expected moves (the 0-delta 150-170 puts).
+// momx/chart_plan.py level_targets() is the same rule.
+export const LEVEL_TARGET_MIN_MOVES = 0.25;
+export const LEVEL_TARGET_MAX_MOVES = 4;
+
+export function projectRoiLevelTargets({ levelRows = [], side = "CALL", spot = 0, expectedMove = 0 } = {}) {
+  const price = positive(spot);
+  const move = positive(expectedMove);
+  if (!price || !move) return [];
+  const isCall = sideOf(side) === "CALL";
+  const sign = isCall ? 1 : -1;
+  const seen = new Set();
+  const out = [];
+  for (const row of Array.isArray(levelRows) ? levelRows : []) {
+    if (sideOf(row?.side) !== sideOf(side)) continue;
+    const strike = round2(Number(row?.strike));
+    if (!(strike > 0) || seen.has(strike)) continue;
+    const away = round2(sign * (strike - price));
+    if (away < round2(move * LEVEL_TARGET_MIN_MOVES) || away > round2(move * LEVEL_TARGET_MAX_MOVES)) continue;
+    seen.add(strike);
+    const labels = (Array.isArray(row?.liquidity_labels) ? row.liquidity_labels : []).map((label) => String(label || "").trim()).filter(Boolean);
+    out.push({ stock: strike, reason: labels.length ? `C/P Levels ${labels.join(" · ")}` : "C/P Levels" });
+  }
+  return out.sort((left, right) => sign * (left.stock - right.stock));
+}
+
 // Everything the card and the chart lines show, from the live chain plus the
 // trader's choices. `plan` fields left null/undefined fall back to live values.
 export function buildProjectRoi({
@@ -198,6 +227,7 @@ export function buildProjectRoi({
   expiryExpectedMoves = null,
   defaultExpiry = "",
   walls = [],
+  levelRows = [],
   plan = {},
   now = new Date(),
 } = {}) {
@@ -288,17 +318,30 @@ export function buildProjectRoi({
     levelAt("target", target, positive(plan?.target) ? "your target" : "full expected move"),
     levelAt("t3", wallLevel, "OI level past the move"),
   ].filter((level) => level.stock > 0);
-  // Nearest first; a level that repeats another (a slider target dragged
-  // onto the half move) is shown once.
-  const nearTargets = candidates
-    .filter((level, index) => candidates.findIndex((other) => Math.abs(other.stock - level.stock) < 0.005) === index)
-    .sort((left, right) => sign * (left.stock - right.stock));
   // How many targets to show: 1-6 (Ganesh 2026-11-11: "I use 1,2,3,4,5,6
   // give switch"), default 3. T4-T6 are runner levels past T3 ("if it
   // reaches T3, where is T4, T5?"): 2x, 2.5x and 3x the expected move, or
   // half a move past the previous target when T3 is already out there.
   const wantedCount = Math.round(Number(plan?.targetCount) || 3);
   const targetCount = Math.min(6, Math.max(1, wantedCount));
+  const unique = (levels) => levels
+    .filter((level, index) => levels.findIndex((other) => Math.abs(other.stock - level.stock) < 0.005) === index);
+  const nearestFirst = (left, right) => sign * (left.stock - right.stock);
+  // C/P Levels first (2026-12-03): every level is a target, a typed target too; the old levels above fill only the
+  // slots the levels leave, nearest first. Without levels: the old three. A repeat of another level is shown once.
+  const levelTargets = row && expectedMove ? projectRoiLevelTargets({ levelRows, side, spot: price, expectedMove })
+    .map((level) => ({ ...levelAt(`lvl-${level.stock}`, level.stock, level.reason) })) : [];
+  let nearTargets;
+  if (levelTargets.length) {
+    const kept = unique([...levelTargets, ...(positive(plan?.target) ? [levelAt("target", target, "your target")] : [])]);
+    const fill = unique([...kept, ...candidates.filter((level) => level.key !== "target" || !positive(plan?.target))
+      .sort(nearestFirst)]).slice(kept.length);
+    nearTargets = [...kept, ...fill.slice(0, Math.max(0, targetCount - kept.length))].sort(nearestFirst);
+  } else {
+    // Nearest first; a level that repeats another (a slider target dragged
+    // onto the half move) is shown once.
+    nearTargets = unique(candidates).sort(nearestFirst);
+  }
   const runners = [];
   if (targetCount > nearTargets.length && expectedMove > 0 && price > 0 && nearTargets.length) {
     let farthest = nearTargets.at(-1).stock;

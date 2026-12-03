@@ -30,6 +30,9 @@ from typing import Any, Mapping
 STOP_LOSS_SHARE = 0.5
 #: The chart's ENTRY contract: OTM, |delta| under this and closest to it.
 ENTRY_DELTA = 0.2
+#: C/P Levels targets (2026-12-03): a level closer than this many expected moves is no target, nor one past the max.
+LEVEL_TARGET_MIN_MOVES = 0.25
+LEVEL_TARGET_MAX_MOVES = 4
 
 
 def _number(value: Any) -> float:
@@ -245,9 +248,40 @@ def find_row(rows: Any, side: Any, expiry: str, strike: Any) -> Mapping | None:
     return None
 
 
+def _js_number(value: float) -> str:
+    """A number as JavaScript's template string writes it (270 -> "270", 267.5 -> "267.5")."""
+    return str(int(value)) if float(value).is_integer() else repr(float(value))
+
+
+def level_targets(level_rows: Any, side: Any, spot: Any, expected_move: Any) -> list[tuple[float, str]]:
+    """projectRoiLevelTargets: the C/P Levels strikes (the chain's callRows / putRows) past the stock in the
+    trade's direction, from a quarter of the expected move to four moves out, nearest first:
+    [(strike, reason), ...]. Ganesh 2026-12-03: "Use this reference for calls and puts for targets"."""
+    price, move = _positive(spot), _positive(expected_move)
+    if not price or not move:
+        return []
+    name = side_of(side)
+    sign = 1 if name == "CALL" else -1
+    seen, out = set(), []
+    for row in _rows(level_rows):
+        if side_of(row.get("side")) != name:
+            continue
+        strike = round2(_number(row.get("strike")))
+        if not strike > 0 or strike in seen:
+            continue
+        away = round2(sign * (strike - price))
+        if away < round2(move * LEVEL_TARGET_MIN_MOVES) or away > round2(move * LEVEL_TARGET_MAX_MOVES):
+            continue
+        seen.add(strike)
+        labels = [str(label or "").strip() for label in (row.get("liquidity_labels") or []) if str(label or "").strip()]
+        out.append((strike, f"C/P Levels {' · '.join(labels)}" if labels else "C/P Levels"))
+    out.sort(key=lambda level: sign * level[0])
+    return out
+
+
 def build(rows: Any, *, side: Any, expiry: str, strike: Any, entry: Any, spot: Any,
           expiry_expected_moves: Mapping | None = None, first_live: str | None = None,
-          default_expiry: str = "") -> dict | None:
+          default_expiry: str = "", level_rows: Any = None) -> dict | None:
     """The chart's plan for ONE contract the bot has chosen, as buildProjectRoi
     gives it when the trader has typed a fill: plan = {side, expiry, strike,
     entry, entrySpot: spot} with the stock at `spot`.
@@ -277,15 +311,24 @@ def build(rows: Any, *, side: Any, expiry: str, strike: Any, entry: Any, spot: A
     candidates = [c for c in (("t1", round2(_positive(half)), "half the expected move"),
                               ("target", round2(_positive(target)), "full expected move"),
                               ("t3", round2(_positive(wall)), "OI level past the move")) if c[1] > 0]
-    near = []
-    for index, level in enumerate(candidates):
-        first = next(i for i, other in enumerate(candidates) if abs(other[1] - level[1]) < 0.005)
-        if first == index:
-            near.append(level)
-    near.sort(key=lambda level: sign * level[1])
+    wanted = 3
+    levels = [(f"lvl-{_js_number(stock)}", stock, reason) for stock, reason in level_targets(level_rows, name, price, move)]         if move else []
+    if levels:
+        # C/P Levels first: every level is a target; the old levels fill only the slots left, nearest first.
+        fill = []
+        for level in sorted(candidates, key=lambda level: sign * level[1]):
+            if all(abs(other[1] - level[1]) >= 0.005 for other in levels + fill):
+                fill.append(level)
+        near = sorted(levels + fill[:max(0, wanted - len(levels))], key=lambda level: sign * level[1])
+    else:
+        near = []
+        for index, level in enumerate(candidates):
+            first = next(i for i, other in enumerate(candidates) if abs(other[1] - level[1]) < 0.005)
+            if first == index:
+                near.append(level)
+        near.sort(key=lambda level: sign * level[1])
     # The chart always shows three: when two of them collapse into one, it adds
     # runner levels past the last (2x, 2.5x, 3x the move, at least half a move on).
-    wanted = 3
     runners = []
     if wanted > len(near) and move > 0 and near:
         farthest = near[-1][1]
@@ -333,12 +376,26 @@ def from_chain(chain: Mapping | None, *, bear: bool, expiry: str, strike: Any, e
     atm = chain.get("currentAtm") if isinstance(chain.get("currentAtm"), Mapping) else {}
     atm_expiry, atm_move = str(atm.get("expiry") or "")[:10], _number(atm.get("expectedMove"))
     moves = {atm_expiry: atm_move} if atm_expiry and atm_move > 0 else None
-    plan = build(chain.get("selectedExpiryChainRows"), side="PUT" if bear else "CALL", expiry=expiry, strike=strike,
-                 entry=entry, spot=spot, expiry_expected_moves=moves, first_live=today, default_expiry=atm_expiry)
+    side = "PUT" if bear else "CALL"
+    level_rows = cp_levels(chain, side)
+    plan = build(chain.get("selectedExpiryChainRows"), side=side, expiry=expiry, strike=strike,
+                 entry=entry, spot=spot, expiry_expected_moves=moves, first_live=today, default_expiry=atm_expiry,
+                 level_rows=level_rows)
     if plan is not None:
+        # kept so rebase() applies the same C/P Levels rule from another stock price
+        plan["levels"] = [[round2(_number(r.get("strike"))), list(r.get("liquidity_labels") or [])] for r in level_rows]
         plan["chainAt"] = chain.get("scannedAt")
         plan["walls"] = walls(chain.get("selectedExpiryChainRows"), plan["side"], plan["expiry"], spot, plan.get("expectedMove"))
     return plan
+
+
+def cp_levels(chain: Mapping | None, side: Any) -> list[dict]:
+    """The C/P Levels side table of the trade's side, as ChartProjectRoiCard passes it (side filled in)."""
+    if not isinstance(chain, Mapping):
+        return []
+    name = side_of(side)
+    rows = chain.get("callRows" if name == "CALL" else "putRows")
+    return [{**row, "side": row.get("side") or name} for row in _rows(rows)]
 
 
 #: How far each side of the signal's stock price the open-interest strikes are kept, in expected moves.
@@ -385,8 +442,10 @@ def rebase(plan: Mapping, entry: Any, spot: Any) -> dict | None:
     for wall in kept:
         if isinstance(wall, (list, tuple)) and len(wall) >= 2:
             rows.append({"expiry": key, "side": name, "strike": _number(wall[0]), "open_interest": _number(wall[1])})
+    levels = [{"side": name, "strike": level[0], "liquidity_labels": level[1]}
+              for level in (plan.get("levels") or []) if isinstance(level, (list, tuple)) and len(level) >= 2]
     return build(rows, side=name, expiry=key, strike=strike, entry=entry, spot=spot,
-                 expiry_expected_moves={key: move} if move else None)
+                 expiry_expected_moves={key: move} if move else None, level_rows=levels)
 
 
 def restop(plan: Mapping, entry: Any, spot: Any) -> tuple[float | None, float | None]:

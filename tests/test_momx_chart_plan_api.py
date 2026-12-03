@@ -162,7 +162,7 @@ def test_the_plan_from_the_signal_to_the_paper_page_the_bot_page_and_the_scoreca
     doc = paper["mirrors"][0]
     assert "limit at the live ask" in doc["rules"]["orders"] and "9:35-11:30" in doc["rules"]["entryTimes"]
     assert "10:00" not in doc["rules"]["entryTimes"] and doc["rules"]["plan"] == "chart"
-    assert "T1 = half the expected move" in doc["rules"]["exitPlan"]
+    assert "T1, T2, T3 = the C/P Levels strikes past the stock" in doc["rules"]["exitPlan"]
     assert len(doc["rows"]) == 1                                         # Y fired at 11:40 (midday): never ordered
     row = doc["rows"][0]
     assert (row["symbol"], row["rule"], row["status"], row["exitPlan"]) == ("X", "level3", "closed", "chart")

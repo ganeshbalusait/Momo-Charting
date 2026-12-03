@@ -186,7 +186,7 @@ def has_plan(t: Mapping, leg: str = "main") -> bool:
 #:            the stock trades through it;
 #:   backstop the option itself down 50% on a quote under STOP_QUOTE_SECONDS
 #:            old: sold in full on the first such tick;
-#:   targets  T1 (half the expected move), T2 (the full move), T3 (the chart's
+#:   targets  T1, T2, T3: the C/P Levels strikes past the stock (2026-12-03), else T1 (half the expected move), T2 (the full move), T3 (the chart's
 #:            open-interest strike past the move): one lot at each
 #:            (chart_plan.split_contracts). At T1 the stop moves to break-even
 #:            (the stock price at entry), at T2 to T1's stock price;
@@ -1493,7 +1493,7 @@ class PaperMirror:
     #: What an order keeps of the Bot trade's chart plan (momx/option_track.py works it out
     #: once per signal from the option chain, with the chart's own formulas).
     PLAN_KEYS = ("side", "expiry", "strike", "entrySpot", "expectedMove", "delta", "gamma", "t1", "t2", "t3",
-                 "t3FromOi", "chartExpiry", "chartStrike", "chainAt", "walls")
+                 "t3FromOi", "chartExpiry", "chartStrike", "chainAt", "walls", "levels")
 
     def _plan_attach(self, row: dict, t: Mapping) -> bool:
         """Copy the signal's chart plan onto the order once the Bot has it (it may arrive a few
@@ -1533,7 +1533,7 @@ class PaperMirror:
         except Exception:  # noqa: BLE001 - a plan that cannot be re-based keeps its signal-time targets
             based = None
         if based:
-            kept = {k: v for k, v in plan.items() if k != "walls"}
+            kept = {k: v for k, v in plan.items() if k not in ("walls", "levels")}
             kept.setdefault("signalSpot", plan.get("entrySpot"))
             kept.setdefault("signalTargets", [plan.get("t1"), plan.get("t2"), plan.get("t3")])
             kept.update(entrySpot=based["entrySpot"], t1=based["t1"], t2=based["t2"], t3=based["t3"],
@@ -1985,9 +1985,10 @@ class PaperMirror:
                                       f"itself down 50% on a quote under {STOP_QUOTE_SECONDS:.0f} s old); the stop is checked every tick, also "
                                       "while a target sale is still working. Targets on the stock, measured from the stock "
                                       "price when the order went out: "
-                                      "T1 = half the expected move: sell 1 of 3 and stop to break-even (the stock price at entry); "
-                                      "T2 = the full expected move: sell 1 and stop to T1; T3 = the biggest open-interest strike "
-                                      "past the move (1.5x the move when there is none): sell the last. 2 contracts: T1 and T2; "
+                                      "T1, T2, T3 = the C/P Levels strikes past the stock, nearest first (a quarter of the expected move to "
+                                      "4 moves out; half the move, the full move and the open-interest strike past it fill in when "
+                                      "there are fewer): T1 sells 1 of 3 and moves the stop to break-even (the stock price at entry); "
+                                      "T2 sells 1 and moves the stop to T1; T3 sells the last. 2 contracts: T1 and T2; "
                                       "1 contract: T2. Also the Bot's exit (a 5-minute candle closing past the 21 EMA) and the "
                                       "15:52 close; fills not guaranteed",
                           "planSince": "orders from before the chart plan keep their older exit plan until closed",

@@ -24791,6 +24791,8 @@ function OiFinderCandleChart({
             defaultExpiry={currentAtm?.expiry}
             expectedMove={currentAtm?.expectedMove}
             walls={wallLevels}
+            callLevels={callRows}
+            putLevels={putRows}
             seriesRef={chartSeriesRef}
             seriesVersion={chartSeriesResetVersion}
             autoscaleRef={projectRoiAutoscaleRef}

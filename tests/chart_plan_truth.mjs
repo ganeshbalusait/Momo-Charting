@@ -37,8 +37,13 @@ for (const item of readJson(casesFile)) {
   const defaultExpiry = item.defaultExpiry ?? String(atm.expiry || "").slice(0, 10);
   const moves = item.moves !== undefined ? item.moves
     : (defaultExpiry && Number(atm.expectedMove) > 0 ? { [defaultExpiry]: Number(atm.expectedMove) } : null);
+  // The C/P Levels side tables, as ChartProjectRoiCard passes them (side filled in).
+  const levelRows = [
+    ...((chain ? chain.callRows : item.callRows) || []).map((row) => ({ ...row, side: row?.side || "CALL" })),
+    ...((chain ? chain.putRows : item.putRows) || []).map((row) => ({ ...row, side: row?.side || "PUT" })),
+  ];
   const result = buildProjectRoi({
-    rows, spot: item.spot, defaultExpiry, expiryExpectedMoves: moves, now,
+    rows, spot: item.spot, defaultExpiry, expiryExpectedMoves: moves, now, levelRows,
     plan: { side: item.side, expiry: item.expiry, strike: item.strike, entry: item.entry, entrySpot: item.spot },
   });
   const live = projectRoiExpiries(rows, now);

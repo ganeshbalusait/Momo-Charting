@@ -560,7 +560,7 @@ export const DESK_PLAN_RULES = [
   "Buys go in from 9:35 to 11:30 AM and from 1:00 to 3:30 PM ET, as soon as the setup is there. From 9:35 to 9:45 the ticker only has to be in the top of its board; from 9:45 it has to stay there for 5 minutes. A signal with no chart plan (no stop and no targets could be worked out) is not bought.",
   "Entry: a limit order at the option's ask when the signal comes (the 0.20-delta contract, 3 or more contracts).",
   "Stop: the stock price where the option is down 50% from the entry, from the chart's own formula. The moment the stock trades through it, everything is sold. As a backstop, the option itself down 50% on a fresh quote also sells everything on the first tick.",
-  "Targets on the stock: T1 is half the expected move, T2 is the full expected move, T3 is the biggest open-interest strike past the move (1.5 times the move when there is none).",
+  "Targets on the stock: T1, T2, T3 are the C/P Levels strikes past the stock, nearest first, from a quarter of the expected move to 4 moves out. When there are fewer, half the expected move, the full move and the biggest open-interest strike past the move fill in.",
   "With 3 contracts: sell 1 at T1 and move the stop to break-even (the stock price at entry); sell 1 at T2 and move the stop to T1; sell the last at T3. With 2 contracts: T1 and T2. With 1: T2.",
   "Also sold: when a 5-minute candle closes past the 21 EMA, and whatever is left at the 3:50 PM close.",
 ];

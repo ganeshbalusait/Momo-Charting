@@ -511,7 +511,7 @@ def test_the_rules_text_describes_the_chart_plan(tmp_path):
     # Was: "10:00-11:00" and "no buys 9:30-10:00" (the 10:00 rule, removed 2026-11-13).
     assert "9:35-11:30 AM and 1:00-3:30 PM" in rules["entryTimes"] and "10:00" not in rules["entryTimes"]
     assert "no chart plan" in rules["entryTimes"] and rules["plan"] == "chart" == pm.EXIT_PLAN
-    for words in ("T1 = half the expected move", "T2 = the full expected move", "open-interest strike", "break-even",
+    for words in ("T1, T2, T3 = the C/P Levels strikes past the stock", "half the move, the full move", "open-interest strike", "break-even",
                   "stock trades through", "21 EMA", "15:52"):
         assert words in rules["exitPlan"], words
     assert "+100%" not in rules["exitPlan"] and "older exit plan" in rules["planSince"]
