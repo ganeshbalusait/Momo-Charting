@@ -589,6 +589,7 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
     await withApp({ view: "Bot", viewport, storage: OPEN_ON_IT, fakeReads: server.fakeReads, fakeWrites: server.fakeWrites }, async (app) => {
       const panel = app.page.locator(PANEL);
       await panel.locator(".tt-rules", { hasText: "If Webull did not sell, nothing is sold here." }).waitFor({ timeout: 60_000 });
+      assert.match(await panel.locator(".tt-rules").textContent(), /its stop moves to \+30% profit, then trails at half the best bid/);
       await panel.locator("[data-testid='tt-row']").first().click();
       const run = panel.locator("[data-testid='tt-run']");
       await run.waitFor();

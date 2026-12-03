@@ -585,3 +585,23 @@ def test_the_journal_ai_read_is_one_call_a_day_for_the_owner_only(tmp_path, monk
     assert down[0] == 503
     saved = _json.loads((world.engine.directory / "journal_review.json").read_text(encoding="utf-8"))
     assert saved["day"] == "2026-12-03" and saved["entry"]["status"] == "done"
+
+
+def test_a_one_contract_entry_sells_at_its_30_pct_floor_after_doubling(tmp_path, monkeypatch, world):
+    # 2026-12-03 his "For 1 cons it reach 100% move SL to 30% profit then use trailing stop to 50%".
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            api.post(ROUTE + "/entry", dict(BODY, qty=1), headers=ADMIN)
+            world.work()
+            world.fake.fill(MARGIN_ID, "BUY", 1, 1.10)
+            world.work()
+            world.quotes[CALL] = {"bid": 2.20, "ask": 2.30}
+            world.work()
+            _, mid = api.get(ROUTE + "/webull", headers=ADMIN)
+            world.quotes[CALL] = {"bid": 1.43, "ask": 1.50}
+            world.work()
+            world.work()
+    assert mid["legs"][0]["levels"]["trailStop"] == 1.43
+    sells = [o for o in world.places(MARGIN_ID) if o["side"] == "SELL"]
+    assert [(o["quantity"], o["limit_price"]) for o in sells] == [("1", "1.43")]

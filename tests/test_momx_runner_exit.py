@@ -47,13 +47,46 @@ def test_a_bid_above_the_trail_resets_the_count():
     assert s["trailChecks"] == 1
 
 
-def test_one_contract_sells_nothing_at_100_then_trails_from_break_even():
+def test_one_contract_at_100_moves_its_stop_to_30_pct_profit_then_trails_half_the_best_bid():
+    # 2026-12-03 his "For 1 cons it reach 100% move SL to 30% profit then use trailing stop to 50%" (QQQ ran to
+    # +440% after the old break-even trail sold it at +8%).
     s = new_state()
     act = _go(s, 2.20, held=1)
     assert act["kind"] == "double" and act["qty"] == 0
-    assert s["phase"] == "runner"
+    assert s["phase"] == "runner" and s["floor"] == 1.43
+    assert trail_stop(s, 1.10) == 1.43                   # +30% on $1.10 paid
+    assert _go(s, 2.00, held=1) is None                  # runner returned once only
+    _go(s, 4.00, held=1)
+    assert trail_stop(s, 1.10) == 2.00                   # half of the $4.00 best bid is above the floor
+    assert _go(s, 2.00, held=1) is None                  # first check at the stop
+    act = _go(s, 2.00, held=1)
+    assert act["kind"] == "trail" and act["qty"] == 1
+
+
+def test_one_contract_floor_sells_when_the_bid_falls_back_to_30_pct_profit():
+    s = new_state()
+    _go(s, 2.20, held=1)
+    _go(s, 2.60, held=1)                                 # half of 2.60 is 1.30, under the 1.43 floor
+    assert trail_stop(s, 1.10) == 1.43
+    assert _go(s, 1.43, held=1) is None
+    act = _go(s, 1.43, held=1)
+    assert act["kind"] == "trail" and act["text"] == (
+        "Trailing stop: the bid $1.43 is at or under the stop $1.43 (the higher of +30% on the $1.10 paid and half "
+        "the best bid $2.60), sold 1 at $1.43.")
+
+
+def test_todays_qqq_would_have_sold_at_its_30_pct_floor():
+    s = new_state()
+    step(s, bid=1.04, entry=0.52, held=1, side="CALL", stock=None, stop_stock=None)
+    step(s, bid=1.08, entry=0.52, held=1, side="CALL", stock=None, stop_stock=None)
+    assert trail_stop(s, 0.52) == 0.68
+
+
+def test_three_contracts_keep_the_old_runner_trail():
+    s = new_state()
+    _go(s, 2.20, held=3)
+    assert "floor" not in s or s["floor"] is None
     assert trail_stop(s, 1.10) == 1.10
-    assert _go(s, 2.00, held=1) is None  # runner returned once only
 
 
 def test_option_stop_needs_two_checks_before_100():
@@ -118,7 +151,8 @@ def test_texts_are_exact():
     assert act["text"] == "Up 100%: sold 2 at $2.20. The other 1 trail $1.10 (best bid less the $1.10 paid)."
     s = new_state()
     act = _go(s, 2.20, held=1)
-    assert act["text"] == "Up 100%: holding 1. Its stop is now break-even $1.10 and trails the best bid."
+    assert act["text"] == ("Up 100%: holding 1. Its stop is now +30% profit $1.43, and it trails at half the best bid "
+                           "once that is higher.")
     s = new_state()
     _go(s, 2.20, held=3)
     _go(s, 3.30)

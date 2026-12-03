@@ -1431,7 +1431,14 @@ def test_one_chart_contract_sells_nothing_at_double_and_trails(world):
     world.step(trader)
     trade = run_of(trader)["open"]
     assert trade["held"] == 1 and trade["sells"] == []
-    assert trade["events"][-1]["text"] == "Up 100%: holding 1. Its stop is now break-even $1.10 and trails the best bid."
+    # 2026-12-03 his "For 1 cons it reach 100% move SL to 30% profit then use trailing stop to 50%"
+    assert trade["events"][-1]["text"] == ("Up 100%: holding 1. Its stop is now +30% profit $1.43, and it trails at "
+                                           "half the best bid once that is higher.")
+    world.set(100.5, bid=1.40, ask=1.50)                      # back under the +30% floor: sold on the second check
+    world.step(trader)
+    world.step(trader)
+    trade = run_of(trader)["trades"][0]
+    assert [s["price"] for s in trade["sells"]] == [1.40] and trade["pl"] == 30.0
 
 
 def test_chart_trade_ignores_t1_t2_t3(world):

@@ -2,6 +2,15 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-03T11:50:00-05:00",
+      "heading": "One-contract trades: lock +30% at +100%, then trail half the best bid",
+      "items": [
+        "A one-contract trade (Simulation and Webull practice) that doubles no longer drops to a break-even stop. Its stop moves to +30% profit on what you paid.",
+        "After that the stop trails at half the best bid once that is higher, so a run like today's QQQ keeps most of the move instead of selling near what was paid.",
+        "Trades of 2 or more contracts keep the old rule. Trades already closed keep their own numbers."
+      ]
+    },
+    {
       "at": "2026-12-03T11:30:00-05:00",
       "heading": "Webull Journal: today's AI read, one a day",
       "items": [

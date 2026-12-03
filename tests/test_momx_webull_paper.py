@@ -2358,3 +2358,16 @@ def test_journal_trades_say_how_the_app_trade_ended_or_that_he_made_it():
     out = wp.tag_outcomes(trades, legs, "margin")
     assert out[0]["outcome"]["key"] == "stop" and out[0]["entryId"] == "e1"
     assert out[1]["outcome"] is None
+
+
+def test_one_contract_at_double_moves_its_stop_to_30_pct_profit_in_webull(tmp_path):
+    # 2026-12-03 his "For 1 cons it reach 100% move SL to 30% profit then use trailing stop to 50%".
+    eng, fake, clock, quotes, alerts = bought(tmp_path, n=1)
+    quotes.bid = 2.00
+    tick(eng, clock)
+    assert fake.placed(MARGIN_ID, "SELL") == []
+    assert leg_of(eng)["levels"]["trailStop"] == 1.30 and leg_of(eng)["levels"]["targetHit"] is True
+    quotes.bid = 1.30
+    tick(eng, clock)
+    tick(eng, clock)
+    assert [(o["quantity"], o["limit_price"]) for o in fake.placed(MARGIN_ID, "SELL")] == [("1", "1.30")]
