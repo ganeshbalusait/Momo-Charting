@@ -1,4 +1,5 @@
 import { premarketPollEnabled } from "./premarketPollPolicy.js";
+import { chainTaggedStrikes, taggedRoiTargets } from "./chainRoiTargets.js";
 import MarketClock from "./MarketClock.jsx";
 import { BaselineSeries, CandlestickSeries, CrosshairMode, HistogramSeries, LineSeries, TickMarkType, TrackingModeExitMode, createChart, createSeriesMarkers } from "lightweight-charts";
 import { fetchWithNetworkRetry } from "./momxNetworkRetry.js";
@@ -6339,7 +6340,9 @@ function OptionRoiCell({ estimate, highlighted = false, side = "call" }) {
   return (
     <td
       className={`${classes} is-target${highlightClassNames(highlighted)}`}
-      title={`Stock target ${formatOptionStrike(estimate.targetStrike)}: (${formatCurrency(estimate.estimatedExitPrice)} target Mark ÷ ${formatCurrency(estimate.entryPrice)} original entry − 1) × 100 = ${estimate.percent}%`}
+      title={estimate.source === "intrinsic"
+        ? `Stock target ${formatOptionStrike(estimate.targetStrike)}: the ${formatOptionStrike(estimate.entryStrike)} ${sideName} is worth at least ${formatCurrency(estimate.estimatedExitPrice)} there (intrinsic) ÷ ${formatCurrency(estimate.entryPrice)} entry − 1 = ${estimate.percent}%`
+        : `Stock target ${formatOptionStrike(estimate.targetStrike)}: (${formatCurrency(estimate.estimatedExitPrice)} target Mark ÷ ${formatCurrency(estimate.entryPrice)} original entry − 1) × 100 = ${estimate.percent}%`}
     >
       {estimate.percent}%
     </td>
@@ -6663,6 +6666,15 @@ function TosExpiryAccordion({
         .reduce((best, row) => best == null || Math.abs(row.strike - target) < Math.abs(best - target) ? row.strike : best, null);
       const callEmStrike = spotPrice > 0 && chain.expectedMove > 0 ? nearestStrikeTo(spotPrice + chain.expectedMove, "call") : null;
       const putEmStrike = spotPrice > 0 && chain.expectedMove > 0 ? nearestStrikeTo(spotPrice - chain.expectedMove, "put") : null;
+      // ROI targets = the tagged strikes only (HIGH VOL, OI WALL, STRONG / MOD OI, EM HIGH / LOW), before and past the
+      // entry (2026-12-03, Ganesh chose "Tagged strikes only"; chainRoiTargets.js)
+      const taggedStrikes = chainTaggedStrikes(chain.rows, { oiLevelModel: chain.oiLevelModel, emHighStrike: callEmStrike, emLowStrike: putEmStrike });
+      const roiMaps = {
+        call: taggedRoiTargets(chain.callRoi, { side: "CALL", spot: spotPrice, tagged: taggedStrikes }),
+        callGamma: taggedRoiTargets(chain.callGammaRoi, { side: "CALL", spot: spotPrice, tagged: taggedStrikes, project: calculateGammaRoiEstimate }),
+        put: taggedRoiTargets(chain.putRoi, { side: "PUT", spot: spotPrice, tagged: taggedStrikes }),
+        putGamma: taggedRoiTargets(chain.putGammaRoi, { side: "PUT", spot: spotPrice, tagged: taggedStrikes, project: calculateGammaRoiEstimate }),
+      };
       return <section className={`charts-oi-expiry-item ${isOpen ? "is-open" : ""}`} key={item.expiry}>
         <button type="button" className="charts-oi-expiry-row" onClick={() => toggle(item.expiry)} aria-expanded={isOpen}>
           <span className="charts-oi-expiry-arrow" aria-hidden="true">{isOpen ? "v" : ">"}</span>
@@ -6683,14 +6695,14 @@ function TosExpiryAccordion({
               count, and keying on those kept snapping the scroll position
               away while the trader was reading the chain. */}
           <TosAtmPositionedScroll positionKey={`${symbol || "ticker"}-${item.expiry}-${strikeDepth}-${displayRows.length ? "ready" : "empty"}`}><table>
-            <thead><tr><th colSpan="6" className="call-head">CALLS</th><th className="strike-head"><ChainStrikeDepthSelect value={strikeDepth} onChange={setStrikeDepth} /></th><th colSpan="6" className="put-head">PUTS</th></tr><tr><th title="ROI = (row Mark ÷ nearest call below 0.20-delta entry Mark − 1) × 100">ROI</th><th title="Gamma ROI projects the same entry call to this stock target using Delta + Gamma">Γ ROI</th><th>Mark</th><th>Vol</th><th>OI</th><th>Delta</th><th>Strike</th><th>Delta</th><th>OI</th><th>Vol</th><th>Mark</th><th title="Gamma ROI projects the same entry put to this stock target using Delta + Gamma">Γ ROI</th><th title="ROI = (row Mark ÷ nearest put below 0.20-delta entry Mark − 1) × 100">ROI</th></tr></thead>
+            <thead><tr><th colSpan="6" className="call-head">CALLS</th><th className="strike-head"><ChainStrikeDepthSelect value={strikeDepth} onChange={setStrikeDepth} /></th><th colSpan="6" className="put-head">PUTS</th></tr><tr><th title="ROI on the tagged strikes (HIGH VOL, OI WALL, STRONG / MOD OI, EM HIGH): before the entry (row Mark ÷ entry Mark − 1) × 100; past the entry the entry call's value with the stock at that strike (at least its intrinsic value)">ROI</th><th title="Gamma ROI projects the same entry call to each tagged stock target using Delta + Gamma">Γ ROI</th><th>Mark</th><th>Vol</th><th>OI</th><th>Delta</th><th>Strike</th><th>Delta</th><th>OI</th><th>Vol</th><th>Mark</th><th title="Gamma ROI projects the same entry put to each tagged stock target using Delta + Gamma">Γ ROI</th><th title="ROI on the tagged strikes (HIGH VOL, OI WALL, STRONG / MOD OI, EM LOW): before the entry (row Mark ÷ entry Mark − 1) × 100; past the entry the entry put's value with the stock at that strike (at least its intrinsic value)">ROI</th></tr></thead>
             <tbody>{displayRows.length ? displayRows.map((row) => {
               const isAtm = Number(row.strike) === Number(chain.atmStrike);
               const isEmHigh = Number(row.strike) === Number(callEmStrike);
               const isEmLow = Number(row.strike) === Number(putEmStrike);
               return <tr key={`${item.expiry}-${row.strike}`} className={`${isAtm ? "is-atm" : ""} ${isEmHigh ? "is-em-high" : ""} ${isEmLow ? "is-em-low" : ""}`.trim()}>
-              <OptionRoiCell estimate={chain.callRoi.get(Number(row.strike))} highlighted={highlight(row.call)} side="call" />
-              <OptionGammaRoiCell estimate={chain.callGammaRoi.get(Number(row.strike))} highlighted={highlight(row.call)} side="call" />
+              <OptionRoiCell estimate={roiMaps.call.get(Number(row.strike))} highlighted={highlight(row.call)} side="call" />
+              <OptionGammaRoiCell estimate={roiMaps.callGamma.get(Number(row.strike))} highlighted={highlight(row.call)} side="call" />
               <OptionMarkCell row={row.call} highlighted={highlight(row.call)} side="call" />
               <td className={`call-value ${Number(row.strike) < spotPrice ? "is-itm" : ""} ${highlightClassNames(highlight(row.call))}`}>{value(row.call, "volume")}</td>
               <td className={`call-value ${Number(row.strike) < spotPrice ? "is-itm" : ""} ${highlightClassNames(highlight(row.call))}`}>{value(row.call, "open_interest")}</td>
@@ -6709,8 +6721,8 @@ function TosExpiryAccordion({
               <td className={`put-value ${Number(row.strike) > spotPrice ? "is-itm" : ""} ${highlightClassNames(highlight(row.put))}`}>{value(row.put, "open_interest")}</td>
               <td className={`put-value ${Number(row.strike) > spotPrice ? "is-itm" : ""} ${highlightClassNames(highlight(row.put))}`}>{value(row.put, "volume")}</td>
               <OptionMarkCell row={row.put} highlighted={highlight(row.put)} side="put" />
-              <OptionGammaRoiCell estimate={chain.putGammaRoi.get(Number(row.strike))} highlighted={highlight(row.put)} side="put" />
-              <OptionRoiCell estimate={chain.putRoi.get(Number(row.strike))} highlighted={highlight(row.put)} side="put" />
+              <OptionGammaRoiCell estimate={roiMaps.putGamma.get(Number(row.strike))} highlighted={highlight(row.put)} side="put" />
+              <OptionRoiCell estimate={roiMaps.put.get(Number(row.strike))} highlighted={highlight(row.put)} side="put" />
             </tr>;
             }) : <tr><td className="charts-oi-empty" colSpan="13">{loading ? "Loading option chain..." : "No contracts returned for this expiry."}</td></tr>}</tbody>
           </table></TosAtmPositionedScroll>
