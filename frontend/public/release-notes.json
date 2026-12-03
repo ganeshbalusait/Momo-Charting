@@ -2,6 +2,15 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-03T08:54:00-05:00",
+      "heading": "Webull: pick a day or week on the P&L calendar to see just it; My Positions in its own box",
+      "items": [
+        "Tap a day on the P&L calendar and Call vs Put, Time of day bought, Hold time, By ticker and Symbol P&L now show only that day (Dec 2 shows NVDA only, no GOOGL). A bar above the tables says \"Showing Wed, Dec 2\"; Whole range goes back.",
+        "The Week box at the end of each calendar row is now tappable too: it lists that week's trades with the week's total, and the tables follow the week. Tap it again, the ✕, another month or a new range to clear.",
+        "My Positions now has its own box under the account box (beside it on a wide screen), instead of inside it."
+      ]
+    },
+    {
       "at": "2026-12-03T08:45:00-05:00",
       "heading": "Chart ROI: Auto follows the 20 EMA, and a put stop sits above the entry",
       "items": [

@@ -76,7 +76,9 @@ function AccountCard({ account, target, today }) {
   const s = accountSummary(account);
   const positions = positionTable(account, today);
   const asOf = asOfText(account.asOf);
-  return (
+  // 2026-12-03 (his "My position why you in same box put it below box"): the account box, then My Positions in its
+  // own box under it.
+  return (<>
     <div className={"tt-card wb-card" + (target ? " is-target" : "")} data-testid={"wb-account-" + account.key}>
       <div className="tt-card-head wb-card-head">
         <h4>{String(account.name || "").toUpperCase()}{account.idTail ? <span className="wb-tail"> ···{account.idTail}</span> : null}</h4>
@@ -97,6 +99,8 @@ function AccountCard({ account, target, today }) {
         ))}
       </div>
       {account.error ? <p className="wb-note">{account.error}</p> : null}
+    </div>
+    <div className="tt-card wb-card wb-pos-card" data-testid={"wb-positions-" + account.key}>
       <h5 className="wb-pos-head" data-testid="wb-pos-head">My Positions ({positions.length})</h5>
       {positions.length ? (
         <div className="wb-pos-scroll">
@@ -122,7 +126,7 @@ function AccountCard({ account, target, today }) {
         </div>
       ) : <p className="tt-why">No positions.</p>}
     </div>
-  );
+  </>);
 }
 
 /** "YYYY-MM-DD" on the ET clock. */

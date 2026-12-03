@@ -4,7 +4,7 @@
 // (the engine's `journal`), so his own Webull trades are in it too. Words and numbers: webullPnl.js.
 import { useEffect, useRef, useState } from "react";
 import {
-  PNL_DEFAULT_RANGE, PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, pnlDayTrades, pnlTradeDays,
+  PNL_DEFAULT_RANGE, PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, pnlDayTrades, pnlTradeDays, pnlWeekTrades, pnlPickPeriod,
 } from "./webullPnl.js";
 
 const ACCOUNTS = [["cash", "Cash"], ["margin", "Margin"]];
@@ -56,26 +56,31 @@ function TradeRows({ rows }) {
 }
 
 // 2026-12-02 (his "Like this", the Ticker trader's calendar): the same boxes, words and buttons as that page.
-function Calendar({ acct, today }) {
+// 2026-12-03 (his "why I see Google also when I choose it from calendar like Dec 2nd it will show or week show fix
+// it"): the pick (a day, or a week box) lives in WebullPnl, so the tables and the scorecard below show that period.
+function Calendar({ acct, today, pick, onPick }) {
   const thisMonth = today.slice(0, 7);
   const [month, setMonth] = useState(null);
   const shown = month || pnlDefaultMonth(acct, today);
   const cal = pnlCalendar(acct, shown, today);
   // 2026-12-02 ("When I click on any days I want to see the trades"): a tap on a traded day lists its trades
-  // under the calendar; a second tap on it closes them.
-  const [day, setDay] = useState("");
-  const picked = day && day.slice(0, 7) === cal.key ? pnlDayTrades(acct, day) : null;
+  // under the calendar; a second tap on it closes them. A week box does the same for its week.
+  const mine = pick && pick.month === cal.key ? pick : null;
+  const picked = !mine ? null : mine.kind === "week" ? pnlWeekTrades(acct, mine.key, cal.key) : pnlDayTrades(acct, mine.key);
   const panel = useRef(null);
-  useEffect(() => { if (picked) panel.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }, [day]);
-  const pick = (c) => { if (c.pnl) setDay((d) => (d === c.key ? "" : c.key)); };
+  useEffect(() => { if (picked) panel.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }, [mine?.kind, mine?.key]);
+  const pickOne = (kind, key) => onPick(mine && mine.kind === kind && mine.key === key ? null : { kind, key, month: cal.key });
+  const pick1 = (c) => { if (c.pnl) pickOne("day", c.key); };
+  const goMonth = (m) => { setMonth(m); onPick(null); };
+  const dayPicked = (key) => mine?.kind === "day" && mine.key === key;
   return (
     <div className="wb-pnl-cal" data-testid="wb-pnl-calendar">
       <div className="desk-card-head">
         <h4 data-testid="wb-cal-month">{cal.label}</h4>
         <span className="desk-cal-nav">
-          <button type="button" className="desk-btn" data-testid="wb-cal-prev" aria-label="Previous month" onClick={() => setMonth(cal.prev)}>‹</button>
-          <button type="button" className="desk-btn" data-testid="wb-cal-this" onClick={() => setMonth(thisMonth)} disabled={cal.key === thisMonth}>This month</button>
-          <button type="button" className="desk-btn" data-testid="wb-cal-next" aria-label="Next month" onClick={() => setMonth(cal.next)} disabled={cal.key >= thisMonth}>›</button>
+          <button type="button" className="desk-btn" data-testid="wb-cal-prev" aria-label="Previous month" onClick={() => goMonth(cal.prev)}>‹</button>
+          <button type="button" className="desk-btn" data-testid="wb-cal-this" onClick={() => goMonth(thisMonth)} disabled={cal.key === thisMonth}>This month</button>
+          <button type="button" className="desk-btn" data-testid="wb-cal-next" aria-label="Next month" onClick={() => goMonth(cal.next)} disabled={cal.key >= thisMonth}>›</button>
         </span>
         <span className="desk-cal-total" data-testid="wb-cal-total">Month: <b className={cal.tone}>{cal.pnl}</b> · {cal.days} {cal.days === 1 ? "day" : "days"} traded</span>
       </div>
@@ -87,16 +92,21 @@ function Calendar({ acct, today }) {
           <div key={week.key} className="desk-cal-row" role="row">
             {week.cells.map((c) => (
               <span key={c.key} role="cell" title={c.pnl ? `${c.title} · tap to see the trades` : c.title} data-day={c.inMonth ? c.key : undefined}
-                tabIndex={c.pnl ? 0 : undefined} aria-pressed={c.pnl ? picked?.day === c.key : undefined}
-                onClick={() => pick(c)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(c); } }}
+                tabIndex={c.pnl ? 0 : undefined} aria-pressed={c.pnl ? dayPicked(c.key) : undefined}
+                onClick={() => pick1(c)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick1(c); } }}
                 className={"desk-cal-cell" + (c.inMonth ? "" : " is-out") + (c.tone ? " " + c.tone : "") + (c.isToday ? " is-today" : "")
-                  + (c.pnl ? " is-tap" : "") + (picked?.day === c.key ? " is-picked" : "")}>
+                  + (c.pnl ? " is-tap" : "") + (dayPicked(c.key) ? " is-picked" : "")}>
                 {c.inMonth ? <span className="desk-cal-num">{c.num}</span> : null}
                 {c.pnl ? <b className="desk-cal-pnl">{c.pnl}</b> : null}
                 {c.trades ? <span className="desk-cal-trades">{c.trades} {c.trades === 1 ? "trade" : "trades"}</span> : null}
               </span>
             ))}
-            <span role="cell" data-testid="wb-cal-week" className={"desk-cal-cell is-week" + (week.tone ? " " + week.tone : "")}>
+            <span role="cell" data-testid="wb-cal-week" title={week.days ? "Tap to see this week" : undefined}
+              tabIndex={week.days ? 0 : undefined} aria-pressed={week.days ? mine?.kind === "week" && mine.key === week.key : undefined}
+              onClick={() => { if (week.days) pickOne("week", week.key); }}
+              onKeyDown={(e) => { if (week.days && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); pickOne("week", week.key); } }}
+              className={"desk-cal-cell is-week" + (week.tone ? " " + week.tone : "") + (week.days ? " is-tap" : "")
+                + (mine?.kind === "week" && mine.key === week.key ? " is-picked" : "")}>
               <b className="desk-cal-pnl">{week.pnl}</b>
               {week.days ? <span className="desk-cal-trades">{week.days} {week.days === 1 ? "day" : "days"}</span> : null}
             </span>
@@ -107,7 +117,7 @@ function Calendar({ acct, today }) {
         <div className="wb-day wb-cal-day" ref={panel} data-testid="wb-cal-day">
           <h5 className="wb-day-head">
             {picked.label} · <span className={picked.tone}>{picked.total}</span> · {picked.count} {picked.count === 1 ? "trade" : "trades"}
-            <button type="button" className="desk-btn wb-cal-day-close" data-testid="wb-cal-day-close" aria-label="Close the day's trades" onClick={() => setDay("")}>✕</button>
+            <button type="button" className="desk-btn wb-cal-day-close" data-testid="wb-cal-day-close" aria-label={mine?.kind === "week" ? "Close the week's trades" : "Close the day's trades"} onClick={() => onPick(null)}>✕</button>
           </h5>
           <TradeRows rows={picked.rows} />
         </div>
@@ -117,9 +127,15 @@ function Calendar({ acct, today }) {
 }
 
 /** The Ticker trader's tables (Call vs Put, Time of day bought, Hold time, By ticker), over the chosen range. */
-function Breakdowns({ tables }) {
+function Breakdowns({ tables, period, onClear }) {
   return (
     <div className="tj-breakdowns wb-pnl-breakdowns" data-testid="wb-pnl-breakdowns">
+      {period ? (
+        <div className="wb-pnl-period" data-testid="wb-pnl-period" role="status">
+          <span>Showing <b>{period.label}</b></span>
+          <button type="button" className="desk-btn" data-testid="wb-pnl-period-clear" onClick={onClear}>Whole range</button>
+        </div>
+      ) : null}
       {tables.map((table) => (
         <div key={table.key} className="wb-pnl-side-table" data-testid={`wb-breakdown-${table.key}`}>
           <h5>{table.title.toUpperCase()}</h5>
@@ -134,20 +150,20 @@ function Breakdowns({ tables }) {
                 </div>
               ))}
             </div>
-          ) : <span className="tt-why">No closed trades in this range.</span>}
+          ) : <span className="tt-why">{period ? "No closed trades on this pick." : "No closed trades in this range."}</span>}
         </div>
       ))}
     </div>
   );
 }
 
-function Scorecard({ score }) {
+function Scorecard({ score, period }) {
   const tile = (key, label, value, cls = "") => (
     <div className="tt-tile" data-testid={`wb-score-${key}`}><span>{label}</span><b className={cls}>{value}</b></div>
   );
   return (
     <div className="wb-pnl-score" data-testid="wb-pnl-score">
-      <h5>Symbol P&amp;L</h5>
+      <h5 data-testid="wb-score-head">Symbol P&amp;L{period ? ` · ${period.label}` : ""}</h5>
       <div className="wb-pnl-score-tiles">
         {tile("symbols", "SYMBOLS TRADED", String(score.symbols))}
         {tile("win", "WIN RATE", score.winRate)}
@@ -166,7 +182,7 @@ function Scorecard({ score }) {
             </div>
           ))}
         </div>
-      ) : <span className="tt-why">No closed trades in this range.</span>}
+      ) : <span className="tt-why">{period ? "No closed trades on this pick." : "No closed trades in this range."}</span>}
     </div>
   );
 }
@@ -179,7 +195,10 @@ function TickerMoney({ text }) {
 
 export default function WebullPnl({ view, mode, today }) {
   const [picked, setPicked] = useState(null);
-  const [range, setRange] = useState(PNL_DEFAULT_RANGE);
+  const [range, setRangeOnly] = useState(PNL_DEFAULT_RANGE);
+  // A day or week picked on the calendar (with the account and month it was picked in); a new range clears it.
+  const [calPick, setCalPick] = useState(null);
+  const setRange = (next) => { setRangeOnly(next); setCalPick(null); };
   const [tab, setTab] = useState(readTab);
   const pickTab = (next) => { setTab(next); try { localStorage.setItem(TAB_KEY, next); } catch { /* private window */ } };
   const journal = view?.journal;
@@ -188,7 +207,9 @@ export default function WebullPnl({ view, mode, today }) {
   const acct = journal?.accounts?.[key];
   const value = (Array.isArray(view?.accounts) ? view.accounts : []).find((a) => a.key === key)?.value;
   const overview = pnlOverview(acct, range, today, value);
-  const score = pnlScorecard(acct, range, today);
+  const pick = calPick && calPick.acct === key ? calPick : null;
+  const period = pnlPickPeriod(pick, pick?.month);
+  const score = pnlScorecard(acct, range, today, period);
   const tradeDays = pnlTradeDays(acct, range, today);
   const summary = pnlJournalSummary(acct, range, today);
   const readYet = !!acct?.readThrough;
@@ -235,9 +256,9 @@ export default function WebullPnl({ view, mode, today }) {
             </div>
           </div>
           <Trend overview={overview} />
-          <Calendar key={key} acct={acct} today={today} />
-          <Breakdowns tables={pnlBreakdowns(acct, range, today)} />
-          <Scorecard score={score} />
+          <Calendar key={key} acct={acct} today={today} pick={pick} onPick={(next) => setCalPick(next ? { ...next, acct: key } : null)} />
+          <Breakdowns tables={pnlBreakdowns(acct, range, today, period)} period={period} onClear={() => setCalPick(null)} />
+          <Scorecard score={score} period={period} />
           </>) : (
           <div className="wb-pnl-trades" role="tabpanel" data-testid="wb-pnl-trades">
             <div className="wb-pnl-score-tiles wb-journal-tiles">

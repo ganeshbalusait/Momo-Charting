@@ -380,3 +380,48 @@ def test_webull_view_carries_the_pl_journal_from_webull_history(tmp_path, monkey
     assert [(d["day"], d["pl"]) for d in margin["days"]] == [("2026-11-30", 629.70)]
     assert margin["trades"][0]["ticker"] == "GOOGL" and margin["trades"][0]["how"] == "Sold"
     assert view["journal"]["accounts"]["cash"]["days"] == [] and view["journal"]["error"] is None
+
+
+PNL_NODE = """
+const { pnlBreakdowns, pnlScorecard, pnlPickPeriod, pnlWeekTrades } = await import(process.argv[1]);
+let text = ""; for await (const chunk of process.stdin) text += chunk;
+const acct = JSON.parse(text);
+const out = {};
+for (const [name, pick, month] of [["nov30", { kind: "day", key: "2026-11-30" }, "2026-11"], ["dec2", { kind: "day", key: "2026-12-02" }, "2026-12"],
+  ["week", { kind: "week", key: "2026-11-30" }, "2026-11"], ["none", null, ""]]) {
+  const period = pnlPickPeriod(pick, month);
+  out[name] = { tickers: pnlBreakdowns(acct, "ALL", "2026-12-03", period)[3].rows.map((r) => r.label),
+    symbols: pnlScorecard(acct, "ALL", "2026-12-03", period).rows.map((r) => r.ticker) };
+}
+out.week = { ...out.week, list: pnlWeekTrades(acct, "2026-11-30", "2026-11") };
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def test_a_picked_calendar_day_or_week_filters_the_journal_tables(tmp_path, monkeypatch, world):
+    """2026-12-03, "why I see Google also when I choose it from calendar like Dec 2nd ... or week show fix it": the
+    journal the real GET /webull route serves, read by the real screen module (webullPnl.js) under node. GOOGL's Nov 30
+    trade shows on Nov 30 and its week, not on a picked Dec 2; with nothing picked the whole range shows it."""
+    import json
+    import subprocess
+    from pathlib import Path
+
+    from test_momx_webull_journal_engine import googl_rows
+
+    world.fake.order_history = lambda aid, start, end: [dict(r) for r in googl_rows()] if aid == MARGIN_ID else []
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            api.get(ROUTE + "/webull", headers=ADMIN)
+            world.work()
+            status, view = api.get(ROUTE + "/webull", headers=ADMIN)
+    assert status == 200
+    module = (Path(__file__).resolve().parents[1] / "frontend" / "src" / "webullPnl.js").as_uri()
+    run = subprocess.run(["node", "--input-type=module", "-e", PNL_NODE, module], input=json.dumps(view["journal"]["accounts"]["margin"]),
+                         capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+    assert run.returncode == 0, run.stderr
+    out = json.loads(run.stdout)
+    assert out["nov30"] == {"tickers": ["GOOGL"], "symbols": ["GOOGL"]}
+    assert out["dec2"] == {"tickers": [], "symbols": []}, "no GOOGL on a picked Dec 2"
+    assert out["week"]["tickers"] == ["GOOGL"] and out["week"]["list"]["total"] == "+$629.70"
+    assert out["none"] == {"tickers": ["GOOGL"], "symbols": ["GOOGL"]}

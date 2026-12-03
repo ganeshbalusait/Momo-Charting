@@ -55,6 +55,25 @@ export function rangeStart(range, today) {
 
 const inRange = (day, start, today) => day >= start && day <= today;
 
+// 2026-12-03 (his "why I see Google also when I choose it from calendar like Dec 2nd ... or week show fix it"): a day
+// or week picked on the calendar is the period the tables and the scorecard show. A week counts only the days of the
+// month on screen, as its box on the calendar does. null when nothing is picked.
+export function pnlPickPeriod(pick, month) {
+  const key = String(pick?.key || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return null;
+  if (pick.kind === "day") return { from: key, to: key, label: `${WEEKDAYS[weekday(key)]}, ${shortDay(key)}` };
+  if (pick.kind !== "week") return null;
+  const [y, m] = String(month || key.slice(0, 7)).split("-").map(Number);
+  const first = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-01`;
+  const last = fromDate(new Date(Date.UTC(y, m, 0)));
+  const sunday = addDays(key, 6);
+  const from = key < first ? first : key;
+  const to = sunday > last ? last : sunday;
+  return { from, to, label: `Week of ${shortDay(from)}` };
+}
+// The days a table covers: the picked period, else the range up to today.
+const span = (range, today, period) => (period ? [period.from, period.to] : [rangeStart(range, today), today]);
+
 /** The overview: P&L, P&L % (on what the account had before the range), fees, by asset class, and the trend. */
 export function pnlOverview(acct, range, today, accountValue) {
   const start = rangeStart(range, today);
@@ -181,9 +200,9 @@ const signedWhole = (n) => { const w = Math.round(n); return (w > 0 ? "+$" : w <
 
 /** The Ticker trader's breakdown tables over the range: Call vs Put (Shares too when any), Time of day bought (ET),
  *  Hold time, By ticker. Each row: trades, win rate, net. Empty buckets stay as rows of dashes, as on that page. */
-export function pnlBreakdowns(acct, range, today) {
-  const start = rangeStart(range, today);
-  const list = trades(acct).filter((t) => inRange(String(t?.day || ""), start, today));
+export function pnlBreakdowns(acct, range, today, period = null) {
+  const [start, end] = span(range, today, period);
+  const list = trades(acct).filter((t) => inRange(String(t?.day || ""), start, end));
   const side = group(list, (t) => t.kind, SIDES).filter((r) => r.key !== "STOCK" || r.trades);
   const time = group(list, (t) => { const m = etMinute(t.openedAt); return m === null ? null : bucketOf(m, TIME_BUCKETS) || "open"; }, TIME_BUCKETS);
   // rounded to 0.1 minute first, as ticker_journal.trade_card does (4 min 57 s is "5-15 min" there too)
@@ -199,15 +218,15 @@ export function pnlBreakdowns(acct, range, today) {
 }
 
 /** Symbol scorecard over the range: symbols traded, win rate, winners / losers / break-even, P&L per symbol. */
-export function pnlScorecard(acct, range, today) {
-  const start = rangeStart(range, today);
+export function pnlScorecard(acct, range, today, period = null) {
+  const [start, end] = span(range, today, period);
   const per = new Map();
   for (const d of days(acct)) {
-    if (!inRange(String(d?.day || ""), start, today)) continue;
+    if (!inRange(String(d?.day || ""), start, end)) continue;
     for (const [k, v] of Object.entries(d.byTicker || {})) per.set(k, (per.get(k) || 0) + (num(v) || 0));
   }
   const counts = new Map();
-  for (const t of trades(acct)) if (inRange(String(t?.day || ""), start, today)) counts.set(t.ticker, (counts.get(t.ticker) || 0) + 1);
+  for (const t of trades(acct)) if (inRange(String(t?.day || ""), start, end)) counts.set(t.ticker, (counts.get(t.ticker) || 0) + 1);
   const rows = [...per.entries()].map(([ticker, v]) => ({ ticker, pl: round2(v) })).sort((a, b) => b.pl - a.pl || (a.ticker < b.ticker ? -1 : 1));
   const top = Math.max(0, ...rows.map((r) => Math.abs(r.pl)));
   const winners = rows.filter((r) => Math.round(r.pl * 100) > 0).length;
@@ -269,6 +288,19 @@ export function pnlDayTrades(acct, day) {
   const total = days(acct).find((d) => String(d?.day || "") === day)?.pl ?? round2(list.reduce((s, t) => s + (num(t.pl) || 0), 0));
   return { day, label: `${WEEKDAYS[weekday(day)]}, ${shortDay(day)}`, total: webullSigned(num(total) || 0), tone: tone(num(total) || 0),
     count: list.length, rows: list.map(tradeRow) };
+}
+
+/** A picked calendar week's finished trades, newest day first, with the week's total (the month on screen only);
+ *  null when nothing closed that week. */
+export function pnlWeekTrades(acct, monday, month) {
+  const period = pnlPickPeriod({ kind: "week", key: monday }, month);
+  if (!period) return null;
+  const list = trades(acct).map((t, i) => [t, i]).filter(([t]) => inRange(String(t?.day || ""), period.from, period.to))
+    .sort((a, b) => (String(a[0].day) < String(b[0].day) ? 1 : String(a[0].day) > String(b[0].day) ? -1 : a[1] - b[1])).map(([t]) => t);
+  if (!list.length) return null;
+  const dayTotals = days(acct).filter((d) => inRange(String(d?.day || ""), period.from, period.to));
+  const total = round2(dayTotals.length ? dayTotals.reduce((s, d) => s + (num(d.pl) || 0), 0) : list.reduce((s, t) => s + (num(t.pl) || 0), 0));
+  return { day: monday, label: period.label, total: webullSigned(total), tone: tone(total), count: list.length, rows: list.map(tradeRow) };
 }
 
 /** The accounts the P&L card can show (2026-12-02, "In margin why I see cash account details?"): the chosen one

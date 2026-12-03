@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, pnlDayTrades, holdMinutes, pnlTradeDays, rangeStart, shiftMonth,
+  PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, pnlDayTrades, pnlWeekTrades, pnlPickPeriod, holdMinutes, pnlTradeDays, rangeStart, shiftMonth,
 } from "./webullPnl.js";
 
 const day = (d, pl, byTicker, byClass = { options: pl }, fees = 0.3) => ({ day: d, pl, fees, byTicker, byClass });
@@ -221,4 +221,40 @@ test("journal summary: trades, won, lost, win rate by trade, best and worst trad
   assert.equal(all.worst, "NVDA −$249.14");
   const none = pnlJournalSummary(undefined, "5D", TODAY);
   assert.deepEqual([none.trades, none.winRate, none.best, none.worst], [0, "–", "–", "–"]);
+});
+
+// 2026-12-03 (his "why I see Google also when I choose it from calendar like Dec 2nd it will show or week show fix
+// it"): a day or a week picked on the calendar is what Call vs Put, Time of day, Hold time, By ticker and Symbol P&L
+// show; with nothing picked they follow the range as before.
+test("a picked day or week is the period the tables and the scorecard show", () => {
+  const day = pnlPickPeriod({ kind: "day", key: "2026-11-25" }, "2026-11");
+  assert.deepEqual(day, { from: "2026-11-25", to: "2026-11-25", label: "Wed, Nov 25" });
+  const tables = pnlBreakdowns(ACCT, "ALL", TODAY, day);
+  assert.deepEqual(tables[0].rows.map((r) => [r.label, r.trades]), [["Calls", 0], ["Puts", 1]]);
+  assert.deepEqual(tables[3].rows.map((r) => r.label), ["NVDA"], "no GOOGL on Nov 25");
+  const score = pnlScorecard(ACCT, "ALL", TODAY, day);
+  assert.deepEqual([score.symbols, score.winners, score.losers, score.rows.map((r) => r.ticker)], [1, 0, 1, ["NVDA"]]);
+
+  // The week of Mon Nov 23 in November's calendar: Nov 25 and Nov 27, not GOOGL's Nov 30 (the next week).
+  const week = pnlPickPeriod({ kind: "week", key: "2026-11-23" }, "2026-11");
+  assert.deepEqual(week, { from: "2026-11-23", to: "2026-11-29", label: "Week of Nov 23" });
+  assert.deepEqual(pnlBreakdowns(ACCT, "ALL", TODAY, week)[3].rows.map((r) => r.label), ["AAPL", "NVDA", "SPY"]);
+  assert.deepEqual(pnlScorecard(ACCT, "ALL", TODAY, week).rows.map((r) => r.ticker), ["SPY", "AAPL", "NVDA"]);
+
+  // A week that runs into the next month counts only the month shown, as its box on the calendar does.
+  assert.deepEqual(pnlPickPeriod({ kind: "week", key: "2026-11-30" }, "2026-12"), { from: "2026-12-01", to: "2026-12-06", label: "Week of Dec 1" });
+  assert.deepEqual(pnlPickPeriod({ kind: "week", key: "2026-11-30" }, "2026-11"), { from: "2026-11-30", to: "2026-11-30", label: "Week of Nov 30" });
+  assert.deepEqual(pnlScorecard(ACCT, "ALL", TODAY, pnlPickPeriod({ kind: "week", key: "2026-11-30" }, "2026-12")).rows.map((r) => r.ticker), ["TSLA"]);
+
+  // The picked period wins over the range (1D would show nothing here).
+  assert.equal(pnlScorecard(ACCT, "1D", TODAY, day).symbols, 1);
+  assert.equal(pnlPickPeriod(null, "2026-11"), null);
+  assert.equal(pnlScorecard(ACCT, "1D", TODAY, null).symbols, 0, "nothing picked: the range as before");
+});
+
+test("a picked week lists its trades with the week's total", () => {
+  const w = pnlWeekTrades(ACCT, "2026-11-23", "2026-11");
+  assert.deepEqual([w.label, w.total, w.tone, w.count], ["Week of Nov 23", "−$199.14", "is-down", 3]);
+  assert.deepEqual(w.rows.map((r) => r.title), ["SPY · Call", "AAPL · Put", "NVDA · Put"], "newest day first");
+  assert.equal(pnlWeekTrades(ACCT, "2026-11-16", "2026-11"), null, "no trades that week");
 });

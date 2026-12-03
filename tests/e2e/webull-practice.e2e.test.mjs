@@ -112,15 +112,22 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.equal(await text(margin.locator(tid("wb-market-value"))), "Market Value 304.00");
       assert.deepEqual(await margin.locator(".wb-stat[data-tile]").allInnerTexts().then((l) => l.map((t) => t.replace(/\s+/g, " ").trim())),
         ["Cash Balance 3,802.10", "Intraday BP 15,208.40", "Overnight BP 7,604.20", "Options BP 7,604.20"]);
-      assert.equal(await text(margin.locator(tid("wb-pos-head"))), "My Positions (2)");
-      assert.deepEqual(await margin.locator(".wb-pos-row.is-head span").allInnerTexts(),
+      // 2026-12-03 (his "My position why you in same box put it below box"): My Positions has its own box, after the
+      // account box (under it on a phone).
+      assert.equal(await margin.locator(tid("wb-pos-head")).count(), 0, "no positions inside the account box");
+      const posBox = section.locator(tid("wb-positions-margin"));
+      assert.equal(await text(posBox.locator(tid("wb-pos-head"))), "My Positions (2)");
+      const [acctBox, posRect] = [await margin.boundingBox(), await posBox.boundingBox()];
+      if (viewport) assert.ok(posRect.y >= acctBox.y + acctBox.height - 1, "on a phone the positions box is below the account box");
+      else assert.ok(posRect.y >= acctBox.y + acctBox.height - 1 || posRect.x >= acctBox.x + acctBox.width - 1, "the positions box comes after the account box");
+      assert.deepEqual(await posBox.locator(".wb-pos-row.is-head span").allInnerTexts(),
         ["Symbol", "Mkt Value/Qty", "Open P&L", "Last/Avg Price", "Day's P&L"]);
-      const pos = margin.locator(tid("wb-position"));
+      const pos = posBox.locator(tid("wb-position"));
       assert.equal(await text(pos.nth(0)), "NVDA $104 05 Dec 26 (W) Call 100 264.00 2 +24.00 +10.00% 1.32 $1.20 +20.00 +8.20%");
       assert.ok((await text(pos.nth(1))).startsWith("AAPL $230 05 Dec 26 (W) Put 100 Placed in Webull 40.00 1 −10.00"));
       // on a phone the table scrolls inside its box (as in Webull) with the symbol column held in place; the page never does
       if (viewport) {
-        const scroller = margin.locator(".wb-pos-scroll");
+        const scroller = posBox.locator(".wb-pos-scroll");
         assert.ok(await scroller.evaluate((el) => el.scrollWidth > el.clientWidth), "the positions table scrolls sideways on a phone");
         const before = await pos.nth(0).locator(".wb-pos-sym").boundingBox();
         await scroller.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
@@ -221,6 +228,30 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.equal(await text(pnl.locator(tid("wb-score-symbols"))), "SYMBOLS TRADED 4");
       assert.equal(await text(pnl.locator(tid("wb-score-win"))), "WIN RATE 50%");
       assert.deepEqual((await pnl.locator(`${tid("wb-score-row")} b:first-child`).allInnerTexts()), ["GOOGL", "SPY", "TSLA", "AAPL"]);
+      assert.equal(await pnl.locator(tid("wb-pnl-period")).count(), 0, "nothing picked: the whole range");
+      // 2026-12-03 (his "why I see Google also when I choose it from calendar like Dec 2nd it will show or week show
+      // fix it"): a picked day or week is what the tables and the scorecard show; "Whole range" goes back.
+      await pnl.locator(tid("wb-cal-prev")).click();
+      await pnl.locator(".desk-cal-cell[data-day='2026-11-27']").click();
+      assert.equal(await text(pnl.locator(tid("wb-pnl-period"))), "Showing Fri, Nov 27 Whole range");
+      assert.deepEqual(await rows("side"), ["Calls 1 100% +$80", "Puts 1 0% −$30"]);
+      assert.deepEqual(await rows("ticker"), ["AAPL 1 0% −$30", "SPY 1 100% +$80"], "no GOOGL on Nov 27");
+      assert.equal(await text(pnl.locator(tid("wb-score-head"))), "Symbol P&L · Fri, Nov 27");
+      assert.deepEqual((await pnl.locator(`${tid("wb-score-row")} b:first-child`).allInnerTexts()), ["SPY", "AAPL"]);
+      // a week box: that week's trades under the calendar, and the tables follow
+      const weeks = pnl.locator(tid("wb-cal-week"));
+      await weeks.nth(4).click();
+      assert.equal(await text(pnl.locator(`${tid("wb-cal-day")} .wb-day-head`)), "Week of Nov 30 · +$629.70 · 1 trade ✕");
+      assert.equal(await weeks.nth(4).getAttribute("aria-pressed"), "true");
+      assert.deepEqual(await rows("ticker"), ["GOOGL 1 100% +$630"]);
+      assert.equal(await text(pnl.locator(tid("wb-pnl-period"))), "Showing Week of Nov 30 Whole range");
+      await weeks.nth(0).click();   // an empty week does nothing
+      assert.deepEqual(await rows("ticker"), ["GOOGL 1 100% +$630"]);
+      await pnl.locator(tid("wb-pnl-period-clear")).click();
+      assert.equal(await pnl.locator(tid("wb-pnl-period")).count(), 0);
+      assert.equal(await pnl.locator(tid("wb-cal-day")).count(), 0);
+      assert.deepEqual(await rows("ticker"), ["AAPL 1 0% −$30", "GOOGL 1 100% +$630", "SPY 1 100% +$80", "TSLA 1 0% −$12"]);
+      assert.equal(await text(pnl.locator(tid("wb-score-head"))), "Symbol P&L");
       // the Journal tab: the range's summary, then the trades by day, newest first; the P&L parts are not on it
       await pnl.locator(tid("wb-tab-journal")).click();
       assert.equal(await pnl.locator(tid("wb-pnl-overview")).count(), 0);
@@ -238,7 +269,7 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       // Margin is the default; a tap on Cash sends {mode: "cash"} and Cash stays pressed after the re-read.
       assert.equal(await section.locator(tid("wb-mode-margin")).getAttribute("aria-pressed"), "true");
       // The chosen account is marked (his "It choose margin ... why I see cash", 2026-12-02).
-      const order = () => section.locator(".wb-cards > .wb-card").evaluateAll((els) => els.map((el) => el.dataset.testid));
+      const order = () => section.locator(".wb-cards > .wb-card:not(.wb-pos-card)").evaluateAll((els) => els.map((el) => el.dataset.testid));
       assert.deepEqual(await order(), ["wb-account-margin"]);
       assert.equal(await section.locator(tid("wb-target")).count(), 1);
       assert.equal((await text(section.locator(`${tid("wb-account-margin")} ${tid("wb-target")}`))), "Chart trades go here");
