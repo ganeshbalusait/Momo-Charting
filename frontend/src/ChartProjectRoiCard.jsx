@@ -13,7 +13,6 @@ import {
   formatPercent,
   formatStrike,
   PROJECT_ROI_STORAGE_KEY,
-  projectRoiOtherPlan,
   projectRoiPlanLines,
   projectRoiSwapSide,
   readProjectRoiPlans,
@@ -81,6 +80,7 @@ export default function ChartProjectRoiCard({
   spot = 0,
   // Today's 9:30 open (0 before it, or on a day with no session): the Auto side's yardstick.
   sessionOpen = 0,
+  sessionOpenDay = "",
   defaultExpiry = "",
   expectedMove = 0,
   walls = [],
@@ -207,14 +207,8 @@ export default function ChartProjectRoiCard({
     return () => { closed = true; clearTimeout(timer); controller.abort(); };
   }, [entryOpenedAt, ticker]);
 
-  // With "Both" on, the opposite side is built from the plan's `other` choices.
-  // One side by default; Both only when picked on the toolbar (his call,
-  // 2026-11-11: "I don't default both ... next to ROI just add call, put,
-  // both").
-  const showBoth = savedPlan?.both === true;
-  const otherResult = useMemo(() => (showBoth ? buildProjectRoi({
-    rows, spot, walls, defaultExpiry, expiryExpectedMoves, plan: projectRoiOtherPlan(savedPlan),
-  }) : null), [savedPlan, showBoth, rows, spot, walls, defaultExpiry, expiryExpectedMoves]);
+  // One side only (2026-12-03, his "From chart remove both"): Call, Put or Auto. A plan saved with Both on before
+  // draws just its own side.
   // ROI on/off (his ask, 2026-11-11: "give switch ROI on/off"): off hides
   // every line, box and zone and lets the price range forget the plan, but
   // keeps the plan itself, so On brings it back unchanged.
@@ -222,8 +216,8 @@ export default function ChartProjectRoiCard({
   const machine = useTimeMachine(ticker, result, Boolean(savedPlan) && roiOn && show !== "roi");
   const oddsPayload = machine.payload;
   const lines = useMemo(() => (savedPlan && result && roiOn
-    ? chartPlanLines(show, projectRoiPlanLines(result, otherResult), result, oddsPayload)
-    : []), [savedPlan, result, otherResult, roiOn, show, oddsPayload]);
+    ? chartPlanLines(show, projectRoiPlanLines(result), result, oddsPayload)
+    : []), [savedPlan, result, roiOn, show, oddsPayload]);
   // Which lines exist decides create/remove; their price and label are
   // updated in place, so a live tick never removes and redraws them.
   const lineSet = lines.map((line) => line.key).join("|");
@@ -437,7 +431,7 @@ export default function ChartProjectRoiCard({
           data-side={result.side}
           data-open={Number(sessionOpen) > 0 ? Number(sessionOpen).toFixed(2) : ""}
           title="Auto picks Call above today's open and Put below it. In the Mag7 back-test that side reached its target a little more often (a small lean, not a sure thing)."
-        >{roiAutoNote({ ticker, spot, open: sessionOpen, side: result.side })}</p> : null}
+        >{roiAutoNote({ ticker, spot, open: sessionOpen, openDay: sessionOpenDay, side: result.side })}</p> : null}
         {result.quoteMismatch ? <p className="chart-project-roi-warn" role="status">
           ⚠ Option prices were quoted with {ticker} near ${result.quoteSpot.toFixed(2)}; it is ${result.spot.toFixed(2)} now (overnight move or a bad print). They reprice at the open - treat these numbers as rough.
         </p> : null}
@@ -483,7 +477,7 @@ export default function ChartProjectRoiCard({
               type="button"
               className={result.side === side && savedPlan?.auto !== true ? "is-active" : ""}
               aria-pressed={result.side === side && savedPlan?.auto !== true}
-              title={showBoth ? `Edit the ${side === "CALL" ? "call" : "put"} side` : `Plan a ${side === "CALL" ? "call" : "put"}`}
+              title={`Plan a ${side === "CALL" ? "call" : "put"}`}
               onClick={() => { setEntryDraft(null); setTargetDraft(null); editSide(side); }}
             >{side === "CALL" ? "Call" : "Put"}</button>)}
             <button
@@ -584,7 +578,6 @@ export default function ChartProjectRoiCard({
           </label>
         </div>
         {sidePlan(result)}
-        {otherResult?.ready && otherResult.contract ? sidePlan(otherResult, `${otherResult.side === "CALL" ? "Call" : "Put"} side · ${ticker} ${formatStrike(otherResult.strike)}${otherResult.sideLetter} entry $${otherResult.entry.toFixed(2)}`) : null}
         <p className="chart-project-roi-note">Estimate from the contract's live price, delta and gamma - not a promise. Time decay is not included.</p>
       </>}
       {/* Close at the bottom too (2026-11-18 "I entered manually my entry unable to close"): typing the entry
@@ -613,10 +606,10 @@ export default function ChartProjectRoiCard({
 // "next to ROI just add call, put, both ... ROI select then ON else OFF").
 //  - ROI: selected = the plan's lines are ON for this ticker; tap again = OFF
 //    (the plan is kept, so ON brings it back unchanged).
-//  - Call / Put / Both / Auto (shown while ROI is on): which side the chart draws.
+//  - Call / Put / Auto (shown while ROI is on): which side the chart draws (Both removed 2026-12-03).
 //    Auto follows today's open (chartRoiAutoSide.js).
 //    Tapping the side already picked opens or closes the card.
-export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0, cardOpen = false, onCardOpenChange }) {
+export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0, sessionOpenDay = "", cardOpen = false, onCardOpenChange }) {
   const ticker = String(symbol || "").trim().toUpperCase();
   const plans = useSyncExternalStore(subscribePlans, getPlans);
   const plan = plans[ticker] || null;
@@ -636,7 +629,8 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
   }, [ticker, spotReady]);
 
   // Auto (2026-11-26): the drawn side follows today's open. Above it = Call, below = Put; right at it the side
-  // is kept. Before 9:30 or on a day with no session there is no open, so nothing changes.
+  // is kept. 2026-12-03: before 9:30, on a weekend or a holiday it follows the last session's open (App.jsx,
+  // roiAutoOpen), so the phone and the web draw the same side instead of each keeping its own saved one.
   const planSide = plan ? sideOfPlan(plan) : "";
   const autoWanted = plan?.auto === true && on ? roiAutoSide({ spot, open: sessionOpen, current: planSide }) : null;
   useEffect(() => {
@@ -665,8 +659,7 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
     if (wanted === "AUTO") {
       const side = roiAutoSide({ spot, open: sessionOpen, current: planSide }) || planSide;
       save({ ...projectRoiSwapSide(plan, side), auto: true, both: false, hidden: false });
-    } else if (wanted === "BOTH") save({ ...plan, both: true, auto: false, hidden: false });
-    else save({ ...projectRoiSwapSide(plan, wanted), both: false, auto: false, hidden: false });
+    } else save({ ...projectRoiSwapSide(plan, wanted), both: false, auto: false, hidden: false });
   };
 
   return (
@@ -679,13 +672,13 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
         aria-label={`Project ROI for ${ticker}`}
         aria-pressed={lit.roi}
       >ROI</button>
-      {on ? [["CALL", "Call"], ["PUT", "Put"], ["BOTH", "Both"], ["AUTO", "Auto"]].map(([value, label]) => <button
+      {on ? [["CALL", "Call"], ["PUT", "Put"], ["AUTO", "Auto"]].map(([value, label]) => <button
         key={value}
         className={`oi-finder-chart-roi-side${view === value ? " is-active" : ""}`}
         type="button"
         onClick={(event) => { event.stopPropagation(); pick(value); }}
         title={value === "AUTO"
-          ? (view === value ? `${roiAutoNote({ ticker, spot, open: sessionOpen, side: planSide })}. Tap to ${cardOpen ? "close" : "open"} the ROI card` : "Auto: Call when the price is above today's open, Put when it is below")
+          ? (view === value ? `${roiAutoNote({ ticker, spot, open: sessionOpen, openDay: sessionOpenDay, side: planSide })}. Tap to ${cardOpen ? "close" : "open"} the ROI card` : "Auto: Call when the price is above today's open, Put when it is below (before 9:30, the last session's open)")
           : view === value ? `${label} is drawn: tap to ${cardOpen ? "close" : "open"} the ROI card` : `Draw the ${label.toLowerCase()} plan`}
         data-auto-side={value === "AUTO" && view === value ? planSide : undefined}
         aria-label={`ROI ${label.toLowerCase()} side`}
@@ -704,7 +697,7 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
       {/* Phone (CSS shows this and hides the three above): the toolbar row has
           room for one more 24 px button, not three - three pushed the row
           into a sideways scroll that slid it under the ticker box. One tap
-          steps Call -> Put -> Both -> Auto. */}
+          steps Call -> Put -> Auto (Both removed 2026-12-03). */}
       {on ? <button
         className="oi-finder-chart-roi-cycle"
         type="button"
@@ -719,7 +712,7 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
   );
 }
 
-const SIDE_NAMES = { CALL: "Call", PUT: "Put", BOTH: "Both", AUTO: "Auto" };
+const SIDE_NAMES = { CALL: "Call", PUT: "Put", AUTO: "Auto" };
 
 function sideOfPlan(plan) {
   return String(plan?.side || "CALL").toUpperCase() === "PUT" ? "PUT" : "CALL";

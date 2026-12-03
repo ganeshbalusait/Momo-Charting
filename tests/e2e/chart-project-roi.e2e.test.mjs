@@ -19,8 +19,8 @@ const PLAN_KEY = "agx.chartProjectRoi.v1";
 const ROI = '[data-testid="chart-project-roi"]';
 const LINES = '[data-testid="chart-project-roi-lines"]';
 
-// The toolbar: ROI turns the plan on/off; Call / Put / Both (shown while
-// on) pick the side, and tapping the picked side opens or closes the card.
+// The toolbar: ROI turns the plan on/off; Call / Put / Auto (shown while
+// on) pick the side, and tapping the picked side opens or closes the card. Both was removed 2026-12-03.
 const side = (chart, name) => chart.locator(`button.oi-finder-chart-roi-side[aria-label="ROI ${name} side"]`);
 
 async function openCard(chart) {
@@ -73,14 +73,13 @@ e2eTest("the chart ROI card fills from the live chain and draws Entry / Target /
     const { page } = app;
     const chart = await chartCard(page, "AAPL");
     const roi = await openCard(chart);
-    // One side (the call) by default; the toolbar shows Call / Put / Both.
+    // One side (the call) by default; the toolbar shows Call / Put / Auto (Both removed 2026-12-03).
     await chart.locator(LINES).waitFor({ state: "attached", timeout: 60_000 });
     const single = (await drawnLines(chart)).map((line) => line.key);
     assert.ok(single.every((key) => !key.startsWith("c-") && !key.startsWith("p-")), "one side by default");
     assert.ok(single.includes("t1") && single.includes("target"), "call targets drawn");
     assert.equal(await side(chart, "call").getAttribute("aria-pressed"), "true");
-    await side(chart, "both").click();
-    await page.waitForFunction((sel) => /\|c-/.test(document.querySelector(sel)?.dataset.lines || ""), `section.oi-finder-chart-card[data-chart-symbol="AAPL"] ${LINES}`);
+    assert.equal(await side(chart, "both").count(), 0, "no Both button");
 
     assert.match(await roi.locator(".chart-project-roi-title b").innerText(), /^AAPL \d+(\.\d+)?[CP] \d+\/\d+$/);
     assert.match(await roi.locator(".chart-project-roi-title small").innerText(), /chain ENTRY|strike from|first OTM strike/);
@@ -90,33 +89,25 @@ e2eTest("the chart ROI card fills from the live chain and draws Entry / Target /
     assert.equal(await roi.locator(".chart-project-roi-strike.is-picked").count(), 1);
     assert.equal(await roi.locator(".chart-project-roi-fields small").first().innerText(), "chain price");
 
-    // A new plan draws both sides (2026-11-11): one Entry naming the call and
-    // the put, call T1-T3 above it, put T1-T3 below it, a stop for each, and
-    // every target box carries its contract's price for the broker.
+    // One side drawn: an Entry naming the call, T1-T3 above it and a stop, every target box carrying the
+    // contract's price for the broker.
     const lines = await drawnLines(chart);
     assert.equal(lines[0].key, "entry");
-    assert.match(lines[0].title, /^Entry \d+\.\d\d {2}\d+(\.\d+)?C \$\d+\.\d\d · \d+(\.\d+)?P \$\d+\.\d\d( {2}⚠ quotes old)?$/);
-    const sideTargets = (prefix, letter) => {
-      const found = lines.filter((line) => line.key.startsWith(prefix) && !line.key.endsWith("stop"));
-      assert.ok(found.length >= 3, `only ${found.length} ${prefix} targets drawn`);
-      found.forEach((line, index) => {
-        assert.match(line.title, new RegExp(`^T${index + 1} \\d+\\.\\d\\d {2}[+−]\\d+% {2}\\d+(\\.\\d+)?${letter} \\$\\d+\\.\\d\\d$`));
-      });
-      return found;
-    };
-    const callTargets = sideTargets("c-", "C");
-    const putTargets = sideTargets("p-", "P");
-    assert.ok(callTargets.every((line) => line.price > lines[0].price), "call targets sit above the entry");
-    assert.ok(putTargets.every((line) => line.price < lines[0].price), "put targets sit below the entry");
+    assert.match(lines[0].title, /^Entry \d+\.\d\d {2}\d+(\.\d+)?C \$\d+\.\d\d( {2}⚠ quotes old)?$/);
+    assert.doesNotMatch(lines[0].title, / · \d+(\.\d+)?P /, "no put on the Entry line");
+    const targets = lines.filter((line) => /^T\d /.test(line.title));
+    assert.ok(targets.length >= 3, `only ${targets.length} targets drawn`);
+    targets.forEach((line, index) => {
+      assert.match(line.title, new RegExp(`^T${index + 1} \\d+\\.\\d\\d {2}[+−]\\d+% {2}\\d+(\\.\\d+)?C \\$\\d+\\.\\d\\d$`));
+    });
+    assert.ok(targets.every((line) => line.price > lines[0].price), "call targets sit above the entry");
     const stops = lines.filter((line) => line.key.endsWith("stop"));
-    stops.forEach((line) => assert.match(line.title, /^Stop \d+\.\d\d {2}−50% {2}\d+(\.\d+)?[CP] \$\d+\.\d\d$/));
-    // The card: broker prices for the side being edited and for the other side.
+    assert.equal(stops.length, 1, "one stop");
+    stops.forEach((line) => assert.match(line.title, /^Stop \d+\.\d\d {2}−50% {2}\d+(\.\d+)?C \$\d+\.\d\d$/));
+    // The card: broker prices for the one side.
     const orders = roi.locator(".chart-project-roi-orders");
-    assert.equal(await orders.count(), 2);
-    for (const text of await orders.allInnerTexts()) {
-      assert.match(text, /Buy\s*\$\d+\.\d\d[\s\S]*Stop\s*\$\d+\.\d\d[\s\S]*Sell T1\s*\$\d+\.\d\d[\s\S]*Sell T2\s*\$\d+\.\d\d[\s\S]*Sell T3\s*\$\d+\.\d\d/);
-    }
-    assert.equal(await side(chart, "both").getAttribute("aria-pressed"), "true");
+    assert.equal(await orders.count(), 1);
+    assert.match(await orders.innerText(), /Buy\s*\$\d+\.\d\d[\s\S]*Stop\s*\$\d+\.\d\d[\s\S]*Sell T1\s*\$\d+\.\d\d[\s\S]*Sell T2\s*\$\d+\.\d\d[\s\S]*Sell T3\s*\$\d+\.\d\d/);
     await waitAllLabelsDrawn(page, chart);
 
     // A ladder tap picks that strike.
@@ -132,11 +123,11 @@ e2eTest("the chart ROI card fills from the live chain and draws Entry / Target /
     await entry.press("Enter");
     await roi.locator(".chart-project-roi-fields small", { hasText: "your fill" }).waitFor();
     assert.equal((await plans(page)).AAPL.entry, 1.23);
-    await page.waitForFunction((sel) => /C \$1\.23 · /.test(document.querySelector(sel)?.dataset.lines?.split("|")[0] || ""), linesTag);
+    await page.waitForFunction((sel) => /C \$1\.23( · |$| {2}⚠)/.test(document.querySelector(sel)?.dataset.lines?.split("|")[0] || ""), linesTag);
     await roi.locator(".chart-project-roi-ask").click();
     await roi.locator(".chart-project-roi-fields small", { hasText: "chain price" }).waitFor();
 
-    // Put edits the put side; the call keeps its picked strike.
+    // Put switches the plan to the put side; the call keeps its picked strike for when Call is picked again.
     await roi.locator(".chart-project-roi-side button", { hasText: "Put" }).click();
     assert.match(await roi.locator(".chart-project-roi-title b").innerText(), /P \d+\/\d+$/);
     const saved = (await plans(page)).AAPL;
@@ -144,16 +135,21 @@ e2eTest("the chart ROI card fills from the live chain and draws Entry / Target /
     assert.equal(String(saved.other.strike), otherStrike.replace(/C$/, ""));
 
     // Put on the toolbar: only the put side is drawn, with the single-side keys.
+    // The plan is already on Put (tapping the lit side would close the card), so Call first, then Put.
+    await side(chart, "call").click();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("agx.chartProjectRoi.v1") || "{}").AAPL?.side === "CALL", null, { timeout: 10_000 });
     await side(chart, "put").click();
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem("agx.chartProjectRoi.v1") || "{}").AAPL?.side === "PUT", null, { timeout: 10_000 });
     await page.waitForFunction((sel) => {
-      const keys = String(document.querySelector(sel)?.dataset.lines || "").split("|").map((item) => item.split(":")[0]);
-      return keys.length > 1 && !keys.some((key) => key.startsWith("c-") || key.startsWith("p-"));
+      const lines = String(document.querySelector(sel)?.dataset.lines || "").split("|");
+      const keys = lines.map((item) => item.split(":")[0]);
+      return keys.length > 1 && !keys.some((key) => key.startsWith("c-") || key.startsWith("p-")) && /P \$/.test(lines[0] || "");
     }, linesTag);
+    await roi.locator(".chart-project-roi-orders").first().waitFor({ state: "visible", timeout: 30_000 });
     const putLines = await drawnLines(chart);
     const onlyPut = putLines.filter((line) => /^T\d /.test(line.title));
     assert.ok(onlyPut.length >= 3 && onlyPut.every((line) => line.price < putLines[0].price && / \d+(\.\d+)?P \$/.test(line.title)), "put targets sit below the entry price");
     assert.equal(await roi.locator(".chart-project-roi-orders").count(), 1);
-    await side(chart, "both").click();
 
     // Close keeps the lines; a reload keeps the plan; Delete clears both.
     await roi.locator(".chart-project-roi-close").click();
@@ -210,7 +206,7 @@ e2eTest("on a phone, after typing an entry and scrolling, the × is still on scr
     await roi.locator(".chart-project-roi-close").click();
     await roi.waitFor({ state: "detached" });
     assert.ok((await drawnLines(chart)).length >= 2, "closing keeps the lines");
-    // On a phone the Call/Put/Both buttons are hidden: ROI off then on brings the card back (plan kept).
+    // On a phone the Call/Put/Auto buttons are hidden: ROI off then on brings the card back (plan kept).
     const roiButton = chart.locator("button.oi-finder-chart-roi");
     await roiButton.click();
     await roiButton.click();
@@ -244,48 +240,39 @@ e2eTest("two AAPL charts share one plan: a fill typed in one moves the other's E
   });
 });
 
-e2eTest("a saved plan without a Both choice draws one side, and Both is one tap on the toolbar", async () => {
-  // Saved by an earlier version of the card: one side, no `both` field.
-  const old = { AAPL: { side: "CALL", contracts: 1, createdAt: Date.now() - 60 * 60_000 } };
+// 2026-12-03 (his "From chart remove both"): Call, Put and Auto only. A plan saved with Both on before draws its own
+// side alone, and the toolbar has no Both button.
+e2eTest("a plan saved with Both on draws one side, and the toolbar has no Both button", async () => {
+  const old = { AAPL: { side: "PUT", both: true, contracts: 1, targetCount: 3, show: "roi", createdAt: Date.now() - 60 * 60_000 } };
   await withApp(chartAppOptions({ storage: { [PLAN_KEY]: JSON.stringify(old) } }), async (app) => {
     const { page } = app;
     const chart = await chartCard(page, "AAPL");
     await chart.locator(LINES).waitFor({ state: "attached", timeout: 60_000 });
     const tag = `section.oi-finder-chart-card[data-chart-symbol="AAPL"] ${LINES}`;
     await page.waitForFunction((sel) => String(document.querySelector(sel)?.dataset.lines || "").includes("target:"), tag, { timeout: 60_000 });
-    const keys = (await drawnLines(chart)).map((line) => line.key);
-    assert.ok(keys.every((key) => !key.startsWith("c-") && !key.startsWith("p-")), "one side only");
-    assert.equal(await chart.locator("button.oi-finder-chart-roi").getAttribute("aria-pressed"), "true", "ROI shows as on");
-    await side(chart, "both").click();
-    await page.waitForFunction((sel) => {
-      const list = String(document.querySelector(sel)?.dataset.lines || "").split("|").map((item) => item.split(":")[0]);
-      return list.some((key) => key.startsWith("c-")) && list.some((key) => key.startsWith("p-"));
-    }, tag, { timeout: 15_000 });
     const lines = await drawnLines(chart);
-    assert.ok(lines.some((line) => line.key.startsWith("c-") && line.price > lines[0].price), "no call target above");
-    assert.ok(lines.some((line) => line.key.startsWith("p-") && line.price < lines[0].price), "no put target below");
+    assert.ok(lines.every((line) => !line.key.startsWith("c-") && !line.key.startsWith("p-")), `one side only: ${JSON.stringify(lines.map((l) => l.key))}`);
+    assert.match(lines[0].title, /^Entry \d+\.\d\d {2}\d+(\.\d+)?P \$/, "the put it was saved with");
+    assert.doesNotMatch(lines[0].title, / · /, "no second contract on the Entry line");
+    assert.equal(await side(chart, "both").count(), 0, "no Both button");
+    assert.deepEqual(await chart.locator("button.oi-finder-chart-roi-side").allInnerTexts(), ["Call", "Put", "Auto"]);
+    assert.equal(await side(chart, "put").getAttribute("aria-pressed"), "true", "Put is lit");
     noPageErrors(app);
   });
 });
 
-e2eTest("the target switch shows 1 to 6 targets on each side", async () => {
+e2eTest("the target switch shows 1 to 6 targets", async () => {
   await withApp(chartAppOptions(), async (app) => {
     const { page } = app;
     const chart = await chartCard(page, "AAPL");
     const roi = await openCard(chart);
-    await side(chart, "both").click();
-    const tag = `section.oi-finder-chart-card[data-chart-symbol="AAPL"] ${LINES}`;
-    const countTargets = (prefix) => page.evaluate(({ sel, side }) => String(document.querySelector(sel)?.dataset.lines || "")
-      .split("|").map((item) => item.split(":")[0]).filter((key) => key.startsWith(side) && !key.endsWith("stop")).length, { sel: tag, side: prefix });
+    const countTargets = async () => (await drawnLines(chart)).filter((line) => /^T\d /.test(line.title)).length;
     assert.equal(await roi.locator('[aria-label="Show 3 targets"]').getAttribute("aria-pressed"), "true", "three by default");
     for (const count of [6, 1, 4]) {
       await roi.locator(`[aria-label="Show ${count} target${count === 1 ? "" : "s"}"]`).click();
-      await page.waitForFunction(async ({ sel, wanted }) => {
-        const keys = String(document.querySelector(sel)?.dataset.lines || "").split("|").map((item) => item.split(":")[0]);
-        return keys.filter((key) => key.startsWith("c-") && !key.endsWith("stop")).length === wanted
-          && keys.filter((key) => key.startsWith("p-") && !key.endsWith("stop")).length === wanted;
-      }, { sel: tag, wanted: count }, { timeout: 15_000 });
-      assert.equal(await countTargets("c-"), count);
+      const until = Date.now() + 15_000;
+      while (await countTargets() !== count && Date.now() < until) await page.waitForTimeout(250);
+      assert.equal(await countTargets(), count);
       assert.equal((await plans(page)).AAPL.targetCount, count);
       assert.equal(await roi.locator(".chart-project-roi-orders").first().locator("span.is-gain").count(), count, `broker box lists ${count} sells`);
     }
@@ -304,7 +291,7 @@ e2eTest("ROI on the toolbar: selected = lines on, tap again = off (the plan is k
     await openCard(chart);
     await chart.locator(LINES).waitFor({ state: "attached", timeout: 60_000 });
     assert.equal(await roiButton.getAttribute("aria-pressed"), "true");
-    assert.equal(await chart.locator("button.oi-finder-chart-roi-side").count(), 4, "Call, Put, Both and Auto (2026-11-26)");
+    assert.equal(await chart.locator("button.oi-finder-chart-roi-side").count(), 3, "Call, Put and Auto (Both removed 2026-12-03)");
     const before = (await plans(page)).AAPL;
     // Off: lines and card go, side buttons hide, the plan stays.
     await roiButton.click();
@@ -330,7 +317,7 @@ e2eTest("ROI on the toolbar: selected = lines on, tap again = off (the plan is k
   });
 });
 
-e2eTest("on a phone ROI + one C/P/B/A button fit the toolbar row; the button steps Call, Put, Both, Auto", async () => {
+e2eTest("on a phone ROI + one C/P/A button fit the toolbar row; the button steps Call, Put, Auto", async () => {
   await withApp(chartAppOptions({ viewport: PHONE }), async (app) => {
     const { page } = app;
     const chart = await chartCard(page, "AAPL");
@@ -344,8 +331,8 @@ e2eTest("on a phone ROI + one C/P/B/A button fit the toolbar row; the button ste
     }));
     assert.ok(row.overflow <= 1, `the toolbar row overflows by ${row.overflow}px`);
     assert.equal(row.y, "hidden");
-    // 2026-11-26: Auto is the fourth step (Call -> Put -> Both -> Auto -> Call).
-    for (const [label, side] of [["P", "PUT"], ["B", "BOTH"], ["A", "AUTO"], ["C", "CALL"]]) {
+    // Call -> Put -> Auto -> Call (Both removed 2026-12-03).
+    for (const [label, side] of [["P", "PUT"], ["A", "AUTO"], ["C", "CALL"]]) {
       await cycle.click();
       await page.waitForFunction((want) => {
         const plan = JSON.parse(localStorage.getItem("agx.chartProjectRoi.v1") || "{}").AAPL || {};
@@ -361,7 +348,8 @@ e2eTest("on a phone ROI + one C/P/B/A button fit the toolbar row; the button ste
 // 2026-11-26 ("I have to choose call or puts or both, can we do automatic based on trend" -> "Build it now"):
 // Auto draws Call when the price is above today's 9:30 open and Put when it is below. The chart is the real AAPL
 // chart, so the spec reads the card's own line and checks the side against the two prices in it. Before 9:30, on a
-// weekend or a holiday there is no open today: Auto says it is waiting and keeps the side.
+// weekend or a holiday (2026-12-03) it is the last session's open, named with its date; "waiting" only when the chart
+// has no open at all.
 async function autoIsConsistent(page, chart, roi) {
   const note = roi.locator('[data-testid="chart-project-roi-auto"]');
   await note.waitFor({ state: "visible", timeout: 15_000 });
@@ -374,7 +362,7 @@ async function autoIsConsistent(page, chart, roi) {
   if ((await note.getAttribute("data-open")) === "") {
     assert.match(text, /^Auto: waiting for today's open \(9:30 AM ET\) · (Call|Put) kept$/);
   } else {
-    const found = text.match(/^Auto: (Call|Put) · AAPL ([\d.]+) is (above|below|right at) today's open ([\d.]+)/);
+    const found = text.match(/^Auto: (Call|Put) · AAPL ([\d.]+) is (above|below|right at) (?:today's open|the last session's open) ([\d.]+)(?: \([A-Z][a-z]{2} \d{1,2}\))?/);
     assert.ok(found, text);
     const [, name, price, where, open] = found;
     assert.equal(name.toUpperCase(), drawnSide);
@@ -397,7 +385,7 @@ e2eTest("ROI Auto on the toolbar: one side is drawn from today's open, and a han
     await auto.click();
     await page.waitForFunction(() => JSON.parse(localStorage.getItem("agx.chartProjectRoi.v1") || "{}").AAPL?.auto === true, null, { timeout: 10_000 });
     assert.equal(await auto.getAttribute("aria-pressed"), "true");
-    for (const other of ["call", "put", "both"]) assert.equal(await side(chart, other).getAttribute("aria-pressed"), "false", `${other} is not lit while Auto is on`);
+    for (const other of ["call", "put"]) assert.equal(await side(chart, other).getAttribute("aria-pressed"), "false", `${other} is not lit while Auto is on`);
     if (!(await roi.isVisible())) await auto.click(); // tapping the lit button opens the card
     await autoIsConsistent(page, chart, roi);
     assert.equal(await roi.locator('button[aria-label="Pick the side automatically"]').getAttribute("aria-pressed"), "true");
@@ -444,3 +432,58 @@ e2eTest("on a phone a plan saved on Auto opens on Auto: the card says why and no
     noPageErrors(app);
   });
 }, { timeout: 420_000 });
+
+// 2026-12-03 (his "I clicked auto and ROI for both sides and it says puts on my app but the web version says calls"):
+// two screens that saved different sides draw the SAME side on Auto, at any hour. Before 9:30 there used to be no open,
+// so each kept its own saved side.
+e2eTest("Auto draws the same side whatever side the screen had saved before", async () => {
+  const drawn = [];
+  for (const savedSide of ["PUT", "CALL"]) {
+    const saved = { AAPL: { side: savedSide, auto: true, both: false, contracts: 1, targetCount: 3, show: "roi", createdAt: Date.now() - 60_000 } };
+    await withApp(chartAppOptions({ storage: { [PLAN_KEY]: JSON.stringify(saved) } }), async (app) => {
+      const { page } = app;
+      const chart = await chartCard(page, "AAPL");
+      const roi = await openCard(chart);
+      const note = roi.locator('[data-testid="chart-project-roi-auto"]');
+      await note.waitFor({ state: "visible", timeout: 60_000 });
+      await page.waitForFunction(() => document.querySelector('[data-testid="chart-project-roi-auto"]')?.getAttribute("data-open"), null, { timeout: 60_000 });
+      const text = await autoIsConsistent(page, chart, roi);
+      assert.doesNotMatch(text, /waiting/, "the chart has a session's open to compare with");
+      drawn.push({ savedSide, side: await note.getAttribute("data-side"), text });
+      noPageErrors(app);
+    });
+  }
+  // Right at the open (inside 0.05%) the side is kept on purpose, so only then may the two differ.
+  if (!drawn.some((d) => d.text.includes("right at"))) assert.equal(drawn[0].side, drawn[1].side, JSON.stringify(drawn));
+}, { timeout: 600_000 });
+
+// 2026-12-03 review: the open Auto compares with must not depend on the timeframe. A 1h chart has no 9:30 candle and
+// used the daily candle's open (an overnight print on some days), so a phone on 1h and the web on 5m disagreed. Two
+// AAPL charts, 5m and 1h, now read the same open from the minute tape.
+e2eTest("a 5m and a 1h AAPL chart compare with the same open and draw the same Auto side", async () => {
+  const saved = { AAPL: { side: "CALL", auto: true, both: false, contracts: 1, targetCount: 3, show: "roi", createdAt: Date.now() - 60_000 } };
+  await withCharts({ workspace: { layoutId: "two-columns", symbols: ["AAPL"], timeframes: ["5m", "1h"] }, storage: { [PLAN_KEY]: JSON.stringify(saved) } }, async (app) => {
+    const { page } = app;
+    await waitForTape(page, { index: 0, symbol: "AAPL" });
+    await waitForTape(page, { index: 1, symbol: "AAPL" });
+    const readAuto = async (index) => {
+      const button = card(page, index).locator('button.oi-finder-chart-roi-side[aria-label="ROI auto side"]');
+      await button.waitFor({ state: "attached", timeout: 60_000 });
+      let title = "";
+      const until = Date.now() + 60_000;
+      while (Date.now() < until) {
+        title = (await button.getAttribute("title")) || "";
+        if (/open \d/.test(title)) break;
+        await page.waitForTimeout(500);
+      }
+      const found = title.match(/^Auto: (Call|Put) · AAPL [\d.]+ is (above|below|right at) (?:today's open|the last session's open) ([\d.]+)/);
+      assert.ok(found, `panel ${index}: ${title}`);
+      return { side: found[1], where: found[2], open: found[3], title };
+    };
+    const fiveMinute = await readAuto(0);
+    const hourly = await readAuto(1);
+    assert.equal(hourly.open, fiveMinute.open, `same open on 5m and 1h: ${fiveMinute.title} | ${hourly.title}`);
+    if (fiveMinute.where !== "right at" && hourly.where !== "right at") assert.equal(hourly.side, fiveMinute.side);
+    noPageErrors(app);
+  });
+}, { timeout: 600_000 });

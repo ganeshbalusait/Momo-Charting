@@ -1,0 +1,385 @@
+diff --git a/frontend/public/release-notes.json b/frontend/public/release-notes.json
+index 55289e61..fc21ad7f 100644
+--- a/frontend/public/release-notes.json
++++ b/frontend/public/release-notes.json
+@@ -9,6 +9,15 @@
+         "Settings has a new WEBULL AND TRADE card, only on your account: every account with a switch. Switch one on and that person can use the Ticker trader, the chart Trade box and Webull practice. They trade on your own accounts, so switch on only people you trust. You are always on."
+       ]
+     },
++    {
++      "at": "2026-12-02T23:40:00-05:00",
++      "heading": "Chart Odds: call and put together when you pick Both",
++      "items": [
++        "With the ROI side set to Both (desktop: the Both button next to ROI; phone: tap the P / C button until it shows B), Odds now draws the call and the put together: one Entry line with both contracts, then Call target, Call stop, Put target and Put stop, each with its own odds.",
++        "ROI with Odds on does the same: each side's target and stop show their own odds, and the card has an Odds section for the call and one for the put.",
++        "Put or Call alone still draws one side, and Auto still picks Call above today's 9:30 open and Put below it."
++      ]
++    },
+     {
+       "at": "2026-12-02T23:10:00-05:00",
+       "heading": "Ticker trader: up to 1,000 tickers at once",
+diff --git a/frontend/src/ChartProjectRoiCard.jsx b/frontend/src/ChartProjectRoiCard.jsx
+index 92ffccea..5ed06eb4 100644
+--- a/frontend/src/ChartProjectRoiCard.jsx
++++ b/frontend/src/ChartProjectRoiCard.jsx
+@@ -81,6 +81,7 @@ export default function ChartProjectRoiCard({
+   spot = 0,
+   // Today's 9:30 open (0 before it, or on a day with no session): the Auto side's yardstick.
+   sessionOpen = 0,
++  sessionOpenDay = "",
+   defaultExpiry = "",
+   expectedMove = 0,
+   walls = [],
+@@ -221,9 +222,12 @@ export default function ChartProjectRoiCard({
+   const roiOn = savedPlan?.hidden !== true;
+   const machine = useTimeMachine(ticker, result, Boolean(savedPlan) && roiOn && show !== "roi");
+   const oddsPayload = machine.payload;
++  // Both sides picked (2026-12-02, "It should see call and puts"): the other side gets its own odds too.
++  const otherMachine = useTimeMachine(ticker, otherResult, Boolean(savedPlan) && roiOn && show !== "roi" && showBoth);
++  const otherOddsPayload = otherMachine.payload;
+   const lines = useMemo(() => (savedPlan && result && roiOn
+-    ? chartPlanLines(show, projectRoiPlanLines(result, otherResult), result, oddsPayload)
+-    : []), [savedPlan, result, otherResult, roiOn, show, oddsPayload]);
++    ? chartPlanLines(show, projectRoiPlanLines(result, otherResult), result, oddsPayload, otherResult, otherOddsPayload)
++    : []), [savedPlan, result, otherResult, roiOn, show, oddsPayload, otherOddsPayload]);
+   // Which lines exist decides create/remove; their price and label are
+   // updated in place, so a live tick never removes and redraws them.
+   const lineSet = lines.map((line) => line.key).join("|");
+@@ -437,7 +441,7 @@ export default function ChartProjectRoiCard({
+           data-side={result.side}
+           data-open={Number(sessionOpen) > 0 ? Number(sessionOpen).toFixed(2) : ""}
+           title="Auto picks Call above today's open and Put below it. In the Mag7 back-test that side reached its target a little more often (a small lean, not a sure thing)."
+-        >{roiAutoNote({ ticker, spot, open: sessionOpen, side: result.side })}</p> : null}
++        >{roiAutoNote({ ticker, spot, open: sessionOpen, openDay: sessionOpenDay, side: result.side })}</p> : null}
+         {result.quoteMismatch ? <p className="chart-project-roi-warn" role="status">
+           ⚠ Option prices were quoted with {ticker} near ${result.quoteSpot.toFixed(2)}; it is ${result.spot.toFixed(2)} now (overnight move or a bad print). They reprice at the open - treat these numbers as rough.
+         </p> : null}
+@@ -459,7 +463,10 @@ export default function ChartProjectRoiCard({
+             onClick={() => updatePlan({ show: value })}
+           >{label}</button>)}
+         </div>
+-        {show !== "roi" ? <ChartTimeMachine ticker={ticker} result={result} machine={machine} /> : null}
++        {show !== "roi" ? <ChartTimeMachine ticker={ticker} result={result} machine={machine}
++          title={showBoth && otherResult?.ready ? `Odds from here · ${result?.side === "PUT" ? "Put" : "Call"}` : "Odds from here"} /> : null}
++        {show !== "roi" && showBoth && otherResult?.ready ? <ChartTimeMachine ticker={ticker} result={otherResult} machine={otherMachine}
++          title={`Odds from here · ${otherResult.side === "PUT" ? "Put" : "Call"}`} /> : null}
+         <input
+           className="chart-project-roi-slider"
+           type="range"
+@@ -616,7 +623,7 @@ export default function ChartProjectRoiCard({
+ //  - Call / Put / Both / Auto (shown while ROI is on): which side the chart draws.
+ //    Auto follows today's open (chartRoiAutoSide.js).
+ //    Tapping the side already picked opens or closes the card.
+-export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0, cardOpen = false, onCardOpenChange }) {
++export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0, sessionOpenDay = "", cardOpen = false, onCardOpenChange }) {
+   const ticker = String(symbol || "").trim().toUpperCase();
+   const plans = useSyncExternalStore(subscribePlans, getPlans);
+   const plan = plans[ticker] || null;
+@@ -636,7 +643,8 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
+   }, [ticker, spotReady]);
+ 
+   // Auto (2026-11-26): the drawn side follows today's open. Above it = Call, below = Put; right at it the side
+-  // is kept. Before 9:30 or on a day with no session there is no open, so nothing changes.
++  // is kept. 2026-12-03: before 9:30, on a weekend or a holiday it follows the last session's open (App.jsx,
++  // roiAutoOpen), so the phone and the web draw the same side instead of each keeping its own saved one.
+   const planSide = plan ? sideOfPlan(plan) : "";
+   const autoWanted = plan?.auto === true && on ? roiAutoSide({ spot, open: sessionOpen, current: planSide }) : null;
+   useEffect(() => {
+@@ -685,7 +693,7 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, sessionOpen = 0,
+         type="button"
+         onClick={(event) => { event.stopPropagation(); pick(value); }}
+         title={value === "AUTO"
+-          ? (view === value ? `${roiAutoNote({ ticker, spot, open: sessionOpen, side: planSide })}. Tap to ${cardOpen ? "close" : "open"} the ROI card` : "Auto: Call when the price is above today's open, Put when it is below")
++          ? (view === value ? `${roiAutoNote({ ticker, spot, open: sessionOpen, openDay: sessionOpenDay, side: planSide })}. Tap to ${cardOpen ? "close" : "open"} the ROI card` : "Auto: Call when the price is above today's open, Put when it is below (before 9:30, the last session's open)")
+           : view === value ? `${label} is drawn: tap to ${cardOpen ? "close" : "open"} the ROI card` : `Draw the ${label.toLowerCase()} plan`}
+         data-auto-side={value === "AUTO" && view === value ? planSide : undefined}
+         aria-label={`ROI ${label.toLowerCase()} side`}
+diff --git a/frontend/src/ChartTimeMachine.jsx b/frontend/src/ChartTimeMachine.jsx
+index e6938595..7fed6a6f 100644
+--- a/frontend/src/ChartTimeMachine.jsx
++++ b/frontend/src/ChartTimeMachine.jsx
+@@ -54,7 +54,7 @@ export function useTimeMachine(ticker, result, enabled) {
+   };
+ }
+ 
+-export default function ChartTimeMachine({ ticker = "", result = null, machine }) {
++export default function ChartTimeMachine({ ticker = "", result = null, machine, title = "Odds from here" }) {
+   const { plan, planKey, payload } = machine;
+   const state = { status: machine.status };
+   const view = useMemo(() => timeMachineView(payload, {
+@@ -65,9 +65,9 @@ export default function ChartTimeMachine({ ticker = "", result = null, machine }
+   const fan = useMemo(() => timeMachineFan(payload, { width: 262, height: 120 }), [payload]);
+ 
+   return (
+-    <section className="chart-time-machine" aria-label={`Odds from here for ${ticker}`} data-testid="chart-time-machine">
++    <section className="chart-time-machine" aria-label={`${title} for ${ticker}`} data-testid="chart-time-machine" data-side={result?.side || undefined}>
+       <header>
+-        <b>Odds from here</b>
++        <b>{title}</b>
+         <button type="button" className="chart-time-machine-rerun" onClick={machine.rerun} disabled={!planKey || state.status === "loading"} title="Replay again from the price now">↻ Run again</button>
+       </header>
+       {!plan.url ? <p className="chart-time-machine-note" role="status">{plan.reason}</p>
+diff --git a/frontend/src/chartTimeMachine.js b/frontend/src/chartTimeMachine.js
+index ef7b4927..85af1947 100644
+--- a/frontend/src/chartTimeMachine.js
++++ b/frontend/src/chartTimeMachine.js
+@@ -129,54 +129,95 @@ export function timeMachineFan(payload, { width = 360, height = 170, pad = 6 } =
+   };
+ }
+ 
++// The answer's odds when it is for this exact plan (side, target and stop), else null.
++const same = (a, b) => Math.abs(Number(a) - Number(b)) < 0.006;
++function oddsFor(payload, result) {
++  return payload?.ok && result && payload.side === result.side && same(payload.target, result.target) && same(payload.stop, result.stopStock)
++    ? payload.odds || {} : null;
++}
++const sideReady = (result) => Boolean(result?.ready && result.target > 0 && result.stopStock > 0);
++
+ // Odds on the chart's own lines (2026-11-15, Ganesh: "In chart add odds like
+ // that ... only target and stop loss and entry"): the plan's Target line gets
+ // "target first %", the Stop line "stop first %", the Entry line "neither %".
+ // Only when the answer is for this exact plan (side, target and stop); other
+-// target lines (T1, T3...) are left as they are.
+-export function withOddsOnLines(lines = [], payload = null, result = null) {
+-  if (!payload?.ok || !result || !Array.isArray(lines) || !lines.length) return lines;
+-  const same = (a, b) => Math.abs(Number(a) - Number(b)) < 0.006;
+-  if (payload.side !== result.side || !same(payload.target, result.target) || !same(payload.stop, result.stopStock)) return lines;
+-  const prefix = lines.some((line) => line.key.startsWith("c-") || line.key.startsWith("p-")) ? (result.side === "CALL" ? "c-" : "p-") : "";
+-  const odds = payload.odds || {};
+-  const add = {
+-    entry: ` · ${Math.round(odds.neither || 0)}% neither`,
+-    [`${prefix}target`]: ` · ${Math.round(odds.target || 0)}%`,
+-    [`${prefix}stop`]: ` · ${Math.round(odds.stop || 0)}%`,
++// target lines (T1, T3...) are left as they are. With Both sides picked
++// (2026-12-02, "It should see call and puts"), `other` / `otherPayload` are the
++// other side's plan and answer: its "c-" or "p-" lines get its own odds.
++export function withOddsOnLines(lines = [], payload = null, result = null, otherPayload = null, other = null) {
++  if (!Array.isArray(lines) || !lines.length) return lines;
++  const mine = oddsFor(payload, result);
++  const theirs = oddsFor(otherPayload, other);
++  if (!mine && !theirs) return lines;
++  const split = lines.some((line) => line.key.startsWith("c-") || line.key.startsWith("p-"));
++  const add = {};
++  const put = (odds, plan) => {
++    const prefix = split ? (plan.side === "CALL" ? "c-" : "p-") : "";
++    add[`${prefix}target`] = ` · ${Math.round(odds.target || 0)}%`;
++    add[`${prefix}stop`] = ` · ${Math.round(odds.stop || 0)}%`;
+   };
++  if (mine) put(mine, result);
++  if (theirs && split) put(theirs, other);
++  if (mine && theirs && split) {
++    const call = result.side === "CALL" ? mine : theirs;
++    const putOdds = result.side === "CALL" ? theirs : mine;
++    add.entry = ` · neither: call ${Math.round(call.neither || 0)}% · put ${Math.round(putOdds.neither || 0)}%`;
++  } else if (mine) {
++    add.entry = ` · ${Math.round(mine.neither || 0)}% neither`;
++  }
+   return lines.map((line) => (add[line.key] ? { ...line, title: `${line.title}${add[line.key]}` } : line));
+ }
+ 
++const money = (value) => (Number(value) > 0 ? `  $${Number(value).toFixed(2)}` : "");
++const contractOf = (result) => (result.strike > 0 && result.sideLetter ? `  ${formatStrike(result.strike)}${result.sideLetter}` : "");
++
++// One side's Target and Stop lines for the Odds view. `prefix` "" (one side) or "c-" / "p-" (both sides).
++function sideOddsLines(result, odds, prefix = "", name = "") {
++  const tag = (value) => (odds ? ` · ${Math.round(value || 0)}% odds` : " · odds…");
++  const targetPct = `${result.roiPercent == null ? "" : `  ${formatPercent(result.roiPercent)}`}${money(result.projectedValue)}`;
++  const stopPct = result.stopPremium > 0 ? `  −50%${money(result.stopPremium)}` : "";
++  const word = (text) => (name ? `${name} ${text.toLowerCase()}` : text);
++  return [
++    { key: `${prefix}target`, price: result.target, color: "#3dff8a", title: `${word("Target")} ${Number(result.target).toFixed(2)}${targetPct}${tag(odds?.target)}` },
++    { key: `${prefix}stop`, price: result.stopStock, color: "#ff5a6a", title: `${word("Stop")} ${Number(result.stopStock).toFixed(2)}${stopPct}${tag(odds?.stop)}` },
++  ];
++}
++
+ // "Odds" on the chart (2026-11-15, "I want only odds or ROI in chart or
+ // both"): just three lines, Entry / Target / Stop, each with its odds and
+ // the option's % there (2026-11-15: "Odds give me percentage also for
+ // target and stop loss"). While the answer is on its way: "odds…".
+-export function oddsOnlyLines(result = null, payload = null) {
+-  if (!result?.ready || !(result.target > 0) || !(result.stopStock > 0)) return [];
+-  const same = (a, b) => Math.abs(Number(a) - Number(b)) < 0.006;
+-  const fresh = payload?.ok && payload.side === result.side && same(payload.target, result.target) && same(payload.stop, result.stopStock);
+-  const odds = fresh ? payload.odds || {} : null;
+-  const tag = (value, word) => (odds ? ` · ${Math.round(value || 0)}% ${word}` : " · odds…");
++// The option's price at each line, as the ROI boxes show it (2026-11-15:
++// "I don't see option price in odds"). With Both sides picked (2026-12-02):
++// one Entry with both contracts, then the call's Target / Stop and the
++// put's, each with its own odds.
++export function oddsOnlyLines(result = null, payload = null, other = null, otherPayload = null) {
++  if (!sideReady(result)) return [];
++  const odds = oddsFor(payload, result);
+   const entry = result.entrySpot > 0 ? result.entrySpot : result.spot;
+-  // The option's price at each line, as the ROI boxes show it (2026-11-15:
+-  // "I don't see option price in odds"): the contract and its entry on Entry,
+-  // the projected price on Target, the -50% stop price on Stop.
+-  const money = (value) => (Number(value) > 0 ? `  $${Number(value).toFixed(2)}` : "");
+-  const contract = result.strike > 0 && result.sideLetter ? `  ${formatStrike(result.strike)}${result.sideLetter}` : "";
+-  const targetPct = `${result.roiPercent == null ? "" : `  ${formatPercent(result.roiPercent)}`}${money(result.projectedValue)}`;
+-  const stopPct = result.stopPremium > 0 ? `  −50%${money(result.stopPremium)}` : "";
++  if (!sideReady(other) || other.side === result.side) {
++    const tag = (value, word) => (odds ? ` · ${Math.round(value || 0)}% ${word}` : " · odds…");
++    return [
++      { key: "entry", price: entry, color: "#e8f4ff", title: `Entry ${Number(entry).toFixed(2)}${contractOf(result)}${money(result.entry)}${tag(odds?.neither, "neither")}` },
++      ...sideOddsLines(result, odds),
++    ];
++  }
++  const theirs = oddsFor(otherPayload, other);
++  const [call, callOdds, put, putOdds] = result.side === "CALL" ? [result, odds, other, theirs] : [other, theirs, result, odds];
++  const neither = (o) => (o ? `${Math.round(o.neither || 0)}%` : "odds…");
+   return [
+-    { key: "entry", price: entry, color: "#e8f4ff", title: `Entry ${Number(entry).toFixed(2)}${contract}${money(result.entry)}${tag(odds?.neither, "neither")}` },
+-    { key: "target", price: result.target, color: "#3dff8a", title: `Target ${Number(result.target).toFixed(2)}${targetPct}${tag(odds?.target, "odds")}` },
+-    { key: "stop", price: result.stopStock, color: "#ff5a6a", title: `Stop ${Number(result.stopStock).toFixed(2)}${stopPct}${tag(odds?.stop, "odds")}` },
++    { key: "entry", price: entry, color: "#e8f4ff",
++      title: `Entry ${Number(entry).toFixed(2)}${contractOf(call)}${money(call.entry)} · ${contractOf(put).trim()}${money(put.entry)} · neither: call ${neither(callOdds)} · put ${neither(putOdds)}` },
++    ...sideOddsLines(call, callOdds, "c-", "Call"),
++    ...sideOddsLines(put, putOdds, "p-", "Put"),
+   ];
+ }
+ 
+ // The lines the chart draws for each choice: "roi" the ROI boxes, "odds" only
+-// the three odds lines, "both" the ROI boxes with the odds added.
+-export function chartPlanLines(show, roiLines = [], result = null, payload = null) {
+-  if (show === "odds") return oddsOnlyLines(result, payload);
+-  if (show === "both") return withOddsOnLines(roiLines, payload, result);
++// the odds lines, "both" the ROI boxes with the odds added. `other` /
++// `otherPayload`: the other side's plan and odds when Both sides are picked.
++export function chartPlanLines(show, roiLines = [], result = null, payload = null, other = null, otherPayload = null) {
++  if (show === "odds") return oddsOnlyLines(result, payload, other, otherPayload);
++  if (show === "both") return withOddsOnLines(roiLines, payload, result, otherPayload, other);
+   return roiLines;
+ }
+diff --git a/frontend/src/chartTimeMachine.test.js b/frontend/src/chartTimeMachine.test.js
+index 465082bd..465c9b2f 100644
+--- a/frontend/src/chartTimeMachine.test.js
++++ b/frontend/src/chartTimeMachine.test.js
+@@ -108,3 +108,35 @@ test("the chart switch: ROI boxes, only the three odds lines, or both", async ()
+   assert.match(oddsOnlyLines({ ...result, target: 360 }, answer)[1].title, /odds…$/);
+   assert.deepEqual(oddsOnlyLines({ ...result, stopStock: null }, answer), []);
+ });
++
++test("Both sides picked: the odds lines show the call and the put, each with its own odds (2026-12-02)", async () => {
++  // His ask: "when I choose Odds or ROI ... why I see only puts? It should see call and puts with chain entry".
++  const { chartPlanLines, oddsOnlyLines, withOddsOnLines } = await import("./chartTimeMachine.js");
++  const put = { ready: true, side: "PUT", spot: 153.8, entrySpot: 153.8, target: 146.53, stopStock: 154.29, roiPercent: 627, stopPremium: 0.26, strike: 150, sideLetter: "P", entry: 0.51, projectedValue: 3.71 };
++  const call = { ready: true, side: "CALL", spot: 153.8, entrySpot: 153.8, target: 161.07, stopStock: 153.3, roiPercent: 400, stopPremium: 0.2, strike: 157.5, sideLetter: "C", entry: 0.4, projectedValue: 2 };
++  const putOdds = { ok: true, side: "PUT", target: 146.53, stop: 154.29, odds: { target: 44, stop: 5, neither: 51 } };
++  const callOdds = { ok: true, side: "CALL", target: 161.07, stop: 153.3, odds: { target: 10, stop: 70, neither: 20 } };
++  // Odds only: one Entry, then the call's Target / Stop, then the put's (the planned side is the put here).
++  assert.deepEqual(chartPlanLines("odds", [], put, putOdds, call, callOdds).map((line) => [line.key, line.price, line.title]), [
++    ["entry", 153.8, "Entry 153.80  157.5C  $0.40 · 150P  $0.51 · neither: call 20% · put 51%"],
++    ["c-target", 161.07, "Call target 161.07  +400%  $2.00 · 10% odds"],
++    ["c-stop", 153.3, "Call stop 153.30  −50%  $0.20 · 70% odds"],
++    ["p-target", 146.53, "Put target 146.53  +627%  $3.71 · 44% odds"],
++    ["p-stop", 154.29, "Put stop 154.29  −50%  $0.26 · 5% odds"],
++  ]);
++  // Still asking for the call's odds: its lines say odds…, the put's keep their numbers.
++  const waiting = oddsOnlyLines(put, putOdds, call, null).map((line) => line.title);
++  assert.equal(waiting[0], "Entry 153.80  157.5C  $0.40 · 150P  $0.51 · neither: call odds… · put 51%");
++  assert.match(waiting[1], /· odds…$/);
++  assert.match(waiting[3], /· 44% odds$/);
++  // The other side with no plan yet: just the one side, as before.
++  assert.deepEqual(oddsOnlyLines(put, putOdds, { ready: false }, null), oddsOnlyLines(put, putOdds));
++  // ROI + Odds: both sides' Target and Stop lines get their own odds.
++  const roi = [{ key: "entry", title: "Entry" }, { key: "c-target", title: "CT" }, { key: "c-stop", title: "CS" }, { key: "p-target", title: "PT" }, { key: "p-stop", title: "PS" }];
++  assert.deepEqual(withOddsOnLines(roi, putOdds, put, callOdds, call).map((line) => line.title),
++    ["Entry · neither: call 20% · put 51%", "CT · 10%", "CS · 70%", "PT · 44%", "PS · 5%"]);
++  assert.deepEqual(chartPlanLines("both", roi, put, putOdds, call, callOdds).map((line) => line.title),
++    ["Entry · neither: call 20% · put 51%", "CT · 10%", "CS · 70%", "PT · 44%", "PS · 5%"]);
++  // Only the put's odds back yet: the put's lines get theirs, as before.
++  assert.deepEqual(withOddsOnLines(roi, putOdds, put, null, call).map((line) => line.title), ["Entry · 51% neither", "CT", "CS", "PT · 44%", "PS · 5%"]);
++});
+diff --git a/tests/FEATURE_TESTS.md b/tests/FEATURE_TESTS.md
+index 931a9e50..ad8e5c03 100644
+--- a/tests/FEATURE_TESTS.md
++++ b/tests/FEATURE_TESTS.md
+@@ -200,6 +200,7 @@ Every feature, with its unit, integration and end-to-end test files (see the
+ | Webull account box and positions like Webull's Assets page (2026-12-02, "I want like this position in our app"): Net Account Value, Day's / Open P&L with %, Market Value, Cash / Intraday / Overnight / Options BP, My Positions table (Mkt Value/Qty, Open P&L, Last/Avg, Day's P&L); positions' option_exercise_price read so the contract matches | `frontend/src/webullPractice.test.js` (accountSummary, positionTable), `tests/test_momx_webull_paper.py` (read_balance new fields, real sandbox positions reply) | `tests/test_momx_webull_paper_api.py` (GET /webull carries the account cards) | `tests/e2e/webull-practice.e2e.test.mjs` (desktop + phone: box numbers, table rows, table scrolls inside with symbol pinned, page never sideways) |
+ | Webull P&L calendar day tap (2026-12-02, "When I click on any days I want to see the trades"): a traded day lists its trades under the calendar; another day switches, same day or close button hides | `frontend/src/webullPnl.test.js` (pnlDayTrades) | `tests/test_momx_webull_paper_api.py` (GET /webull carries the journal trades) | `tests/e2e/webull-practice.e2e.test.mjs` (desktop + phone: tap Nov 27, switch to Nov 30, close, empty day) |
+ | Webull and Trade for the owner only, with per-account switches in Settings (2026-12-02, "Webull features and trade turn off the users only allow to me for now, in settings our app give me option to enable the features"): Ticker trader / chart Trade / Webull routes gated in api_server and the worker (feature_access.py), Ticker panel, Trade a ticker box and Webull section hidden, owner-only Settings card | `tests/test_feature_access.py`, `frontend/src/featureAccess.test.js` | `tests/test_feature_access_api.py` (real proxy + real worker: owner only until switched on, /api/auth/status features, Settings GET/POST refusals) | `tests/e2e/feature-access.e2e.test.mjs` (locked account desktop + phone, owner sees Webull, Settings switch desktop + phone) |
++| Chart Odds with Both sides: call and put lines, each with its own odds (2026-12-02, "It should see call and puts with chain entry") | `frontend/src/chartTimeMachine.test.js` (Both sides picked) | `tests/test_time_machine_api.py` (test_both_sides_get_their_own_odds_on_the_chart) | `tests/e2e/chart-time-machine.e2e.test.mjs` (desktop + phone: Both sides picked) |
+ | Ticker trader limit raised to 1,000 (prices read in batches) and counts only running tickers (2026-12-02, chart Entry popup refused NVDA Put with 10 finished tickers; "I want more", "Raise the limit to 1000") | `tests/test_momx_ticker_trader.py` (test_the_limit_is_1000, test_at_most_max_runs, test_prices_are_read_in_batches_and_a_failed_batch_holds_only_its_own_runs, test_finished_tickers_do_not_fill_the_limit), `frontend/src/tickerTrader.test.js` (runningCount) | `tests/test_momx_ticker_trader_api.py` (test_ten_finished_tickers_leave_room_for_a_new_one) | `tests/e2e/ticker-trader.e2e.test.mjs` (desktop + phone: "2 of 1,000 running") |
+ | Webull P&L breakdown tables (2026-12-02, "I want CALL VS PUT, TIME OF DAY BOUGHT (ET), HOLD TIME, BY TICKER"): the Ticker trader journal's four tables over the chosen range, same buckets | `frontend/src/webullPnl.test.js` (pnlBreakdowns, holdMinutes) | `tests/test_momx_webull_paper_api.py` (GET /webull carries the journal trades the tables are drawn from) | `tests/e2e/webull-practice.e2e.test.mjs` (desktop + phone: all four tables' rows) |
+ | Webull P&L calendar like the Ticker trader's (2026-12-02, "Like this"): Mon-Fri + Week, This month button, month total and days traded, whole-dollar day P&L with trade counts, CALL VS PUT table | `frontend/src/webullPnl.test.js` (pnlCalendar, pnlSideTable) | `tests/test_momx_webull_paper_api.py` (GET /webull carries the journal the calendar is drawn from) | `tests/e2e/webull-practice.e2e.test.mjs` (desktop + phone: Nov cells, week column, This month, Call vs Put) |
+diff --git a/tests/e2e/chart-time-machine.e2e.test.mjs b/tests/e2e/chart-time-machine.e2e.test.mjs
+index ec34f557..33e2bf8d 100644
+--- a/tests/e2e/chart-time-machine.e2e.test.mjs
++++ b/tests/e2e/chart-time-machine.e2e.test.mjs
+@@ -251,3 +251,39 @@ e2eTest("phone: switching ticker keeps ROI and Odds on; turning ROI off follows
+     noPageErrors(app);
+   });
+ });
++
++// 2026-12-02, Ganesh: "when I choose Odds or ROI ... why I see only puts? It should see call and puts with chain
++// entry". With Both sides picked, Odds draws one Entry and the call's and the put's Target / Stop, each with its own
++// odds (both sides are asked), and ROI + Odds puts each side's odds on its own lines.
++const sidesOf = (asked) => new Set(asked.map((search) => new URLSearchParams(search).get("side")));
++for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
++  e2eTest(`${name}: Both sides picked: Odds shows the call and the put, each with its odds`, async () => {
++    const asked = [];
++    await withApp(options(asked, viewport ? { viewport } : {}), async (app) => {
++      const { page } = app;
++      const chart = await chartCard(page, "AAPL");
++      const roi = await roiOn(chart);
++      await roi.locator(".chart-project-roi-close").click();
++      if (viewport) {
++        const cycle = chart.locator("button.oi-finder-chart-roi-cycle");
++        for (let i = 0; i < 4 && !/both/i.test(await cycle.getAttribute("aria-label")); i += 1) await cycle.click();
++        assert.match(await cycle.getAttribute("aria-label"), /ROI side both/);
++        assert.equal((await cycle.innerText()).trim(), "B");
++      } else {
++        await chart.locator('button.oi-finder-chart-roi-side[aria-label="ROI both side"]').click();
++      }
++      await chart.locator("button.oi-finder-chart-roi-odds").click();
++      const lines = await waitTitles(page, chart, (all) => all.length === 5 && all.every((line) => !/odds…/.test(line.title)));
++      assert.deepEqual(lines.map((line) => line.key), ["entry", "c-target", "c-stop", "p-target", "p-stop"]);
++      assert.match(lines[0].title, /^Entry \d+\.\d\d  [\d.]+C  \$\d+\.\d\d · [\d.]+P  \$\d+\.\d\d · neither: call 31% · put 31%$/);
++      assert.match(lines[1].title, /^Call target \d+\.\d\d .* · 41% odds$/);
++      assert.match(lines[2].title, /^Call stop \d+\.\d\d  −50% .* · 28% odds$/);
++      assert.match(lines[3].title, /^Put target \d+\.\d\d .* · 41% odds$/);
++      assert.match(lines[4].title, /^Put stop \d+\.\d\d  −50% .* · 28% odds$/);
++      assert.ok(lines[1].price > lines[0].price && lines[3].price < lines[0].price, "call target above, put target below");
++      assert.deepEqual([...sidesOf(asked)].sort(), ["CALL", "PUT"], "odds asked for both sides");
++      if (viewport) assert.equal(await overflowsSideways(page), false);
++      noPageErrors(app);
++    });
++  }, { timeout: 300_000 });
++}
+diff --git a/tests/test_time_machine_api.py b/tests/test_time_machine_api.py
+index 32890195..986becfd 100644
+--- a/tests/test_time_machine_api.py
++++ b/tests/test_time_machine_api.py
+@@ -75,3 +75,32 @@ def test_a_bad_plan_or_no_candles_says_why(schwab, monkeypatch):
+         monkeypatch.setattr(api_server.STATE, "_oi_finder_fine_study_cache", {}, raising=False)
+         status, body = api.get("/api/time-machine?symbol=ZZZZ&side=PUT&spot=10&target=9&stop=11")
+         assert status == 200 and body["ok"] is False and "No five-minute candles" in body["reason"]
++
++
++BOTH_NODE = """
++const { chartPlanLines } = await import(process.argv[1]);
++let body = ""; for await (const chunk of process.stdin) body += chunk;
++const { call, put } = JSON.parse(body);
++const plan = (side, target, stop, strike) => ({ ready: true, side, spot: 100, entrySpot: 100, target, stopStock: stop,
++  roiPercent: 50, stopPremium: 0.5, strike, sideLetter: side[0], entry: 1, projectedValue: 1.5 });
++const lines = chartPlanLines("odds", [], plan("PUT", 99.2, 100.6, 99), put, plan("CALL", 100.8, 99.4, 101), call);
++process.stdout.write(JSON.stringify(lines));
++"""
++
++
++def test_both_sides_get_their_own_odds_on_the_chart(schwab):
++    """2026-12-02 ("It should see call and puts"): with Both sides picked the chart asks the route for the call and
++    the put plan, and the real chart module draws both sides' Target / Stop with each answer's own odds."""
++    with running_api() as api:
++        _, call = api.get("/api/time-machine?symbol=NVDA&side=CALL&spot=100&target=100.8&stop=99.4&paths=2000")
++        _, put = api.get("/api/time-machine?symbol=NVDA&side=PUT&spot=100&target=99.2&stop=100.6&paths=2000")
++    assert call["ok"] is True and put["ok"] is True and call["side"] == "CALL" and put["side"] == "PUT"
++    run = subprocess.run(["node", "--input-type=module", "-e", BOTH_NODE, MODULE], input=json.dumps({"call": call, "put": put}),
++                         capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
++    assert run.returncode == 0, run.stderr
++    lines = json.loads(run.stdout)
++    pct = lambda value: int(value + 0.5)      # the app rounds halves up (Math.round), Python's round() does not
++    assert [line["key"] for line in lines] == ["entry", "c-target", "c-stop", "p-target", "p-stop"]
++    assert lines[1]["title"].endswith(f"· {pct(call['odds']['target'])}% odds")
++    assert lines[3]["title"].endswith(f"· {pct(put['odds']['target'])}% odds")
++    assert lines[0]["title"].endswith(f"neither: call {pct(call['odds']['neither'])}% · put {pct(put['odds']['neither'])}%")

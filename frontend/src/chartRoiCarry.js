@@ -15,8 +15,8 @@ export function roiCarryFrom(plan) {
   return {
     on: plan.hidden !== true,
     side: String(plan.side || "").toUpperCase() === "PUT" ? "PUT" : "CALL",
-    // Auto (chartRoiAutoSide.js, 2026-11-26) draws one side, so it and Both are never on together.
-    both: plan.both === true && plan.auto !== true,
+    // 2026-12-03 (his "From chart remove both"): the chart draws one side, so Both is never carried.
+    both: false,
     auto: plan.auto === true,
     show: SHOWS.has(plan.show) ? plan.show : "roi",
     targetCount: Math.min(6, Math.max(1, Math.round(Number(plan.targetCount) || 3))),
@@ -35,7 +35,7 @@ export function roiCarryFromPlans(plans = {}) {
 export function freshRoiPlan(carry, spot, now = Date.now()) {
   return {
     side: carry?.side || "CALL",
-    both: carry?.both === true,
+    both: false,
     auto: carry?.auto === true,
     contracts: carry?.contracts || 1,
     targetCount: carry?.targetCount || 3,
@@ -58,7 +58,7 @@ export function roiPlanOnArrival(current, carry, spot, now = Date.now()) {
   const auto = carry.auto === true;
   const autoSame = (current.auto === true) === auto;
   if ((current.hidden === true) === hidden && currentShow === show && autoSame) return null;
-  return autoSame ? { ...current, hidden, show } : { ...current, hidden, show, auto, both: auto ? false : current.both === true };
+  return autoSame ? { ...current, hidden, show } : { ...current, hidden, show, auto, both: false };
 }
 
 export function readRoiCarry(storage = globalThis.localStorage) {

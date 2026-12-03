@@ -2,6 +2,16 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-03T01:06:00-05:00",
+      "heading": "Chart ROI: Auto gives the same side on your phone and the web, and Both is gone",
+      "items": [
+        "Auto now picks Call or Put the same way on every screen, at any hour. Before 9:30 AM ET, at night, on weekends and holidays it compares the price with the last session's 9:30 open (the card says which day, for example \"below the last session's open 172.50 (Dec 2)\"). Before, there was no open at those hours, so each screen just kept the side it had last saved: that is why your phone said Put while the web said Call.",
+        "The open is now the same on every chart timeframe too. A 1h, 2h, 4h or daily chart used the daily candle's open, which on some days is an overnight price (AAPL Dec 1: 353.88 against the real 9:30 open of 350.82), so a phone on 1h and the web on 5m could disagree even in the day. Every timeframe now reads the real 9:30 open.",
+        "The chart's ROI side buttons are now Call, Put and Auto (on a phone the one button steps C, P, A). Both is removed: a plan that was saved on Both shows just its own side.",
+        "Note: Auto's rule (above the open = Call, below = Put) was back-tested on the session's own open during market hours; using the last session's open before 9:30 has not been back-tested yet."
+      ]
+    },
+    {
       "at": "2026-12-03T00:25:00-05:00",
       "heading": "Webull and Trade: yours only, with a switch per account in Settings",
       "items": [

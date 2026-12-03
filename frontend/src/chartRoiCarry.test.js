@@ -38,7 +38,8 @@ test("before anything is remembered, the newest plan decides; storage failures a
   const box = new Map();
   const storage = { getItem: (key) => box.get(key) ?? null, setItem: (key, value) => box.set(key, value) };
   writeRoiCarry({ on: false, side: "PUT", both: true, show: "both", targetCount: 4, contracts: 2 }, storage);
-  assert.deepEqual(readRoiCarry(storage), { on: false, side: "PUT", both: true, auto: false, show: "both", targetCount: 4, contracts: 2 });
+  // 2026-12-03 ("From chart remove both"): a carry saved with Both on before reads back as one side.
+  assert.deepEqual(readRoiCarry(storage), { on: false, side: "PUT", both: false, auto: false, show: "both", targetCount: 4, contracts: 2 });
   assert.equal(readRoiCarry({ getItem: () => "{bad" }), null);
   assert.equal(readRoiCarry({ getItem: () => { throw new Error("blocked"); } }), null);
   writeRoiCarry({ on: true }, { setItem: () => { throw new Error("full"); } });
@@ -55,6 +56,10 @@ test("Auto follows the trader: a new ticker starts on Auto, a ticker with a plan
   assert.deepEqual(roiPlanOnArrival(plan, carry, 100, NOW), { ...plan, auto: true, both: false });
   assert.equal(roiPlanOnArrival({ ...plan, auto: true, both: false }, carry, 100, NOW), null, "already on Auto");
   assert.deepEqual(roiPlanOnArrival({ ...plan, auto: true, both: false }, roiCarryFrom({ side: "CALL" }), 100, NOW), { ...plan, auto: false, both: false });
+  // 2026-12-03 ("From chart remove both"): Both is never carried to the next ticker, and a new plan never starts on it.
+  assert.equal(roiCarryFrom({ side: "PUT", both: true }).both, false);
+  assert.equal(freshRoiPlan({ side: "PUT", both: true }, 100, NOW).both, false);
+  assert.equal(roiPlanOnArrival(null, { on: true, side: "PUT", both: true, auto: false, show: "roi" }, 100, NOW).both, false);
   const box = new Map();
   const storage = { getItem: (key) => box.get(key) ?? null, setItem: (key, value) => box.set(key, value) };
   writeRoiCarry(carry, storage);
