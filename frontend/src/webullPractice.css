@@ -28,10 +28,10 @@
 .bh .wb-stat.is-end, .bh .wb-stat:nth-child(3n + 2):not(.is-end) { text-align: right; }
 .bh .wb-pos-head { margin: 4px 0 0; font-size: 17px; font-weight: 700; }
 .bh .wb-pos-scroll { overflow-x: auto; margin: 0 -4px; padding: 0 4px; }
-.bh .wb-pos { display: grid; min-width: 560px; }
-.bh .wb-pos-row { display: grid; grid-template-columns: minmax(150px, 1.6fr) repeat(4, minmax(0, 1fr)); gap: 10px; align-items: center;
+.bh .wb-pos { display: grid; min-width: 470px; }
+.bh .wb-pos-row { display: grid; grid-template-columns: minmax(124px, 1.5fr) repeat(4, minmax(76px, 1fr)); gap: 8px; align-items: center;
   padding: 10px 0; border-top: 1px solid var(--tt-line); font-variant-numeric: tabular-nums; }
-.bh .wb-pos-row.is-head { border-top: 0; padding: 4px 0; font-size: 12px; color: var(--tt-dim); }
+.bh .wb-pos-row.is-head { border-top: 0; padding: 4px 0; font-size: 11px; color: var(--tt-dim); white-space: nowrap; }
 .bh .wb-pos-row.is-head span:first-child { color: var(--tt-cyan); }
 .bh .wb-pos-row > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; text-align: right; }
 .bh .wb-pos-row > span:first-child { text-align: left; align-items: flex-start; }
