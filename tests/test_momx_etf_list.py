@@ -99,3 +99,47 @@ def test_the_bot_trades_spy_and_qqq_but_no_other_etf_or_index():
     assert option_track._etf_excluded({"symbol": "SPX", "etf": True}) is True
     assert option_track._etf_excluded({"symbol": "SOXL", "etf": True}) is True
     assert option_track._etf_excluded({"symbol": "AAPL"}) is False
+
+
+def test_a_stuck_lock_never_freezes_the_readers(tmp_path, monkeypatch):
+    """2026-12-03 18:00 ET: Long Term sat on "Loading Long Term..." - the server's ETF-list lock was held and never
+    let go, and 219 threads (Long Term, news, AGX Flow, LEAP OI) waited on it for ever. Readers take no lock now."""
+    import threading
+    import time
+
+    seeded(tmp_path, monkeypatch)
+    assert etf_list.is_etf("IBIT") is True                # list read once
+    etf_list._LOCK.acquire()                              # someone holds the lock and never lets go
+    try:
+        answers = {}
+
+        def read():
+            answers["etf"] = etf_list.is_etf("IBIT")
+            answers["stock"] = etf_list.is_etf("AAPL")
+            answers["name"] = etf_list.security_name("AAPL")
+            etf_list.mark({"rows": [{"symbol": "DRAM"}]})
+            answers["done"] = True
+
+        t0 = time.monotonic()
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        reader.join(timeout=3)
+        assert answers.get("done"), "a reader waited on the held lock"
+        assert time.monotonic() - t0 < 3
+        assert answers["etf"] is True and answers["stock"] is False
+        assert answers["name"] == "Apple Inc. - Common Stock"
+    finally:
+        etf_list._LOCK.release()
+
+
+def test_a_stuck_lock_still_lets_a_new_download_be_read(tmp_path, monkeypatch):
+    """A fresh download is picked up even while the lock is held (the file check needs no lock)."""
+    seeded(tmp_path, monkeypatch)
+    assert etf_list.is_etf("NEWETF") is None
+    etf_list._LOCK.acquire()
+    try:
+        other = NASDAQ.replace("AAPL|Apple", "NEWETF|New Fund ETF|G|N|N|100|Y|N\nAAPL|Apple")
+        assert etf_list.refresh(fetch=lambda url: other if "nasdaqlisted" in url else OTHER)
+        assert etf_list.is_etf("NEWETF") is True
+    finally:
+        etf_list._LOCK.release()

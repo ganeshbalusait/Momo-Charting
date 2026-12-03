@@ -32,6 +32,9 @@ URLS = (
     ("https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt", 0, 4),
 )
 REFRESH_DAYS = 7
+#: Guards only the "a download is running" flag, and is never waited on: on 2026-12-03 this lock was held and
+#: never let go, and 219 server threads (Long Term, news, AGX Flow, LEAP OI) waited on it for ever. Readers use
+#: the snapshot below, which is swapped whole, so they need no lock at all.
 _LOCK = threading.Lock()
 _CACHE: dict = {"key": None, "etfs": frozenset(), "known": frozenset(), "names": {}}
 _REFRESHING = {"on": False}
@@ -71,8 +74,7 @@ def security_name(symbol: Any) -> str | None:
     """The company's listed name ("Tesla, Inc. - Common Stock"), or None
     (2026-10-10: news_relevance checks a headline names the company)."""
     _load()
-    with _LOCK:
-        return _CACHE["names"].get(str(symbol or "").strip().upper())
+    return _CACHE["names"].get(str(symbol or "").strip().upper())
 
 
 #: How often the list's file is looked at on disk. A chart's headlines call security_name and is_etf for each of
@@ -83,20 +85,23 @@ _CHECKED = {"path": None, "at": 0.0}
 
 
 def _load() -> tuple[frozenset, frozenset]:
+    """The list from disk, read again only when the file changed (checked at most every CHECK_EVERY_SECONDS).
+    Takes no lock: _CACHE and _CHECKED are replaced whole (one dict swap each), so a reader sees an old or a new
+    list, never half of one; two threads that both re-read the file just do the same work twice."""
+    global _CACHE, _CHECKED
     path = store_path()
-    with _LOCK:
-        if (_CACHE["key"] is not None and _CHECKED["path"] == str(path)
-                and time.monotonic() - _CHECKED["at"] < CHECK_EVERY_SECONDS):
-            return _CACHE["etfs"], _CACHE["known"]
+    cache, checked = _CACHE, _CHECKED
+    if (cache["key"] is not None and checked["path"] == str(path)
+            and time.monotonic() - checked["at"] < CHECK_EVERY_SECONDS):
+        return cache["etfs"], cache["known"]
     try:
         stat = path.stat()
         key = (str(path), stat.st_mtime_ns, stat.st_size)
     except OSError:
         return frozenset(), frozenset()
-    with _LOCK:
-        if _CACHE["key"] == key:
-            _CHECKED.update(path=str(path), at=time.monotonic())
-            return _CACHE["etfs"], _CACHE["known"]
+    if cache["key"] == key:
+        _CHECKED = {"path": str(path), "at": time.monotonic()}
+        return cache["etfs"], cache["known"]
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
         etfs = frozenset(str(s).upper() for s in doc.get("etfs") or [])
@@ -104,9 +109,8 @@ def _load() -> tuple[frozenset, frozenset]:
         names = {str(k).upper(): str(v) for k, v in (doc.get("names") or {}).items()}
     except (OSError, ValueError, UnicodeDecodeError):
         return frozenset(), frozenset()
-    with _LOCK:
-        _CACHE.update(key=key, etfs=etfs, known=known, names=names)
-        _CHECKED.update(path=str(path), at=time.monotonic())
+    _CACHE = {"key": key, "etfs": etfs, "known": known, "names": names}
+    _CHECKED = {"path": str(path), "at": time.monotonic()}
     return etfs, known
 
 
@@ -132,6 +136,7 @@ def is_etf(symbol: Any) -> bool | None:
 
 def refresh(fetch=None) -> bool:
     """Download both directories and write the store. False (store kept) on any failure."""
+    global _CHECKED
     def _get(url: str) -> str:
         request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 AGX"})
         with urllib.request.urlopen(request, timeout=30) as response:
@@ -159,8 +164,7 @@ def refresh(fetch=None) -> bool:
         tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(doc), encoding="utf-8")
         os.replace(tmp, path)
-        with _LOCK:
-            _CHECKED.update(path=None, at=0.0)   # the new download is read on the next call
+        _CHECKED = {"path": None, "at": 0.0}   # the new download is read on the next call
         return True
     except OSError:
         return False
@@ -176,10 +180,14 @@ def _stale() -> bool:
 def refresh_in_background_if_stale() -> None:
     if os.environ.get("AGX_MOMX_ETF_REFRESH", "1").strip() == "0" or not _stale():
         return
-    with _LOCK:
+    if not _LOCK.acquire(timeout=0.05):    # never wait on it: the stored list is still good
+        return
+    try:
         if _REFRESHING["on"]:
             return
         _REFRESHING["on"] = True
+    finally:
+        _LOCK.release()
 
     def _run() -> None:
         try:

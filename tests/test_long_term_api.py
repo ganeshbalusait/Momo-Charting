@@ -475,3 +475,28 @@ def test_leap_route_serves_a_setup_row_that_is_not_leaps_flagged(monkeypatch, se
     # HD: neither LEAPS-flagged nor a setup -> refused, no chain call for it
     assert hd_status == 200 and hd["reason"] == "LEAPS not flagged" and hd["contract"] is None
     assert len(fake.calls) == 1
+
+
+def test_rows_route_answers_while_the_etf_list_lock_is_stuck(svc, monkeypatch, tmp_path):
+    """2026-12-03 18:00 ET: "Long term is not loading" - every /api/long-term request waited for ever on the ETF
+    list's lock (momx/etf_list.py), which was held and never let go. The page must answer anyway."""
+    from momx import etf_list
+    from test_momx_etf_list import NASDAQ, OTHER
+
+    monkeypatch.setenv("AGX_MOMX_ETF_PATH", str(tmp_path / "etf.json"))
+    monkeypatch.setenv("AGX_MOMX_ETF_REFRESH", "0")
+    assert etf_list.refresh(fetch=lambda url: NASDAQ if "nasdaqlisted" in url else OTHER)
+    monkeypatch.setattr(svc, "_is_etf", lt_service._default_is_etf)   # the real list, as on the live server
+    etf_list._LOCK.acquire()
+    try:
+        with running_api() as api:
+            answer = {}
+            worker = threading.Thread(target=lambda: answer.update(r=api.get("/api/long-term?mos=50")), daemon=True)
+            worker.start()
+            worker.join(timeout=20)
+        assert "r" in answer, "the Long Term route waited on the ETF list lock"
+        status, body = answer["r"]
+        assert status == 200, body
+        assert _rows(body)["AAPL"]["price"] == AAPL_PRICE
+    finally:
+        etf_list._LOCK.release()
