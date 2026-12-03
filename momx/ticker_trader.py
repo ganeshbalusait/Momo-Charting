@@ -70,7 +70,10 @@ MAX_SIZE = 1_000_000.0
 CONTRACTS = 3
 #: The most one trade may cost, as a share of the account's balance.
 MAX_TRADE_SHARE = 0.10
+#: The most tickers buying or holding at once. Finished and stopped tickers keep their history and do not count
+#: (2026-12-02: all 10 slots held finished trades, so his chart Entry popup refused a new NVDA Put).
 MAX_RUNS = 10
+FULL_TEXT = f"The Ticker trader runs at most {MAX_RUNS} tickers at once. Stop one to add another."
 #: A quote whose OWN time (quoteAt, the exchange's) is older than this is never used for a
 #: fill, the stop or a target. 60 s, not 15: outside the busiest names an option's quote
 #: changes less often than every 15 s.
@@ -494,6 +497,19 @@ class TickerTrader:
         run["note"], run["noteAt"] = text, stamp
         return True
 
+    @staticmethod
+    def _busy(run: Mapping) -> bool:
+        """Buying (waiting for its price) or holding a trade: the tickers that count toward MAX_RUNS."""
+        return bool(run.get("open")) or run.get("status") == "waiting"
+
+    def _active(self) -> int:
+        return sum(1 for r in self._runs.values() if self._busy(r))
+
+    def _room(self, run: Mapping | None) -> None:
+        """Refuse a start that would make more than MAX_RUNS tickers buying or holding."""
+        if (run is None or not self._busy(run)) and self._active() >= MAX_RUNS:
+            raise TraderError(409, FULL_TEXT)
+
     def _run(self, run_id: Any) -> dict:
         run = self._runs.get(str(run_id or ""))
         if run is None:
@@ -510,9 +526,8 @@ class TickerTrader:
             stamp = now.replace(microsecond=0).isoformat()
             run_id = f"{name}-{which}"
             run = self._runs.get(run_id)
+            self._room(run)
             if run is None:
-                if len(self._runs) >= MAX_RUNS:
-                    raise TraderError(409, f"The Ticker trader runs at most {MAX_RUNS} tickers at once.")
                 if not self._runs and size is not None:
                     self._account = {"startBalance": amount, "resetAt": stamp}      # the very first ticker may name the size
                 run = {"id": run_id, "ticker": name, "side": which, "status": "idle",
@@ -541,9 +556,8 @@ class TickerTrader:
                 raise TraderError(409, BUSY_TEXT)
             if not buying_open(now):
                 raise TraderError(409, WINDOW_TEXT)
+            self._room(run)
             if run is None:
-                if len(self._runs) >= MAX_RUNS:
-                    raise TraderError(409, f"The Ticker trader runs at most {MAX_RUNS} tickers at once.")
                 run = {"id": run_id, "ticker": name, "side": which, "status": "idle",
                        "createdAt": stamp, "open": None, "trades": [], "pick": None}
                 self._runs[run_id] = run
@@ -586,6 +600,7 @@ class TickerTrader:
             if run.get("open"):
                 raise TraderError(409, "A trade is still open on this ticker.")
             now = self._clock()
+            self._room(run)
             if run.get("status") != "waiting":
                 self._arm(run, now, now.replace(microsecond=0).isoformat())
                 self._save()
@@ -657,7 +672,7 @@ class TickerTrader:
     def snapshot(self) -> dict:
         with self._lock:
             now = self._clock()
-            return {"runs": [self._public(r) for r in self._runs.values()], "maxRuns": MAX_RUNS, "account": self.account(),
+            return {"runs": [self._public(r) for r in self._runs.values()], "maxRuns": MAX_RUNS, "activeRuns": self._active(), "account": self.account(),
                     "startBalance": START_BALANCE, "minSize": MIN_SIZE, "maxSize": MAX_SIZE, "contracts": CONTRACTS, "maxTradeShare": MAX_TRADE_SHARE,
                     "quoteSeconds": QUOTE_SECONDS,
                     "marketOpen": session_open(now), "asOf": now.replace(microsecond=0).isoformat(),

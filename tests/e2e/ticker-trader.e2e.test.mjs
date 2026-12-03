@@ -541,6 +541,8 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.deepEqual(await texts(active.locator("[data-testid='tt-row'] b")), ["TSLA · Put", "NVDA · Call"]);
       const yours = panel.locator(".tt-card", { has: app.page.locator("h4", { hasText: "YOUR TICKERS" }) });
       assert.deepEqual(await texts(yours.locator("[data-testid='tt-row'] b")), ["SPY · Put"]);
+      // only the two buying or holding count toward the 10 (2026-12-02); the finished SPY does not
+      assert.equal((await yours.locator(".tt-card-head .tt-dim").textContent()).trim(), "2 of 10 running");
       // Above the Trade box.
       const activeBox = await active.boundingBox();
       const tradeBox = await panel.locator("[data-testid='tt-trade']").boundingBox();

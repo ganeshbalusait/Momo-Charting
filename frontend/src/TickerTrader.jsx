@@ -11,7 +11,7 @@ import { deskCalendar, deskCurve, deskKpis, deskMonthKey } from "./botDesk.js";
 import {
   ALL_SCOPE, DEFAULT_SIZE, JOURNAL_POLL_MS, accountOldNote, accountTiles, oldPriceMark, NOTE_MAX, NOTE_URL, REVIEW_LABEL, REVIEW_URL, SIMULATED_NOTE, SIZE_CHOICES, TICKER_CHIPS,
   TICKER_TRADER_POLL_MS, TICKER_TRADER_URL, nextReadMs, readProblem, breakdownTables, chartLink, cleanTicker, contractLabel, equityDays, failureText, improveItems,
-  journalStats, journalTrades, journalUrl, ladder, money, noteProblem, openGain, quoteWarning, latestTradeFacts, parseSize, tickersDashboard, rowMoney, rowPercent, runLine, sortRuns, splitRuns, saveSize, shouldAskReview,
+  journalStats, journalTrades, journalUrl, ladder, money, noteProblem, openGain, quoteWarning, latestTradeFacts, parseSize, tickersDashboard, rowMoney, rowPercent, runLine, runningCount, sortRuns, splitRuns, saveSize, shouldAskReview,
   sideLabel, signedMoney, sizeChip, sizeProblem, statusLabel, tickerProblem, timeEt, tone, tradeDetail, tradeRows, winsLabel,
 } from "./tickerTrader.js";
 import "./tickerTrader.css";
@@ -632,7 +632,7 @@ export default function TickerTrader({ initialTicker = "", initialSide = "CALL" 
             </div>
           </form>
           <div className="tt-card">
-            <div className="tt-card-head"><h4>YOUR TICKERS</h4><span className="tt-dim">{runs.length ? `${runs.length} of ${doc?.maxRuns || 10}` : ""}</span></div>
+            <div className="tt-card-head"><h4>YOUR TICKERS</h4><span className="tt-dim">{runningCount(runs, doc?.maxRuns)}</span></div>
             {doc && !runs.length ? <span className="tt-why">None yet. Type a ticker above and tap Trade.</span> : null}
             {!doc && !error ? <span className="tt-why" role="status">Loading…</span> : null}
             {runs.length ? <TickersDashboard runs={runs} asOf={doc?.asOf} /> : null}

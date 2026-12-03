@@ -110,6 +110,13 @@ export function splitRuns(runs) {
   return { active: sorted.filter(isActive), rest: sorted.filter((run) => !isActive(run)) };
 }
 
+/** "2 of 10 running" for Your tickers (2026-12-02): only tickers buying or holding count toward the 10, as on
+ *  the server (momx/ticker_trader.py MAX_RUNS); finished ones stay listed with their history. */
+export function runningCount(runs, max) {
+  const list = Array.isArray(runs) ? runs : [];
+  return list.length ? `${splitRuns(list).active.length} of ${Number(max) || 10} running` : "";
+}
+
 /** The latest trade's contract and times for the list (2026-11-18 "with date and time and expiry, con[tract]"):
  *  contract "410 Call · exp Nov 21" (the ticker is the row's title) and when "Bought Nov 18, 10:05 ET" / "Nov 17, 10:00 → 10:20 ET". */
 export function latestTradeFacts(run) {

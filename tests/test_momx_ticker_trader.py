@@ -344,6 +344,37 @@ def test_at_most_ten_runs(world):
     assert full.value.status == 409 and len(trader.snapshot()["runs"]) == 10
 
 
+def test_finished_tickers_do_not_fill_the_ten(world):
+    """2026-12-02 (his chart Entry popup: "The Ticker trader runs at most 10 tickers at once" with all 10 tickers
+    finished): only tickers buying or holding count toward the 10; finished and stopped ones keep their history."""
+    trader = world.trader()
+    names = ["AA", "BB", "CC", "DD", "EE"]
+    for name in names + ["FF", "GG"]:
+        world.chains[name] = chain()
+    for name in names:
+        trader.start(name, "CALL")
+        trader.start(name, "PUT")
+    trader.stop("AA-CALL")                       # one finished: a slot is free
+    assert trader.snapshot()["activeRuns"] == 9
+    trader.start("FF", "CALL")
+    assert len(trader.snapshot()["runs"]) == 11 and trader.snapshot()["activeRuns"] == 10
+    with pytest.raises(TraderError) as full:     # ten running: still refused
+        trader.start("GG", "CALL")
+    assert full.value.status == 409
+    assert full.value.message == "The Ticker trader runs at most 10 tickers at once. Stop one to add another."
+    with pytest.raises(TraderError) as chart_full:
+        start_on_chart(trader, ticker="GG", contract="GG    261120C00104000")
+    assert chart_full.value.message == full.value.message
+    trader.stop("AA-PUT")                        # the chart Entry may use a freed slot too
+    assert start_on_chart(trader, ticker="GG", contract="GG    261120C00104000")["status"] == "waiting"
+    # ten running again: Trade again on a finished ticker would make eleven, so it is refused the same way
+    for tap in (lambda: trader.again("AA-CALL"), lambda: trader.start("AA", "CALL")):
+        with pytest.raises(TraderError) as again:
+            tap()
+        assert again.value.message == full.value.message
+    assert run_of(trader, "AA-CALL")["status"] == "stopped"
+
+
 def test_the_module_has_no_broker_code():
     """Simulated only: nothing here can place an order."""
     path = Path(ticker_trader.__file__)

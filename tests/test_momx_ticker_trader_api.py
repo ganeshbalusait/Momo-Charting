@@ -462,6 +462,25 @@ def test_a_ticker_started_later_sorts_on_top_while_it_waits_to_buy(tmp_path, mon
     assert order == ["NVDA-PUT", "NVDA-CALL"]
 
 
+def test_ten_finished_tickers_leave_room_for_a_new_one(tmp_path, monkeypatch, trader):
+    """2026-12-02, Ganesh's chart Entry popup said "The Ticker trader runs at most 10 tickers at once" while all
+    10 of his tickers were finished. Through the proxy: finished tickers do not count, ten running ones still do."""
+    for i in range(10):
+        trader._runs[f"F{i}-CALL"] = {"id": f"F{i}-CALL", "ticker": f"F{i}", "side": "CALL", "status": "idle",
+                                      "createdAt": "2026-11-12T10:00:00-05:00", "open": None, "trades": [], "pick": None}
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            status, started = api.post(ROUTE + "/start", {"ticker": "NVDA", "side": "CALL"}, headers=ADMIN)
+            _, listed = api.get(ROUTE, headers=ADMIN)
+            for run in trader._runs.values():
+                run["status"] = "waiting"                         # now ten-plus are buying
+            full_status, full = api.post(ROUTE + "/start", {"ticker": "NVDA", "side": "PUT"}, headers=ADMIN)
+    assert status == 200 and started["run"]["status"] == "waiting", started
+    assert len(listed["runs"]) == 11 and listed["activeRuns"] == 1 and listed["maxRuns"] == 10
+    assert full_status == 409 and full["error"] == ticker_trader.FULL_TEXT, full
+
+
 def test_active_trades_are_split_from_the_rest_of_the_list(tmp_path, monkeypatch, trader):
     """2026-12-01, Ganesh: "Active trades show me separate instead of list". Through the proxy, the real frontend
     split (tickerTrader.js splitRuns) puts an open trade and a ticker buying now in Active trades, and a closed
