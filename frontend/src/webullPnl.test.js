@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, pnlDayTrades, pnlWeekTrades, pnlPickPeriod, holdMinutes, pnlTradeDays, rangeStart, shiftMonth,
-  pnlOutcomes,
+  pnlOutcomes, journalReadState,
 } from "./webullPnl.js";
 
 const day = (d, pl, byTicker, byClass = { options: pl }, fees = 0.3) => ({ day: d, pl, fees, byTicker, byClass });
@@ -310,4 +310,59 @@ test("a journal trade the app made says how it ended; his own Webull trade says 
   assert.equal(day.rows[0].exit, "Option stop: the bid fell 50% from the $0.28 paid");
   assert.equal(day.rows[1].outcome, "Your own Webull trade");
   assert.equal(day.rows[1].outcomeKey, "manual");
+});
+
+// 2026-12-03 his "Use AI summaries in smart way": one AI read a day, on a tap, with what it covers said plainly.
+test("the Journal's AI read: a tap when none is made today, then the read, and why when it cannot", () => {
+  const none = { day: "2026-12-03", status: null, review: null, minTrades: 5, label: "AI read, can be wrong. Only you see this." };
+  assert.deepEqual(journalReadState({ saved: none, key: "margin", range: "5D", count: 6 }), {
+    show: true, button: "Get today's AI read (1 a day)", busy: false, heading: "AI READ", text: "", asOf: "", label: "",
+    note: "Covers app trades only, this account and range.", look: "" });
+  assert.equal(journalReadState({ saved: none, key: "margin", range: "5D", count: 0 }).show, false);
+  const few = journalReadState({ saved: none, key: "margin", range: "5D", count: 3 });
+  assert.equal(few.button, "");
+  assert.equal(few.note, "The AI read needs 5 finished app trades in this range; this range has 3.");
+  const busy = journalReadState({ saved: none, key: "margin", range: "5D", count: 6, busy: true });
+  assert.deepEqual([busy.button, busy.busy], ["Writing today's AI read…", true]);
+  const review = { text: "Of 6 finished trades, 2 reached the target.", label: "AI read, can be wrong. Only you see this.",
+    asOf: "written 4:30 PM ET from 6 app trades, Margin 5D", trades: 6, account: "margin", range: "5D" };
+  const done = journalReadState({ saved: { ...none, status: "done", review, account: "margin", range: "5D", trades: 6 },
+    key: "margin", range: "5D", count: 8, answer: { look: "Look at: CALL, 3 of the 4 stops." } });
+  assert.deepEqual(done, { show: true, button: "", busy: false, heading: "AI READ · Margin · 5D", text: review.text,
+    asOf: review.asOf, label: review.label, note: "2 more trades finished since. Next AI read tomorrow.",
+    look: "Look at: CALL, 3 of the 4 stops." });
+  const other = journalReadState({ saved: { ...none, status: "done", review }, key: "cash", range: "ALL", count: 6 });
+  assert.equal(other.note, "Today's AI read was for Margin · 5D.");
+  const tried = journalReadState({ saved: { ...none, status: "tried" }, key: "margin", range: "5D", count: 6 });
+  assert.deepEqual([tried.button, tried.note], ["", "The AI could not write a safe read today. Next try tomorrow."]);
+  const skipped = journalReadState({ saved: none, key: "margin", range: "5D", count: 6,
+    answer: { status: "skipped", why: "Today's AI allowance is used up.", look: null } });
+  assert.deepEqual([skipped.button, skipped.note], ["Get today's AI read (1 a day)", "Today's AI allowance is used up."]);
+  const failed = journalReadState({ saved: none, key: "margin", range: "5D", count: 6, answer: { error: "Could not reach the app." } });
+  assert.equal(failed.note, "Could not reach the app.");
+});
+
+test("the AI read card after the review: writing, a later save outranks an old answer, server counts, owner only", () => {
+  const base = { day: "2026-12-03", status: null, review: null, minTrades: 5, label: "AI read, can be wrong. Only you see this.",
+    ranges: { margin: { "5D": { count: 6, look: "Look at: CALL, 3 of the 4 stops." }, "1D": { count: 2, look: null } } } };
+  // another tab is writing it: no button, no "could not" message
+  const writing = journalReadState({ saved: { ...base, status: "writing" }, key: "margin", range: "5D", count: 6 });
+  assert.deepEqual([writing.button, writing.note, writing.busy], ["", "Writing today's AI read…", true]);
+  // an answer of "tried" from while it was writing gives way to the "done" saved since
+  const review = { text: "Of 6 finished trades, 2 reached the target.", label: base.label, asOf: "written 4:30 PM ET", trades: 6, account: "margin", range: "5D" };
+  const done = journalReadState({ saved: { ...base, status: "done", review }, answer: { status: "tried", day: "2026-12-03" }, key: "margin", range: "5D", count: 6 });
+  assert.equal(done.text, review.text);
+  // the server's count and look line win over the page's capped history
+  const fromServer = journalReadState({ saved: base, key: "margin", range: "1D", count: 40 });
+  assert.equal(fromServer.note, "The AI read needs 5 finished app trades in this range; this range has 2.");
+  assert.equal(journalReadState({ saved: base, key: "margin", range: "5D", count: 0 }).look, "Look at: CALL, 3 of the 4 stops.");
+  // a "few" answer for 1D does not block 5D; yesterday's answer is not today's
+  const few = { status: "few", why: "The AI read needs 5 finished app trades in this range; this range has 2.", day: "2026-12-03", account: "margin", range: "1D" };
+  assert.equal(journalReadState({ saved: base, answer: few, key: "margin", range: "5D", count: 6 }).button, "Get today's AI read (1 a day)");
+  const old = { status: "done", review, day: "2026-12-02", account: "margin", range: "5D" };
+  assert.equal(journalReadState({ saved: base, answer: old, key: "margin", range: "5D", count: 6 }).button, "Get today's AI read (1 a day)");
+  // not the owner: no button, only the plain look line
+  const viewer = journalReadState({ saved: { ...base, canAsk: false }, key: "margin", range: "5D", count: 6 });
+  assert.deepEqual([viewer.show, viewer.button, viewer.heading, viewer.look], [true, "", "LOOK AT", "Look at: CALL, 3 of the 4 stops."]);
+  assert.equal(journalReadState({ saved: { ...base, canAsk: false }, key: "margin", range: "1D", count: 2 }).show, false);
 });

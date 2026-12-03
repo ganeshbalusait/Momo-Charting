@@ -4,7 +4,7 @@
 // (the engine's `journal`), so his own Webull trades are in it too. Words and numbers: webullPnl.js.
 import { useEffect, useRef, useState } from "react";
 import {
-  PNL_DEFAULT_RANGE, PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, pnlDayTrades, pnlTradeDays, pnlWeekTrades, pnlPickPeriod, pnlOutcomes,
+  PNL_DEFAULT_RANGE, PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, pnlDayTrades, pnlTradeDays, pnlWeekTrades, pnlPickPeriod, pnlOutcomes, journalReadState, WEBULL_JOURNAL_REVIEW_URL,
 } from "./webullPnl.js";
 
 const ACCOUNTS = [["cash", "Cash"], ["margin", "Margin"]];
@@ -31,6 +31,40 @@ function Trend({ overview }) {
         {pts.length > 1 ? <polyline points={line} className="wb-pnl-line" vectorEffect="non-scaling-stroke" /> : null}
       </svg>
       <div className="wb-pnl-axis tt-dim"><span>{pts[0].label}</span><span>{pts.at(-1).label}</span></div>
+    </div>
+  );
+}
+
+/** Today's AI read (2026-12-03, his "Use AI summaries in smart way"): one a day, on a tap, numbers from the app. */
+function JournalRead({ saved, acctKey, range, count, answer, setAnswer }) {
+  const [busy, setBusy] = useState(false);
+  const read = journalReadState({ saved, answer, busy, key: acctKey, range, count });
+  if (!read.show) return null;
+  const ask = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch(WEBULL_JOURNAL_REVIEW_URL, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ account: acctKey, range }), signal: AbortSignal.timeout(30000) });
+      const out = await res.json().catch(() => null);
+      const asked = { day: saved?.day, account: acctKey, range };
+      setAnswer(res.ok && out?.ok ? { ...out, ...asked } : { ...asked, error: out?.error || "Could not get the AI read just now." });
+    } catch {
+      setAnswer({ day: saved?.day, account: acctKey, range, error: "Could not reach the app just now." });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="wb-ai-read" data-testid="wb-ai-read">
+      <h5>{read.heading}</h5>
+      {read.text ? <p className="wb-ai-text" data-testid="wb-ai-text">{read.text}</p> : null}
+      {read.asOf ? <span className="tt-dim" data-testid="wb-ai-asof">{read.asOf}</span> : null}
+      {read.label ? <span className="tt-dim wb-ai-label">{read.label}</span> : null}
+      {read.note ? <span className="tt-why" data-testid="wb-ai-note" role="status">{read.note}</span> : null}
+      {read.look ? <span className="wb-ai-look" data-testid="wb-ai-look">{read.look} <em className="tt-dim">(from the numbers)</em></span> : null}
+      {read.button ? (
+        <button type="button" className="desk-btn" data-testid="wb-ai-ask" disabled={read.busy} onClick={ask}>{read.button}</button>
+      ) : null}
     </div>
   );
 }
@@ -237,6 +271,8 @@ export default function WebullPnl({ view, mode, today }) {
   const [calPick, setCalPick] = useState(null);
   const setRange = (next) => { setRangeOnly(next); setCalPick(null); };
   const [tab, setTab] = useState(readTab);
+  // the last AI read tap's reply, kept across account / range switches (one read a day for all of them)
+  const [readAnswer, setReadAnswer] = useState(null);
   const pickTab = (next) => { setTab(next); try { localStorage.setItem(TAB_KEY, next); } catch { /* private window */ } };
   const journal = view?.journal;
   const choices = pnlAccountChoices(mode);
@@ -307,6 +343,9 @@ export default function WebullPnl({ view, mode, today }) {
               <div className="tt-tile" data-testid="wb-journal-best"><span>BEST</span><b className="is-up"><TickerMoney text={summary.best} /></b></div>
               <div className="tt-tile" data-testid="wb-journal-worst"><span>WORST</span><b className="is-down"><TickerMoney text={summary.worst} /></b></div>
             </div>
+            <JournalRead key={`${key}-${range}`} saved={view?.journalReview} acctKey={key} range={range}
+              answer={readAnswer} setAnswer={setReadAnswer}
+              count={outcomes.counts.filter((c) => c.key !== "cancelled").reduce((n, c) => n + c.count, 0)} />
             <Outcomes out={outcomes} />
             {!tradeDays.length ? <span className="tt-why">No closed trades in this range.</span> : null}
             {tradeDays.map((day) => (

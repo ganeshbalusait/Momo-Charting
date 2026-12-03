@@ -139,8 +139,10 @@ def _direction(before: str, after: str) -> str:
     return min(found)[1] if found else ""
 
 
-def _signs_hold(sentence: str, source: list[str]) -> bool:
-    """Every unsigned number a direction word gives a sign to is in the source with that value, % and sign."""
+def _signs_hold(sentence: str, source: list[str], counts: bool = False) -> bool:
+    """Every unsigned number a direction word gives a sign to is in the source with that value, % and sign.
+    counts=True (the Webull Journal read, 2026-12-03): a bare whole number (no $, no %, no decimals) is a count of
+    trades ("4 lost", "stop loss on 4 of 6"), not a move; chat_ai.checked still holds its value to the facts."""
     from momx import chat_ai
     known = [token for line in source for token in chat_ai._tokens(line)]
     for clause in _CLAUSE.split(sentence):
@@ -161,6 +163,8 @@ def _signs_hold(sentence: str, source: list[str]) -> bool:
                 continue                                       # a price level, not a move
             sign = _direction(before, after)
             if not sign:
+                continue
+            if counts and not percent and "$" not in m.group(0) and "." not in raw and "," not in raw:
                 continue
             value = chat_ai._plain(raw)
             if not any(t[0] == value and t[2] == bool(percent) and t[1] == sign for t in known):
@@ -227,7 +231,8 @@ def _lower_stranger(text: str, facts_low: str, ticker: str, known: frozenset) ->
     return False
 
 
-def guarded(reply: Any, facts: list[str], headlines: list[dict], ticker: str, known: frozenset = frozenset()) -> str | None:
+def guarded(reply: Any, facts: list[str], headlines: list[dict], ticker: str, known: frozenset = frozenset(),
+            counts: bool = False) -> str | None:
     """The AI's paragraph if every guard passes, cut to MAX_SENTENCES; None otherwise. `known`: the listed tickers
     (chat_tools.market_tickers) for the lower-case ticker check."""
     from momx import chat_ai
@@ -254,7 +259,7 @@ def guarded(reply: Any, facts: list[str], headlines: list[dict], ticker: str, kn
             return None
         # checked() reads a direction only from a few words before a number; the summary reads a wider set on both
         # sides ("NVDA slid 2.10%", "a 2.10% loss"), and refuses numbers written as words ("up nine percent").
-        if not _signs_hold(sentence, [*facts, *named]) or not _word_numbers_hold(sentence, [*facts, *named]):
+        if not _signs_hold(sentence, [*facts, *named], counts) or not _word_numbers_hold(sentence, [*facts, *named]):
             return None
     # A ticker or company only a headline names is a stranger: the app's own facts must name it.
     # A headline's source (CNBC, WSJ) may be named as the source it is.

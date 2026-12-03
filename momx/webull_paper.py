@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from zoneinfo import ZoneInfo
 
-from momx import runner_exit, ticker_journal, webull_pnl
+from momx import runner_exit, ticker_journal, webull_pnl, webull_review
 from momx.ticker_trader import _default_quotes, fresh
 
 log = logging.getLogger(__name__)
@@ -955,6 +955,59 @@ class WebullPaper:
                     "lastBid": leg.get("lastBid"), "bidAt": leg.get("bidAt"),
                     "final": _active(leg) or not _watched(leg, self._clock().astimezone(ET))}
 
+    def _review_inputs(self, account: str, rng: str, today: str) -> tuple[list, int, str]:
+        start = webull_review.range_start(rng, today)
+        rows, cancelled = webull_review.review_rows(self._legs, account, start, today, leg_outcome, leg_levels)
+        return rows, cancelled, start
+
+    def journal_review(self, account: Any, rng: Any, ask: Callable | None = None, known: frozenset = frozenset()) -> dict:
+        """Today's AI read of the Journal (2026-12-03, "Use AI summaries in smart way"): at most ONE AI call per ET
+        day for any account or range; the attempt is saved before the call; a bad reply is not retried that day.
+        status: done / tried / writing / few (too few trades) / skipped (AI off, resting or allowance used)."""
+        account, rng = str(account or "").lower(), str(rng or "").upper()
+        if account not in webull_review.ACCOUNT_WORDS:
+            raise ValueError("Which account? Cash or Margin.")
+        if rng not in webull_review.RANGES:
+            raise ValueError("Which range? 1D, 5D, 1M, 3M, YTD or All.")
+        now = self._clock().astimezone(ET).replace(microsecond=0)
+        today = now.date().isoformat()
+        with self._lock:
+            held = webull_review.read(self.directory, today)
+            rows, cancelled, start = self._review_inputs(account, rng, today)
+            look = webull_review.look_line(rows)
+            if getattr(self, "_review_busy", False):
+                return {"status": "writing", "review": None, "cached": False, "why": None, "look": look}
+            if held:
+                return {"status": held.get("status"), "review": webull_review.public(held), "cached": True,
+                        "why": None, "look": look}
+            if len(rows) < webull_review.MIN_REVIEW:
+                return {"status": "few", "review": None, "cached": False, "look": look,
+                        "why": f"The AI read needs {webull_review.MIN_REVIEW} finished app trades in this range; "
+                               f"this range has {len(rows)}."}
+            why = webull_review.skip_reason(real=ask is None)
+            if why:
+                return {"status": "skipped", "why": why, "review": None, "cached": False, "look": look}
+            entry = {"status": "tried", "at": now.isoformat(), "account": account, "range": rng, "trades": len(rows)}
+            webull_review.save(self.directory, today, entry)      # before the call: a restart cannot buy a second one
+            self._review_busy = True
+            lines = webull_review.facts(rows, cancelled, account, rng, start, today)
+        try:
+            text = webull_review.write(lines, f"Webull practice {webull_review.ACCOUNT_WORDS[account]} {rng}", ask, known)
+        except Exception:  # noqa: BLE001 - "tried" is already saved: nothing shows, no retry today
+            text = None
+        finally:
+            with self._lock:
+                self._review_busy = False
+        if text:
+            clock = f"{now.hour % 12 or 12}:{now.minute:02d} {'AM' if now.hour < 12 else 'PM'} ET"
+            entry = {**entry, "status": "done", "text": text,
+                     "asOf": f"written {clock} from {len(rows)} app {'trade' if len(rows) == 1 else 'trades'}, "
+                             f"{webull_review.ACCOUNT_WORDS[account]} {webull_review.RANGE_WORDS[rng]}"}
+            with self._lock:
+                webull_review.save(self.directory, today, entry)
+        return {"status": entry["status"], "review": webull_review.public(entry), "cached": False, "why": None,
+                "look": look}
+
     def stop_run(self, run_id: Any) -> None:
         """Stop on a Ticker trader run: every active leg of every chart Entry of that run (entry ids are
         "<run id>-<epoch>"), including an older entry the run no longer points at."""
@@ -1483,6 +1536,22 @@ class WebullPaper:
             except OSError:
                 pass
 
+    def _review_view(self, today: str) -> dict:
+        """Today's AI read as saved (no AI call), and the plain "Look at" line per account for 5D."""
+        held = webull_review.read(self.directory, today)
+        status = "writing" if getattr(self, "_review_busy", False) else (held or {}).get("status")
+        # per account and range: the app trades the read would cover and the plain "Look at" line (no AI)
+        ranges = {}
+        for account in webull_review.ACCOUNT_WORDS:
+            ranges[account] = {}
+            for rng in webull_review.RANGES:
+                rows, _c, _s = self._review_inputs(account, rng, today)
+                ranges[account][rng] = {"count": len(rows), "look": webull_review.look_line(rows)}
+        return {"day": today, "status": status, "review": webull_review.public(held),
+                "account": (held or {}).get("account"), "range": (held or {}).get("range"),
+                "trades": (held or {}).get("trades"), "minTrades": webull_review.MIN_REVIEW, "label": webull_review.LABEL,
+                "ranges": ranges}
+
     def _journal_view(self, today: str) -> dict:
         """Per account: webull_pnl.journal of the kept orders, plus readThrough and since (first day with a fill)."""
         accounts = {}
@@ -1968,6 +2037,7 @@ class WebullPaper:
                     if self._refreshed_at else None,
                     "accounts": [self._card_view(key, name, ours) for key, _cls, name in ACCOUNTS],
                     "legs": legs, "history": history, "journal": self._journal_view(today), "unsold": unsold,
+                    "journalReview": self._review_view(today),
                     "error": NO_KEYS if not keys_set else self._error}
 
 

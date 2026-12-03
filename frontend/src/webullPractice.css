@@ -150,3 +150,10 @@
 .bh .wb-levels { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 13px; color: var(--tt-soft); }
 .bh .wb-levels .is-hit { color: var(--tt-up); font-weight: 600; }
 .bh .wb-levels .is-stop-hit { color: var(--tt-down); font-weight: 600; }
+/* 2026-12-03: today's AI read on the Journal */
+.wb .wb-ai-read { display: grid; gap: 6px; padding: 12px; border-radius: 12px; background: rgba(255, 255, 255, 0.04); margin-bottom: 6px; }
+.wb .wb-ai-read h5 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; color: var(--tt-soft); }
+.wb .wb-ai-text { margin: 0; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
+.wb .wb-ai-label { font-size: 12px; }
+.wb .wb-ai-look { font-size: 13px; }
+.wb .wb-ai-read .desk-btn { justify-self: start; }

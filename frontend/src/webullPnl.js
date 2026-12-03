@@ -305,6 +305,55 @@ export function pnlOutcomes(history, key, range, today, period = null) {
   return { total: list.length, counts, rows };
 }
 
+// 2026-12-03 (his "Use AI summaries in smart way"): today's AI read of the Journal. One AI call a day for any account
+// or range (momx/webull_review.py), asked only on a tap; every number in it was worked out by the app.
+export const WEBULL_JOURNAL_REVIEW_URL = "/api/momx-scanner/ticker-trader/webull-journal-review";
+const ACCOUNT_WORDS = { cash: "Cash", margin: "Margin" };
+const RANGE_WORDS = Object.fromEntries(PNL_RANGES);
+const READ_BUTTON = "Get today's AI read (1 a day)";
+
+/** What the AI read card shows. saved = the view's journalReview (no AI call); answer = the last tap's reply;
+ *  count = finished app trades (not cancelled) in this account and range. */
+export function journalReadState(args) {
+  const out = readState(args);
+  // only the owner can ask (the read spends the owner's AI share); others see the plain "Look at" line only
+  if (args.saved?.canAsk === false) return out.look ? { ...out, button: "", busy: false, heading: "LOOK AT", text: "", asOf: "", label: "", note: "" } : { ...out, show: false };
+  return out;
+}
+
+function readState({ saved, answer = null, busy = false, key, range, count }) {
+  const min = num(saved?.minTrades) || 5;
+  const server = saved?.ranges?.[key]?.[range];
+  // the server's own count of the app trades the read would cover (review 2026-12-03: the page's history is capped)
+  count = num(server?.count) ?? count;
+  // an answer from another day is not today's; a "few" answer belongs to the account and range it was asked for
+  if (answer && saved?.day && answer.day && answer.day !== saved.day) answer = null;
+  if (answer?.status === "few" && (answer.account !== key || answer.range !== range)) answer = null;
+  // what the server has saved since outranks an older answer ("tried" while it was still writing, review 2026-12-03)
+  const status = saved?.status === "done" || saved?.status === "writing" ? saved.status : answer?.status || saved?.status || null;
+  const review = (status === "done" && (saved?.review || answer?.review)) || null;
+  const look = String(answer?.look || server?.look || "");
+  const base = { show: true, button: "", busy: false, heading: "AI READ", text: "", asOf: "", label: "", note: "", look };
+  if (busy || status === "writing") return { ...base, button: busy ? "Writing today's AI read…" : "", busy: true, note: busy ? "Covers app trades only, this account and range." : "Writing today's AI read…" };
+  if (status === "done" && review) {
+    const acct = review.account || saved?.account, rng = review.range || saved?.range;
+    const same = acct === key && rng === range;
+    const more = same ? count - (num(review.trades) || 0) : 0;
+    return { ...base, heading: `AI READ · ${ACCOUNT_WORDS[acct] || acct} · ${RANGE_WORDS[rng] || rng}`, text: String(review.text || ""),
+      asOf: String(review.asOf || ""), label: String(review.label || saved?.label || ""),
+      note: !same ? `Today's AI read was for ${ACCOUNT_WORDS[acct] || acct} · ${RANGE_WORDS[rng] || rng}.`
+        : more > 0 ? `${more} more trade${more === 1 ? "" : "s"} finished since. Next AI read tomorrow.` : "" };
+  }
+  if (status === "tried") return { ...base, note: "The AI could not write a safe read today. Next try tomorrow." };
+  if (answer?.error) return { ...base, button: READ_BUTTON, note: String(answer.error) };
+  if (!count) return { ...base, show: false };
+  if (status === "few" || count < min) {
+    return { ...base, note: String(answer?.why || `The AI read needs ${min} finished app trades in this range; this range has ${count}.`) };
+  }
+  if (status === "skipped") return { ...base, button: READ_BUTTON, note: String(answer?.why || "") };
+  return { ...base, button: READ_BUTTON, note: "Covers app trades only, this account and range." };
+}
+
 /** Finished trades in the range by the day they ended, newest first, each day with its total. */
 export function pnlTradeDays(acct, range, today) {
   const start = rangeStart(range, today);

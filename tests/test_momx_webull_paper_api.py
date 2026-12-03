@@ -522,6 +522,7 @@ def test_the_sim_does_nothing_until_webull_sells_then_shows_webulls_numbers(tmp_
 def test_the_webull_view_shows_target_stops_and_how_each_trade_ended(tmp_path, monkeypatch, world):
     # 2026-12-03 "Just show here 1. Targets and stop loss ... 2. Journal, we know how much target hit or stop loss
     # hit, BE or order cancelled."
+    monkeypatch.setenv("AGX_OWNER_EMAIL", OWNER)
     with running_worker(tmp_path, monkeypatch) as worker:
         worker.as_admin(monkeypatch, email=OWNER)
         with running_api(worker_port=worker.port) as api:
@@ -542,3 +543,45 @@ def test_the_webull_view_shows_target_stops_and_how_each_trade_ended(tmp_path, m
     row = next(h for h in done["history"] if h["entryId"] == out["run"]["chart"]["entryId"])
     assert row["outcome"] == {"key": "stop", "label": "Stop loss", "detail": "Stock stop 95.00 reached"}
     assert row["levels"]["stopHit"] == "stock"
+    # the Journal's AI read: nothing asked yet; the owner may ask; the app trades it would cover per range
+    assert done["journalReview"]["status"] is None and done["journalReview"]["canAsk"] is True
+    assert done["journalReview"]["ranges"]["margin"]["1D"]["count"] == 1
+
+
+def test_the_journal_ai_read_is_one_call_a_day_for_the_owner_only(tmp_path, monkeypatch, world):
+    # 2026-12-03 "Use AI summaries in smart way": POST webull-journal-review, owner only, one AI call per ET day.
+    import json as _json
+
+    from momx import chat_ai
+    from test_momx_webull_journal_review import GOOD, SIX
+    calls = []
+
+    def ask(system, user, schema):
+        calls.append(_json.loads(user))
+        return {"ok": True, "data": {"summary": GOOD}}
+
+    monkeypatch.setattr(chat_ai, "_default_ask", ask)
+    monkeypatch.setitem(chat_ai._REST, "until", 0.0)
+    monkeypatch.setenv("AGX_CHAT_AI", "1")
+    monkeypatch.setenv("AGX_OWNER_EMAIL", OWNER)
+    world.engine._legs = [dict(l) for l in SIX]
+    world.now = datetime(2026, 12, 3, 16, 30, tzinfo=ticker_trader.ET)
+    url = ROUTE + "/webull-journal-review"
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            first = api.post(url, {"account": "margin", "range": "5D"}, headers=ADMIN)
+            second = api.post(url, {"account": "cash", "range": "ALL"}, headers=ADMIN)
+            bad = api.post(url, {"account": "margin", "range": "2W"}, headers=ADMIN)
+            viewer = api.post(url, {"account": "margin", "range": "5D"}, headers=USER)
+            monkeypatch.setattr(webull_paper, "_ENGINES", [])
+            down = api.post(url, {"account": "margin", "range": "5D"}, headers=ADMIN)
+    assert first[0] == 200 and first[1]["status"] == "done" and first[1]["review"]["text"] == GOOD
+    assert first[1]["look"] == "Look at: CALL, 3 of the 4 stops." and first[1]["cached"] is False
+    assert second[0] == 200 and second[1]["cached"] is True and len(calls) == 1
+    assert calls[0]["FACTS"][1] == "Finished trades: 6. Won: 2. Lost: 4. Net: +$60.00. Cancelled buys: 1, not counted."
+    assert bad[0] == 400 and "range" in bad[1]["error"]
+    assert viewer[0] == 403
+    assert down[0] == 503
+    saved = _json.loads((world.engine.directory / "journal_review.json").read_text(encoding="utf-8"))
+    assert saved["day"] == "2026-12-03" and saved["entry"]["status"] == "done"

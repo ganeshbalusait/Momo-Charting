@@ -483,3 +483,49 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
     });
   });
 }
+
+// 2026-12-03 his "Use AI summaries in smart way": one AI read a day on the Journal, on a tap; the POST is answered here.
+const READ_WRITE = "POST /api/momx-scanner/ticker-trader/webull-journal-review";
+const AI_TEXT = "Of 6 finished trades, 2 of 6 (33%) reached the target with net +$240.00 and 4 of 6 (67%) hit the stop with net -$180.00.";
+
+for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
+  e2eTest(`${label}: the Journal's AI read is asked on a tap, once, and says what it covers`, async () => {
+    const v = viewWithOutcomes();
+    const more = (id, pl) => ({ ...v.history[0], entryId: id, pl, outcome: { key: "stop", label: "Stop loss", detail: "Option stop" } });
+    v.history.push(more("e7", -20), more("e8", -25), more("e9", -30));
+    v.journalReview = { day: "2026-12-03", status: null, review: null, minTrades: 5, label: "AI read, can be wrong. Only you see this." };
+    await withApp({ view: "Bot", storage: HOME, viewport,
+      fakeReads: { [WEBULL_READ]: { json: v }, [DESK_READ]: { json: { asOf: "2026-12-01T23:00:00-05:00", accounts: {} } } },
+      fakeWrites: { [READ_WRITE]: { json: { ok: true, status: "done", cached: false, why: null, look: "Look at: CALL, 3 of the 4 stops.",
+        review: { text: AI_TEXT, label: "AI read, can be wrong. Only you see this.", asOf: "written 4:30 PM ET from 6 app trades, Margin All",
+          trades: 6, account: "margin", range: "ALL" } } } },
+    }, async (app) => {
+      const { page } = app;
+      const section = page.locator(SECTION);
+      const pnl = section.locator(tid("wb-pnl"));
+      await pnl.waitFor({ timeout: 60_000 });
+      await pnl.locator(tid("wb-tab-journal")).click();
+      await pnl.locator(tid("wb-pnl-range-ALL")).click();
+      const card = pnl.locator(tid("wb-ai-read"));
+      assert.equal(await text(card.locator(tid("wb-ai-note"))), "Covers app trades only, this account and range.");
+      assert.equal(app.writes.length, 0, "no AI call until he taps");
+      await card.locator(tid("wb-ai-ask")).click();
+      await card.locator(tid("wb-ai-text")).waitFor({ timeout: 15_000 });
+      assert.equal(await text(card.locator(tid("wb-ai-text"))), AI_TEXT);
+      assert.equal(await text(card.locator("h5")), "AI READ · Margin · All");
+      assert.equal(await text(card.locator(tid("wb-ai-look"))), "Look at: CALL, 3 of the 4 stops. (from the numbers)");
+      assert.equal(await card.locator(tid("wb-ai-ask")).count(), 0, "one a day: no second button");
+      const sent = app.writes.filter((w) => w.path === "/api/momx-scanner/ticker-trader/webull-journal-review");
+      assert.equal(sent.length, 1);
+      assert.deepEqual(JSON.parse(sent[0].body), { account: "margin", range: "ALL" });
+      await pnl.locator(tid("wb-pnl-range-1D")).click();   // another range: today's read is named, no second tap
+      const other = pnl.locator(tid("wb-ai-read"));
+      assert.equal(await text(other.locator(tid("wb-ai-note"))), "Today's AI read was for Margin · All.");
+      assert.equal(await other.locator(tid("wb-ai-ask")).count(), 0);
+      assert.equal(app.writes.filter((w) => w.path === "/api/momx-scanner/ticker-trader/webull-journal-review").length, 1);
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/ai-read-${label}.png`, fullPage: true });
+      assert.equal(await overflowsSideways(page), false);
+      assert.deepEqual(app.pageErrors, []);
+    });
+  });
+}

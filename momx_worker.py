@@ -248,6 +248,16 @@ def viewer_can_trade(email: object) -> bool:
         return False
 
 
+def viewer_is_owner(email: object) -> bool:
+    """Only the owner (the AI read spends the owner's AI share). Any error -> False."""
+    try:
+        import feature_access
+        owner = feature_access.owner_email()
+        return bool(owner) and str(email or "").strip().lower() == owner.strip().lower()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def viewer_is_admin(email: object, db_path: object = None) -> bool:
     """True only for an active admin account. No email / any error -> False."""
     key = str(email or "").strip().lower()
@@ -588,7 +598,14 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 _tt = ticker_trader.current()
                 _wb_sims = _webull_sims(_tt.snapshot()["runs"]) if _tt is not None else {}
-                self._json(HTTPStatus.OK, _wb.view(_wb_sims))
+                _wb_view = _wb.view(_wb_sims)
+                if isinstance(_wb_view.get("journalReview"), dict):
+                    # Only the owner can ask for the AI read (it spends the owner's AI share); others see no button.
+                    _wb_owner = viewer_is_owner(self.headers.get("X-AGX-User"))
+                    _wb_view["journalReview"]["canAsk"] = _wb_owner
+                    if not _wb_owner:
+                        _wb_view["journalReview"]["review"] = None
+                self._json(HTTPStatus.OK, _wb_view)
                 return
             if path == "/api/momx-scanner/bot-accounts":
                 # Bot accounts (2026-11-26): each account's run, money, open trades and journal.
@@ -899,7 +916,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     body = {}
                 if _tt_action not in ("start", "stop", "reset", "again", "note", "review", "entry", "webull-mode",
-                                      "webull-stop"):
+                                      "webull-stop", "webull-journal-review"):
                     self._json(HTTPStatus.NOT_FOUND, {"error": "unknown Ticker trader action"})
                     return
                 from momx import webull_paper
@@ -929,6 +946,28 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     _wb.stop_entry(_wb_entry)
                     self._json(HTTPStatus.OK, {"ok": True})
+                    return
+                if _tt_action == "webull-journal-review":
+                    # Today's AI read of the Webull Journal (2026-12-03, "Use AI summaries in smart way"): at most
+                    # one AI call per ET day, on the owner's share; the numbers are worked out by the engine.
+                    if not viewer_is_owner(self.headers.get("X-AGX-User")):
+                        self._json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "The AI read is for the owner's account only."})
+                        return
+                    if _wb is None:
+                        self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"ok": False, "error": WEBULL_NOT_RUNNING})
+                        return
+                    try:
+                        from pathlib import Path as _WbPath
+                        from config import ARTIFACTS_DIR as _wb_artifacts
+                        from momx import chat_tools
+                        _wb_known = chat_tools.market_tickers(_WbPath(_wb_artifacts))
+                    except Exception:  # noqa: BLE001 - the capitals and $word checks still run
+                        _wb_known = frozenset()
+                    try:
+                        self._json(HTTPStatus.OK, {"ok": True, **_wb.journal_review(body.get("account"), body.get("range"),
+                                                                                     known=_wb_known)})
+                    except ValueError as exc:
+                        self._json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                     return
                 if _tt is None:
                     self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "The Ticker trader is not running yet."})
