@@ -1543,3 +1543,251 @@ def test_default_qty_matches_size_for(world):
         assert trader.default_qty(price) == ticker_trader.size_for(10000.0, price, 10000.0)
     trader.reset(size=2000)
     assert trader.default_qty(4.4) == 1 and trader.default_qty(0.72) == 2
+
+
+# ---- 2026-12-03 "If Webull didn't sell off don't do anything. Sync up with Webull" ----
+# A chart Entry that went to Webull: the Simulation never buys or sells on its own quotes; it shows what Webull did.
+
+class WebullState:
+    """What webull_paper.WebullPaper.entry_state(entryId) answers, set by each test."""
+
+    def __init__(self):
+        self.by_id: dict = {}
+        self.asked: list = []
+
+    def __call__(self, entry_id, account=None):
+        self.asked.append((entry_id, account))
+        state = self.by_id.get(entry_id)
+        return state.get(account, state.get("*")) if isinstance(state, dict) and "*" in state else state
+
+
+def leg_state(filled=3, paid=1.00, held=None, sales=(), closes=(), status="open", reason=None, pl=None, bid=None,
+              active=True, name="Margin", final=True):
+    held = filled - sum(s["qty"] for s in sales) - sum(c["qty"] for c in closes) if held is None else held
+    return {"account": name.lower(), "name": name, "status": status, "active": active, "filled": filled, "paid": paid,
+            "held": held, "sales": list(sales), "closes": list(closes), "pl": pl, "closeReason": reason,
+            "lastBid": bid, "bidAt": None, "final": final}
+
+
+def follower(world):
+    webull = WebullState()
+    trader = TickerTrader(world.dir, quotes_fetch=world.fetch, chain_fetch=world.chain_of, clock=lambda: world.now,
+                          follow_fetch=webull)
+    out = trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.10, qty=3,
+                             stop_stock=97.5, follow=True)
+    return trader, webull, out["chart"]["entryId"]
+
+
+def test_a_chart_trade_sent_to_webull_buys_only_when_webull_fills_at_webulls_price(world):
+    trader, webull, entry = follower(world)
+    world.set(100.0, bid=1.0, ask=1.05)                      # the ask is under his limit: the old sim bought here
+    world.step(trader)
+    run = run_of(trader)
+    assert run["status"] == "waiting" and run["open"] is None and run["note"] == "Waiting for Webull to take the buy."
+    webull.by_id[entry] = leg_state(filled=0, paid=None, status="buying")
+    world.step(trader)
+    assert run_of(trader)["note"] == "Waiting for Webull Margin to fill your $1.10 buy."
+    webull.by_id[entry] = leg_state(filled=3, paid=1.02, bid=1.0)
+    world.step(trader)
+    trade = run_of(trader)["open"]
+    assert (trade["qty"], trade["held"], trade["entry"], trade["cost"]) == (3, 3, 1.02, 306.0)
+    assert trade["follow"] == "margin" and trade["events"][0]["text"] == "Webull Margin bought 3 at $1.02."
+
+
+def test_the_sim_does_not_sell_until_webull_sells_then_books_webulls_sale(world):
+    trader, webull, entry = follower(world)
+    webull.by_id[entry] = leg_state(filled=3, paid=1.00)
+    world.step(trader)
+    world.set(90.0, bid=0.40, ask=0.45)                      # through the stock stop and the 50% option stop
+    for _ in range(3):
+        world.step(trader)
+    run = run_of(trader)
+    assert run["open"]["held"] == 3 and not run.get("trades")      # Webull has not sold: nothing happens
+    webull.by_id[entry] = leg_state(filled=3, paid=1.00, sales=[{"qty": 3, "price": 0.55, "at": "2026-11-13T10:01:00-05:00"}],
+                                    status="closed", active=False, reason="Exit rule", pl=-135.0)
+    world.step(trader)
+    run = run_of(trader)
+    trade = run["trades"][0]
+    assert run["open"] is None and trade["pl"] == -135.0 and trade["sells"][0]["price"] == 0.55
+    assert trade["reason"] == "Webull Margin sold 3 at $0.55. Webull Margin: Exit rule."
+    assert trader.account()["realized"] == -135.0
+
+
+def test_a_part_sale_and_a_close_in_webulls_own_app_are_followed(world):
+    trader, webull, entry = follower(world)
+    webull.by_id[entry] = leg_state(filled=3, paid=1.00, sales=[{"qty": 2, "price": 2.00, "at": None}], pl=200.0)
+    world.step(trader)
+    trade = run_of(trader)["open"]
+    assert trade["held"] == 1 and trade["pl"] == 200.0 and [s["qty"] for s in trade["sells"]] == [2]
+    webull.by_id[entry] = leg_state(filled=3, paid=1.00, sales=[{"qty": 2, "price": 2.00, "at": None}],
+                                    closes=[{"qty": 1, "price": 0.01, "at": None, "estimated": True}],
+                                    status="closed", active=False, reason="Closed in Webull", pl=101.0)
+    world.step(trader)
+    trade = run_of(trader)["trades"][0]
+    assert trade["pl"] == 101.0 and [s["qty"] for s in trade["sells"]] == [2, 1]
+    assert "Closed in Webull: 1 at $0.01 (price estimated)." in trade["reason"]
+
+
+def test_webull_never_buying_means_the_sim_buys_nothing(world):
+    trader, webull, entry = follower(world)
+    world.set(100.0, bid=1.0, ask=1.05)
+    webull.by_id[entry] = leg_state(filled=0, paid=None, status="cancelled", active=False, reason="Not filled by 3:50 PM")
+    world.step(trader)
+    run = run_of(trader)
+    assert run["status"] == "idle" and run["open"] is None and not run.get("trades")
+    assert run["note"] == "Webull did not buy it: Not filled by 3:50 PM. Nothing bought."
+
+
+def test_webull_not_taking_the_trade_means_the_sim_buys_nothing(world):
+    trader, webull, entry = follower(world)
+    trader.set_follow("NVDA-CALL", entry, None, "Webull practice keys are not set.")
+    world.set(100.0, bid=1.0, ask=1.05)
+    world.step(trader)
+    run = run_of(trader)
+    assert run["status"] == "idle" and run["open"] is None
+    assert run["note"] == "Webull did not take it: Webull practice keys are not set. Nothing bought."
+
+
+def test_stop_on_a_follower_waits_for_webulls_sale(world):
+    trader, webull, entry = follower(world)
+    webull.by_id[entry] = leg_state(filled=3, paid=1.00)
+    world.step(trader)
+    world.set(100.0, bid=1.2, ask=1.3)
+    trader.stop("NVDA-CALL")
+    world.step(trader)
+    run = run_of(trader)
+    assert run["open"]["held"] == 3 and run["note"] == "Stopping: Webull is selling."
+    webull.by_id[entry] = leg_state(filled=3, paid=1.00, sales=[{"qty": 3, "price": 1.15, "at": None}],
+                                    status="closed", active=False, reason="Stopped in the app", pl=45.0)
+    world.step(trader)
+    run = run_of(trader)
+    assert run["status"] == "stopped" and run["trades"][0]["pl"] == 45.0
+
+
+def test_a_close_webull_only_seems_to_show_is_not_final_until_webull_settles_it(world):
+    # Review 2026-12-03: Webull's position read can lag; the engine guesses "Closed in Webull" and undoes the guess
+    # when the contracts show again. The Simulation must not close for good on the guess.
+    trader, webull, entry = follower(world)
+    webull.by_id[entry] = leg_state(filled=3, paid=1.00)
+    world.step(trader)
+    guess = {"qty": 3, "price": 0.80, "at": "2026-11-13T10:05:00-05:00", "estimated": True}
+    webull.by_id[entry] = leg_state(filled=3, paid=1.00, closes=[guess], status="closed", active=False,
+                                    reason="Closed in Webull", pl=-60.0, final=False)
+    world.step(trader)
+    run = run_of(trader)
+    assert run["open"] is not None and not run.get("trades")
+    assert run["note"] == "Webull Margin shows it closed (price estimated): checking it until 4 PM."
+    webull.by_id[entry] = leg_state(filled=3, paid=1.00, pl=0.0)             # Webull shows the 3 again
+    world.step(trader)
+    trade = run_of(trader)["open"]
+    assert (trade["held"], trade["pl"], trade["sells"]) == (3, 0.0, [])
+    assert trade["events"][-1]["text"] == "Webull Margin shows 3 again: that close is undone."
+    webull.by_id[entry] = leg_state(filled=3, paid=1.00, sales=[{"qty": 3, "price": 1.40, "at": None, "id": "s1"}],
+                                    status="closed", active=False, reason="Trailing stop", pl=120.0)
+    world.step(trader)
+    trade = run_of(trader)["trades"][0]
+    assert trade["pl"] == 120.0 and [s["price"] for s in trade["sells"]] == [1.40]
+
+
+def test_the_follower_stays_on_the_account_it_bought_in(world):
+    # Review 2026-12-03: with both accounts on, Cash can fill first; Margin filling later must not swap the trade.
+    trader, webull, entry = follower(world)
+    webull.by_id[entry] = {"*": leg_state(filled=2, paid=1.00, name="Cash"),
+                           "margin": leg_state(filled=3, paid=1.05, name="Margin")}
+    world.step(trader)
+    trade = run_of(trader)["open"]
+    assert (trade["follow"], trade["qty"], trade["entry"]) == ("cash", 2, 1.00)
+    webull.by_id[entry] = {"*": leg_state(filled=3, paid=1.05, name="Margin"), "cash": leg_state(filled=2, paid=1.00, name="Cash")}
+    world.step(trader)
+    trade = run_of(trader)["open"]
+    assert webull.asked[-1] == (entry, "cash")
+    assert (trade["follow"], trade["followName"], trade["qty"], trade["entry"]) == ("cash", "Cash", 2, 1.00)
+
+
+def test_each_webull_sale_and_close_is_written_once_in_time_order(world):
+    # Review 2026-12-03: a close in Webull's own app, then a sale by the engine, logged the close twice.
+    trader, webull, entry = follower(world)
+    close = {"qty": 1, "price": 0.90, "at": "2026-11-13T10:00:00-05:00", "estimated": False}
+    sale = {"qty": 2, "price": 1.50, "at": "2026-11-13T10:05:00-05:00", "id": "wb-s1"}
+    webull.by_id[entry] = leg_state(filled=3, paid=1.00, closes=[close], pl=-10.0)
+    world.step(trader)
+    webull.by_id[entry] = leg_state(filled=3, paid=1.00, closes=[close], sales=[sale], pl=90.0)
+    world.step(trader)
+    world.step(trader)
+    trade = run_of(trader)["open"]
+    texts = [e["text"] for e in trade["events"][1:]]
+    assert texts == ["Closed in Webull: 1 at $0.90.", "Webull Margin sold 2 at $1.50."]
+    assert [(s["qty"], s["price"]) for s in trade["sells"]] == [(1, 0.90), (2, 1.50)]
+
+
+def test_stop_while_webull_is_still_buying_waits_for_webull_to_settle_the_buy(world):
+    # Review 2026-12-03: Stop before the fill. Webull may fill before its cancel lands; the sim must see that.
+    trader, webull, entry = follower(world)
+    webull.by_id[entry] = leg_state(filled=0, paid=None, status="buying")
+    world.step(trader)
+    trader.stop("NVDA-CALL")
+    run = run_of(trader)
+    assert run["status"] == "waiting" and run["note"] == "Stopping: cancelling the Webull buy."
+    webull.by_id[entry] = leg_state(filled=1, paid=1.05)                     # it filled 1 before the cancel
+    world.step(trader)
+    run = run_of(trader)
+    assert run["open"]["qty"] == 1 and run["stopping"] is True
+    webull.by_id[entry] = leg_state(filled=1, paid=1.05, sales=[{"qty": 1, "price": 1.10, "at": None, "id": "s1"}],
+                                    status="closed", active=False, reason="Stopped in the app", pl=5.0)
+    world.step(trader)
+    assert run_of(trader)["status"] == "stopped" and run_of(trader)["trades"][0]["pl"] == 5.0
+
+
+def test_stop_while_webull_is_still_buying_and_nothing_fills_buys_nothing(world):
+    trader, webull, entry = follower(world)
+    webull.by_id[entry] = leg_state(filled=0, paid=None, status="buying")
+    world.step(trader)
+    trader.stop("NVDA-CALL")
+    webull.by_id[entry] = leg_state(filled=0, paid=None, status="cancelled", active=False, reason="Stopped in the app")
+    world.step(trader)
+    run = run_of(trader)
+    assert run["status"] == "stopped" and run["open"] is None and not run.get("trades")
+    assert run["note"] == "Stopped. Webull's buy was cancelled: nothing bought."
+
+
+def test_a_webull_fill_with_no_price_yet_is_not_called_nothing_bought(world):
+    trader, webull, entry = follower(world)
+    webull.by_id[entry] = leg_state(filled=3, paid=None, status="open", active=False)
+    world.step(trader)
+    run = run_of(trader)
+    assert run["status"] == "waiting" and run["note"] == "Webull Margin bought 3: waiting for its price."
+
+
+def test_a_follower_with_webull_practice_not_running(world):
+    # Review 2026-12-03: with no engine the follower waited for ever and Stop could not end an open one.
+    trader, webull, entry = follower(world)
+    trader.follow_with(None)
+    world.step(trader)
+    run = run_of(trader)
+    assert run["status"] == "idle" and run["note"] == "Webull practice is not running: nothing bought."
+    trader, webull, entry = follower(world)
+    webull.by_id[entry] = leg_state(filled=3, paid=1.00)
+    world.step(trader)
+    trader.follow_with(None)
+    world.step(trader)
+    assert run_of(trader)["note"] == "Waiting for Webull's numbers."
+    trader.stop("NVDA-CALL")
+    run = run_of(trader)
+    assert run["status"] == "stopped" and run["open"] is None
+    assert run["trades"][0]["reason"].endswith("Stopped here: Webull practice is not running, so check Webull for these 3.")
+
+
+def test_a_taken_entry_webull_no_longer_knows_buys_nothing(world):
+    trader, webull, entry = follower(world)
+    trader.set_follow("NVDA-CALL", entry, ["margin"])
+    world.step(trader)
+    run = run_of(trader)
+    assert run["status"] == "idle" and run["note"] == "Webull has no record of this buy: nothing bought."
+
+
+def test_a_sim_only_chart_trade_still_trades_on_its_own(world):
+    trader = world.trader()
+    start_on_chart(trader)                                   # Webull off: no follow
+    world.set(100.0, bid=1.0, ask=1.05)
+    world.step(trader)
+    assert run_of(trader)["open"]["entry"] == 1.05

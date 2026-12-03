@@ -260,7 +260,49 @@ function tradeRow(t, i) {
     tone: tone(pl),
     reason: [`Bought ${price(t.paid)}`, expired ? "expired worthless" : `sold ${price(t.sold)}`, fees ? `fees ${webullSigned(fees).replace("+", "")}` : ""]
       .filter(Boolean).join(" · "),
+    // 2026-12-03 (his "Journal, we know how much target hit or stop loss hit, BE or order cancelled"): how an app trade
+    // ended; null = no app trade made these orders (his own Webull trade); missing = not known.
+    ...(t.outcome === null ? { outcome: "Your own Webull trade", outcomeKey: "manual", exit: "" }
+      : t.outcome && t.outcome.label ? { outcome: String(t.outcome.label), outcomeKey: String(t.outcome.key || ""), exit: String(t.outcome.detail || "") }
+        : { outcome: "", outcomeKey: "", exit: "" }),
   };
+}
+
+// How the app's Webull trades can end, in the order the Journal counts them. The first four always show.
+export const OUTCOME_ORDER = [["target", "Target hit"], ["stop", "Stop loss"], ["be", "Break-even"], ["cancelled", "Cancelled"],
+  ["you", "Stopped by you"], ["webull", "Closed in Webull"], ["expiryDay", "Expiry-day sale"], ["expired", "Expired"]];
+const ALWAYS_SHOWN = 4;
+const endDay = (h) => String(h?.endedOn || h?.day || "");
+
+/** How the app's Webull trades for one account ended over the range (or the picked calendar period): a count for
+ *  each ending (Target hit, Stop loss, Break-even, Cancelled always; the rest when they happened) and one row per
+ *  trade, newest first, with the reason the app gave. History rows come from the engine's view (`history`). */
+export function pnlOutcomes(history, key, range, today, period = null) {
+  const [start, end] = span(range, today, period);
+  const list = (Array.isArray(history) ? history : [])
+    .filter((h) => h && h.account === key && h.outcome && h.outcome.key && inRange(endDay(h), start, end));
+  const tally = new Map();
+  for (const h of list) tally.set(h.outcome.key, (tally.get(h.outcome.key) || 0) + 1);
+  const known = new Set(OUTCOME_ORDER.map(([k]) => k));
+  const counts = OUTCOME_ORDER.filter(([k], i) => i < ALWAYS_SHOWN || tally.get(k))
+    .map(([k, label]) => ({ key: k, label, count: tally.get(k) || 0 }));
+  for (const [k, n] of tally) {
+    if (!known.has(k)) counts.push({ key: k, label: String(list.find((h) => h.outcome.key === k).outcome.label || k), count: n });
+  }
+  const rows = list.map((h, i) => [h, i])
+    .sort((a, b) => (endDay(a[0]) < endDay(b[0]) ? 1 : endDay(a[0]) > endDay(b[0]) ? -1 : a[1] - b[1]))
+    .map(([h]) => {
+      const pl = num(h.pl);
+      const filled = h.outcome.key !== "cancelled" && pl !== null;
+      return {
+        key: `${h.entryId}-${h.account}`,
+        title: `${h.ticker} ${price(h.strike)} ${sideWord(h.side)}`,
+        outcome: String(h.outcome.label || ""), okey: String(h.outcome.key), detail: String(h.outcome.detail || ""),
+        money: filled ? webullSigned(pl) : "", tone: filled ? tone(pl) : "",
+        when: shortDay(endDay(h)),
+      };
+    });
+  return { total: list.length, counts, rows };
 }
 
 /** Finished trades in the range by the day they ended, newest first, each day with its total. */

@@ -225,6 +225,17 @@ export default function WebullPractice() {
                 <span className="bh-row-l">
                   <span className="bh-row-t">{l.title}</span>
                   <span className="bh-row-s bh-num">{[l.paid ? `paid ${l.paid}` : "", l.held, l.sold].filter(Boolean).join(" · ")}</span>
+                  {l.levels.length ? (
+                    <span className="wb-levels" data-testid="wb-leg-levels">
+                      {l.levels.map((v) => <span key={v.text} className={v.cls}>{v.text}</span>)}
+                    </span>
+                  ) : null}
+                  {l.outcome ? (
+                    <span className="wb-outcome-line" data-testid="wb-leg-outcome">
+                      <span className={"wb-outcome is-" + l.outcomeKey}>{l.outcome}</span>
+                      {l.outcomeDetail ? <span className="bh-mute">{l.outcomeDetail}</span> : null}
+                    </span>
+                  ) : null}
                   {l.waiting ? <span className="bh-mute" data-testid="wb-leg-waiting">{l.waiting}</span> : null}
                   {l.stopping ? <span className="bh-mute" data-testid="wb-leg-stopping">{l.stopping}</span> : null}
                   {l.note ? <span className="bh-mute wb-leg-note" data-testid="wb-leg-note">{l.note}</span> : null}

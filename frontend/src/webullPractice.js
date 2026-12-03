@@ -237,6 +237,26 @@ function simText(sim) {
 }
 
 /** The app's own trades in Webull, one row per account, with the simulation's result under the P&L. */
+// 2026-12-03 (his "Just show here 1. Targets and stop loss"): the levels the exit rule works to, the one hit marked.
+function levelItems(levels) {
+  if (!levels || typeof levels !== "object") return [];
+  const money = (v) => `$${Number(v).toFixed(2)}`;
+  const out = [];
+  if (num(levels.target) !== null) {
+    out.push(levels.targetHit ? { text: `Target ${money(levels.target)} hit`, cls: "is-hit" } : { text: `Target ${money(levels.target)} (+100%)`, cls: "" });
+  }
+  if (num(levels.trailStop) !== null) out.push({ text: `Trailing stop ${money(levels.trailStop)}`, cls: "" });
+  if (num(levels.optionStop) !== null) {
+    out.push(levels.stopHit === "option" ? { text: `Option stop ${money(levels.optionStop)} hit`, cls: "is-stop-hit" }
+      : { text: `Option stop ${money(levels.optionStop)} (−50%)`, cls: "" });
+  }
+  if (num(levels.stopStock) !== null) {
+    const level = Number(levels.stopStock).toFixed(2);
+    out.push(levels.stopHit === "stock" ? { text: `Stock stop ${level} hit`, cls: "is-stop-hit" } : { text: `Stock stop ${level}`, cls: "" });
+  }
+  return out;
+}
+
 export function legRows(view) {
   const legs = view?.legs || [];
   // Stop stops the whole entry: name every account it is still live in when that is more than one
@@ -263,6 +283,10 @@ export function legRows(view) {
     canStop: canStopLeg(leg),
     stopLabel: stopLabel(leg),
     stopping: ACTIVE.has(leg.status) && (leg.sellAll || leg.stopAsked) ? "Selling all" : "",
+    levels: levelItems(leg.levels),
+    outcome: String(leg.outcome?.label || ""),
+    outcomeKey: String(leg.outcome?.key || ""),
+    outcomeDetail: String(leg.outcome?.detail || ""),
   }));
 }
 

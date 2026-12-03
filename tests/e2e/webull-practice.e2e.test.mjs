@@ -422,3 +422,64 @@ e2eTest("a refused Stop says why in plain words and keeps the button", async () 
     assert.deepEqual(app.pageErrors, []);
   });
 });
+
+// 2026-12-03 his "Just show here 1. Targets and stop loss and add in journal also target hitted or stop loss hitted
+// 2. Journal, we know how much target hit or stop loss hit, BE or order cancelled. All the details needed".
+function viewWithOutcomes() {
+  const v = view("margin");
+  v.legs[0].levels = { target: 2.36, optionStop: 0.59, stopStock: 100, trailStop: null, targetHit: false, stopHit: null };
+  v.legs[0].outcome = null;
+  v.legs[1].levels = { target: 4, optionStop: 1, stopStock: 350, trailStop: null, targetHit: false, stopHit: "stock" };
+  v.legs[1].outcome = { key: "stop", label: "Stop loss", detail: "Stock stop 350.00 reached" };
+  const h = (entryId, ticker, side, strike, endedOn, pl, outcome) => ({ entryId, account: "margin", name: "Margin", ticker, side, strike,
+    day: endedOn, endedOn, status: outcome.key === "cancelled" ? "cancelled" : "closed", pl, outcome });
+  v.history = [
+    h("e3", "TSLA", "PUT", 340.5, "2026-12-01", -12, { key: "stop", label: "Stop loss", detail: "Stock stop 350.00 reached" }),
+    h("e4", "UAL", "CALL", 111, "2026-12-01", null, { key: "cancelled", label: "Cancelled", detail: "Not filled by 3:50 PM" }),
+    h("e2", "GOOGL", "CALL", 287.5, "2026-11-30", 629.7, { key: "target", label: "Target hit", detail: "+100% target $0.70 hit; the rest sold on the trailing stop" }),
+    h("e5", "SPY", "CALL", 700, "2026-11-27", 1, { key: "be", label: "Break-even", detail: "Closed within 1% of the $100.00 paid" }),
+    { ...h("e6", "AAPL", "PUT", 250, "2026-11-27", -30, { key: "stop", label: "Stop loss", detail: "x" }), account: "cash" },
+  ];
+  const trades = v.journal.accounts.margin.trades;
+  trades[0].outcome = { key: "stop", label: "Stop loss", detail: "Stock stop 350.00 reached" };
+  trades[1].outcome = { key: "target", label: "Target hit", detail: "+100% target $0.70 hit; the rest sold on the trailing stop" };
+  trades[2].outcome = null;                                  // his own trade in Webull's app
+  return v;
+}
+
+for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
+  e2eTest(`${label}: each Webull trade shows its target and stops; the Journal counts target hit, stop loss, break-even and cancelled`, async () => {
+    await withApp({ view: "Bot", storage: HOME, viewport,
+      fakeReads: { [WEBULL_READ]: { json: viewWithOutcomes() }, [DESK_READ]: { json: { asOf: "2026-12-01T23:00:00-05:00", accounts: {} } } },
+    }, async (app) => {
+      const { page } = app;
+      const section = page.locator(SECTION);
+      await section.locator(tid("wb-leg")).first().waitFor({ timeout: 60_000 });
+      const legs = section.locator(tid("wb-leg"));
+      assert.equal(await text(legs.nth(0).locator(tid("wb-leg-levels"))), "Target $2.36 (+100%) Option stop $0.59 (−50%) Stock stop 100.00");
+      assert.equal(await legs.nth(0).locator(tid("wb-leg-outcome")).count(), 0);
+      assert.equal(await text(legs.nth(1).locator(tid("wb-leg-levels"))), "Target $4.00 (+100%) Option stop $1.00 (−50%) Stock stop 350.00 hit");
+      assert.equal(await text(legs.nth(1).locator(tid("wb-leg-outcome"))), "Stop loss Stock stop 350.00 reached");
+      const pnl = section.locator(tid("wb-pnl"));
+      await pnl.locator(tid("wb-tab-journal")).click();
+      await pnl.locator(tid("wb-pnl-range-ALL")).click();
+      const outcomes = pnl.locator(tid("wb-outcomes"));
+      for (const [key, want] of [["target", "TARGET HIT 1"], ["stop", "STOP LOSS 1"], ["be", "BREAK-EVEN 1"], ["cancelled", "CANCELLED 1"]]) {
+        assert.equal(await text(outcomes.locator(tid(`wb-outcome-count-${key}`))), want);
+      }
+      const rows = (await outcomes.locator(tid("wb-outcome-row")).allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim());
+      assert.equal(rows.length, 4);                           // Cash's AAPL is not in Margin's journal
+      assert.ok(rows[0].startsWith("TSLA 340.5 Put Stop loss Dec 1 Stock stop 350.00 reached"), rows[0]);
+      assert.ok(rows[1].startsWith("UAL 111 Call Cancelled Dec 1 Not filled by 3:50 PM"), rows[1]);
+      const trades = pnl.locator(tid("wb-trade"));
+      assert.equal(await text(trades.nth(0).locator(tid("wb-trade-outcome"))), "Stop loss");
+      assert.equal(await text(trades.nth(1).locator(tid("wb-trade-outcome"))), "Target hit");
+      assert.equal(await text(trades.nth(1).locator(tid("wb-trade-exit"))), "+100% target $0.70 hit; the rest sold on the trailing stop");
+      assert.equal(await text(trades.nth(2).locator(tid("wb-trade-outcome"))), "Your own Webull trade");
+      assert.equal(await trades.nth(3).locator(tid("wb-trade-outcome")).count(), 0);   // not known
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/outcomes-${label}.png`, fullPage: true });
+      assert.equal(await overflowsSideways(page), false);
+      assert.deepEqual(app.pageErrors, []);
+    });
+  });
+}

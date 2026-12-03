@@ -297,13 +297,14 @@ def _webull_sims(runs: list) -> dict:
         for trade in run.get("trades") or []:
             if isinstance(trade, dict) and trade.get("entryId"):
                 sims[str(trade["entryId"])] = {"status": "closed", "qty": trade.get("qty"),
-                                               "entry": trade.get("entry"), "pl": trade.get("pl")}
+                                               "entry": trade.get("entry"), "pl": trade.get("pl"),
+                                               "follows": trade.get("followName")}
         held, chart = run.get("open"), run.get("chart")
         if isinstance(held, dict) and held.get("entryId"):
             open_pl = run.get("openPl")
             pl = None if open_pl is None else round(float(held.get("pl") or 0.0) + float(open_pl), 2)
             sims[str(held["entryId"])] = {"status": "open", "qty": held.get("qty"), "entry": held.get("entry"),
-                                          "pl": pl}
+                                          "pl": pl, "follows": held.get("followName")}
         elif isinstance(chart, dict) and chart.get("entryId") and run.get("status") == "waiting":
             sims[str(chart["entryId"])] = {"status": "waiting", "qty": chart.get("qty"), "entry": None, "pl": None}
     return sims
@@ -953,10 +954,16 @@ class Handler(BaseHTTPRequestHandler):
                         # The chart Entry tap (2026-12-01): the Ticker trader checks it first (busy, window,
                         # bad input refuse here and nothing goes to Webull); only then is the same trade
                         # saved for Webull practice. The engine's loop sends it; this route never waits on Webull.
+                        # 2026-12-03 ("If Webull didn't sell off don't do anything. Sync up with Webull"): when
+                        # Webull practice is on, the simulated run follows Webull's own fills and sales.
+                        try:
+                            _wb_on = _wb is not None and _wb.mode() != "off"
+                        except Exception:  # noqa: BLE001 - no mode read: the simulated trade runs alone
+                            _wb_on = False
                         _tt_run = _tt.start_chart(
                             body.get("ticker"), body.get("side"), contract=body.get("contract"),
                             strike=body.get("strike"), expiry=body.get("expiry"), price=body.get("price"),
-                            qty=body.get("qty"), stop_stock=body.get("stopStock"))
+                            qty=body.get("qty"), stop_stock=body.get("stopStock"), follow=_wb_on)
                         _tt_chart = _tt_run.get("chart") or {}
                         if _wb is None:
                             _wb_out = {"mode": None, "accounts": [], "error": WEBULL_NOT_RUNNING}
@@ -971,8 +978,21 @@ class Handler(BaseHTTPRequestHandler):
                             except Exception as exc:  # noqa: BLE001 - the simulated trade stands regardless
                                 print(f"[webull-paper] open_trade failed: {type(exc).__name__}: {exc}", flush=True)
                                 _wb_out = {"mode": None, "accounts": [],
-                                           "error": "Webull practice could not take this trade. "
-                                                    "The Ticker trader has it."}
+                                           "error": "Webull practice could not take this trade."}
+                                try:
+                                    # Review 2026-12-03: the legs can be live even though saving them failed; the
+                                    # Simulation then follows them instead of saying nothing was bought.
+                                    _wb_state = _wb.entry_state(_tt_chart.get("entryId"))
+                                except Exception:  # noqa: BLE001
+                                    _wb_state = None
+                                if _wb_state:
+                                    _wb_out = {"mode": _wb.mode(), "accounts": [_wb_state.get("account")], "error": None}
+                        if _wb_on:
+                            _tt_took = _wb_out.get("accounts") if not _wb_out.get("error") else None
+                            _tt_now = _tt.set_follow(_tt_run.get("id"), _tt_chart.get("entryId"), _tt_took,
+                                                     _wb_out.get("error"))
+                            if _tt_now is not None:
+                                _tt_run = _tt_now
                         self._json(HTTPStatus.OK, {"ok": True, "run": _tt_run, "account": _tt.account(),
                                                    "webull": _wb_out})
                         return
@@ -1221,6 +1241,11 @@ def main() -> int:
         from momx import ticker_trader, webull_paper
         webull_paper.start(Path(ARTIFACTS_DIR) / "momx_webull_paper", quotes_fetch=ticker_trader._default_quotes,
                            alert=_webull_alert)
+        if ticker_trader.current() is not None:
+            # A chart Entry sent to Webull follows Webull's fills (2026-12-03 "Sync up with Webull").
+            ticker_trader.current().follow_with(
+                lambda entry_id, account=None: (webull_paper.current().entry_state(entry_id, account=account)
+                                                if webull_paper.current() else None))
     except Exception as exc:  # noqa: BLE001 - the scanner must start regardless
         print(f"[webull-paper] not started: {type(exc).__name__}: {exc}", flush=True)
     # Bot accounts (2026-11-26): starting money, reset and past runs for Paper 3 / Paper 5 /

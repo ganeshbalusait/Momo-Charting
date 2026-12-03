@@ -1005,7 +1005,7 @@ def test_webull_manages_its_fill_when_the_sim_never_buys(tmp_path):
     sim = {"status": "waiting", "filled": 0, "note": "The Ticker trader has not bought."}
     leg = next(l for l in eng.view({"e1": sim})["legs"] if l["account"] == "margin")
     assert leg["sim"] == sim
-    assert "Up 100%: sold 2 at $2.00." in " ".join(texts(leg))
+    assert "Up 100%: selling 2 at $2.00." in " ".join(texts(leg))
 
 
 def test_a_refused_order_is_shown_and_not_retried(tmp_path):
@@ -1113,6 +1113,49 @@ def test_a_shortfall_must_last_10_seconds(tmp_path):
     assert leg_of(eng)["held"] == 3
     tick(eng, clock, 4)                               # 10 s after the first short read
     assert leg_of(eng)["held"] == 1
+
+
+def test_entry_state_says_a_guessed_close_is_not_final_and_a_shown_again_one_has_no_pl(tmp_path):
+    # Review 2026-12-03: the Simulation closed for good on a close the engine only guessed, and kept its P&L
+    # after the engine undid it.
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    assert eng.entry_state("e1")["final"] is True
+    quotes.bid = 0.80
+    fake.lag(MARGIN_ID, 0)                            # Webull's position read shows none of the 3
+    tick(eng, clock)
+    tick(eng, clock)
+    tick(eng, clock, 10)
+    state = eng.entry_state("e1")
+    assert (state["held"], state["active"], state["final"]) == (0, False, False)
+    assert state["closes"][0]["estimated"] is True and state["pl"] is not None
+    fake.pos_doc.clear()                              # it was only a slow read: Webull shows the 3 again
+    tick(eng, clock)
+    tick(eng, clock, 10)
+    state = eng.entry_state("e1")
+    assert (state["held"], state["active"], state["closes"], state["pl"]) == (3, True, [], 0.0)
+
+
+def test_entry_state_stays_on_the_account_asked_for(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path, "both")
+    eng.open_trade(SPEC)
+    eng.work()
+    fake.fill(CASH_ID, "BUY", 2, 0.98)
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+    tick(eng, clock)
+    assert eng.entry_state("e1")["account"] == "margin"
+    assert eng.entry_state("e1", account="cash")["account"] == "cash"
+    assert eng.entry_state("e1", account="nope") is None
+
+
+def test_entry_state_gives_each_sale_its_order_id(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 1.20
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    fake.fill(MARGIN_ID, "SELL", 3, 1.20)
+    tick(eng, clock)
+    sale = eng.entry_state("e1")["sales"][0]
+    assert sale["id"] and sale["id"] == leg_of(eng)["sells"][0]["id"]
 
 
 def test_contracts_webull_shows_again_are_managed_again(tmp_path):
@@ -2142,3 +2185,176 @@ def test_finished_trades_are_kept_90_days_then_dropped(tmp_path):
 def test_an_active_trade_is_not_in_the_history(tmp_path):
     eng, fake, clock, quotes, alerts = bought(tmp_path)
     assert eng.view()["history"] == []
+
+
+# ---- 2026-12-03 "If Webull didn't sell off don't do anything. Sync up with Webull" ----
+# 12-02: the exit rule wrote "sold 3 at $0.17" but Webull's position rows were not read as this contract, so the
+# engine took Webull's count as 0 and dropped every sale without a word.
+
+def test_a_position_webull_has_not_shown_yet_is_still_sold_at_the_apps_own_count(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    fake.pos_doc[MARGIN_ID] = [{"symbol": "NVDA", "quantity": 3}]      # a row the engine cannot match (12-02)
+    eng.open_trade(SPEC)
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+    tick(eng, clock)
+    assert leg_of(eng)["held"] == 3 and not leg_of(eng).get("posSeen")
+    quotes.bid, quotes.stock = 1.20, 99.0                                # the stock goes through the 100.00 stop
+    tick(eng, clock)
+    tick(eng, clock)
+    assert [o["quantity"] for o in fake.placed(MARGIN_ID, "SELL")] == ["3"]
+
+
+def test_a_sale_webull_cannot_take_is_never_dropped_silently(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    tick(eng, clock)
+    assert leg_of(eng)["posSeen"] is True
+    fake.lag(MARGIN_ID, 1)                                               # Webull now shows 1 of the 3
+    quotes.bid, quotes.stock = 1.20, 99.0
+    for _ in range(2):
+        tick(eng, clock)
+    said = [t for t in texts(leg_of(eng)) if t.startswith("Not sent:")]
+    assert said == ["Not sent: Webull shows 1 of the 3 the app holds. Selling what Webull shows."]
+
+
+def test_the_exit_rule_says_selling_until_webull_fills_it(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid, quotes.stock = 1.20, 99.0
+    tick(eng, clock)
+    words = texts(leg_of(eng))
+    assert "Stock stop: Call stop 100.00 reached with the stock at 99.00, selling 3 at $1.20." in words
+    assert not any("sold 3 at" in t for t in words)                      # nothing is sold until Webull says so
+    fake.fill(MARGIN_ID, "SELL", 3, 1.20)
+    tick(eng, clock)
+    assert "Sold 3 at $1.20." in texts(leg_of(eng))
+
+
+def test_entry_state_tells_the_simulation_what_webull_did(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path, "both")
+    assert eng.entry_state("e1") is None
+    eng.open_trade(SPEC)
+    eng.work()
+    state = eng.entry_state("e1")
+    assert (state["account"], state["status"], state["active"], state["filled"]) == ("margin", "buying", True, 0)
+    fake.fill(CASH_ID, "BUY", 2, 0.98)                    # only Cash filled: the sim follows Cash
+    tick(eng, clock)
+    state = eng.entry_state("e1")
+    assert (state["account"], state["name"], state["filled"], state["paid"], state["held"]) == ("cash", "Cash", 2, 0.98, 2)
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)                  # Margin filled too: Margin is followed
+    quotes.bid = 1.20
+    tick(eng, clock)
+    assert eng.entry_state("e1")["account"] == "margin"
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    fake.fill(MARGIN_ID, "SELL", 3, 1.20)
+    tick(eng, clock)
+    state = eng.entry_state("e1")
+    assert state["sales"] == [{"qty": 3, "price": 1.2, "at": state["sales"][0]["at"], "id": state["sales"][0]["id"]}]
+    assert state["sales"][0]["at"] and state["final"] is True
+    assert (state["held"], state["pl"], state["active"], state["closeReason"]) == (0, 60.0, False, "Stopped in the app")
+
+
+# ---- 2026-12-03 "Just show here 1. Targets and stop loss ... 2. Journal, we know how much target hit or stop loss hit,
+# BE or order cancelled. All the details needed" ----
+
+def ended(eng):
+    return eng.view()["history"][0]
+
+
+def test_a_live_leg_shows_its_target_and_stops(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    levels = leg_of(eng)["levels"]
+    assert levels == {"target": 2.0, "optionStop": 0.5, "stopStock": 100.0, "trailStop": None,
+                      "targetHit": False, "stopHit": None}
+    quotes.bid = 2.00
+    tick(eng, clock)
+    levels = leg_of(eng)["levels"]
+    assert (levels["targetHit"], levels["trailStop"]) == (True, 1.0)
+
+
+def test_a_stop_loss_ends_as_stop_loss_with_its_reason(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid, quotes.stock = 1.20, 99.0
+    tick(eng, clock)
+    assert leg_of(eng)["levels"]["stopHit"] == "stock"
+    fake.fill(MARGIN_ID, "SELL", 3, 1.20)
+    tick(eng, clock)
+    row = ended(eng)
+    assert row["outcome"] == {"key": "stop", "label": "Stop loss", "detail": "Stock stop 100.00 reached"}
+    assert row["levels"]["stopHit"] == "stock"
+
+
+def test_an_option_stop_says_so(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 0.45
+    tick(eng, clock)
+    tick(eng, clock)
+    fake.fill(MARGIN_ID, "SELL", 3, 0.45)
+    tick(eng, clock)
+    assert ended(eng)["outcome"] == {"key": "stop", "label": "Stop loss",
+                                     "detail": "Option stop: the bid fell to half the $1.00 paid ($0.50)"}
+
+
+def test_a_target_hit_then_trailed_ends_as_target_hit(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 2.00
+    tick(eng, clock)
+    fake.fill(MARGIN_ID, "SELL", 2, 2.00)
+    tick(eng, clock)
+    quotes.bid = 1.00                                    # at the trail stop (best bid 2.00 less 1.00 paid)
+    tick(eng, clock)
+    tick(eng, clock)
+    fake.fill(MARGIN_ID, "SELL", 1, 1.00)
+    tick(eng, clock)
+    assert ended(eng)["outcome"] == {"key": "target", "label": "Target hit",
+                                     "detail": "+100% target $2.00 hit; the rest sold on the trailing stop"}
+
+
+def test_stopped_by_him_near_what_he_paid_is_break_even(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 1.01
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    fake.fill(MARGIN_ID, "SELL", 3, 1.01)
+    tick(eng, clock)
+    assert ended(eng)["outcome"] == {"key": "be", "label": "Break-even", "detail": "Closed within 1% of the $300.00 paid"}
+
+
+def test_stopped_by_him_away_from_what_he_paid_says_stopped_by_you(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 1.40
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    fake.fill(MARGIN_ID, "SELL", 3, 1.40)
+    tick(eng, clock)
+    assert ended(eng)["outcome"] == {"key": "you", "label": "Stopped by you", "detail": "Stop pressed in the app"}
+
+
+def test_a_buy_that_never_filled_is_cancelled(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+    eng.work()
+    eng.stop_entry("e1")
+    tick(eng, clock)
+    tick(eng, clock)
+    row = ended(eng)
+    assert row["status"] == "cancelled"
+    assert row["outcome"] == {"key": "cancelled", "label": "Cancelled", "detail": "Stopped in the app"}
+
+
+def test_an_old_leg_with_no_exit_list_reads_its_events():
+    leg = {"status": "closed", "filled": 3, "paid": 1.0, "pl": -150.0, "closeReason": "Exit rule", "stopStock": 100.0,
+           "exit": wp.runner_exit.new_state(),
+           "events": [{"text": "Bought 3 at $1.00."}, {"text": "Option stop: the bid $0.50 is down 50% from ..."}]}
+    assert wp.leg_outcome(leg)["key"] == "stop"
+    assert wp.leg_outcome({**leg, "status": "open"}) is None
+
+
+def test_journal_trades_say_how_the_app_trade_ended_or_that_he_made_it():
+    legs = [{"entryId": "e1", "account": "margin", "status": "closed", "filled": 3, "paid": 1.0, "pl": -150.0,
+             "closeReason": "Exit rule", "stopStock": 100.0, "exits": ["option-stop"], "exit": {"phase": "before"},
+             "buy": {"id": "b1"}, "sells": [{"id": "s1"}], "events": []}]
+    trades = [{"contract": "X", "orderIds": ["b1", "s1"]}, {"contract": "Y", "orderIds": ["h1", "h2"]}]
+    out = wp.tag_outcomes(trades, legs, "margin")
+    assert out[0]["outcome"]["key"] == "stop" and out[0]["entryId"] == "e1"
+    assert out[1]["outcome"] is None

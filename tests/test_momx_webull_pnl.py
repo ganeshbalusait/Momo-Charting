@@ -114,3 +114,14 @@ def test_fees_of_a_raw_reply_row():
     assert p.fees_of(raw) == 0.70
     assert p.fees_of({"orders": [{"fees": [], "commission": {}}]}) == 0.0
     assert p.fees_of({}) == 0.0
+
+
+def test_each_trade_names_the_webull_orders_it_was_built_from():
+    # 2026-12-03 "Journal ... target hit or stop loss hit": the engine joins a journal trade to the app's own trade
+    # (and how it ended) by these order ids.
+    rows = [order(GOOGL, "BUY", 3, 0.35, BUY_AT, oid="b1"), order(GOOGL, "SELL", 2, 1.25, SELL1_AT, oid="s1"),
+            order(GOOGL, "SELL", 1, 4.85, SELL2_AT, oid="s2")]
+    [t] = p.journal(rows, today="2026-12-02")["trades"]
+    assert t["orderIds"] == ["b1", "s1", "s2"]
+    rows = [order("NVDA261125P00136000", "BUY", 3, 0.83, "1795617119289", oid="b9")]
+    assert p.journal(rows, today="2026-12-02")["trades"][0]["orderIds"] == ["b9"]

@@ -4,7 +4,7 @@
 // (the engine's `journal`), so his own Webull trades are in it too. Words and numbers: webullPnl.js.
 import { useEffect, useRef, useState } from "react";
 import {
-  PNL_DEFAULT_RANGE, PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, pnlDayTrades, pnlTradeDays, pnlWeekTrades, pnlPickPeriod,
+  PNL_DEFAULT_RANGE, PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, pnlDayTrades, pnlTradeDays, pnlWeekTrades, pnlPickPeriod, pnlOutcomes,
 } from "./webullPnl.js";
 
 const ACCOUNTS = [["cash", "Cash"], ["margin", "Margin"]];
@@ -35,6 +35,37 @@ function Trend({ overview }) {
   );
 }
 
+/** How the app's Webull trades ended (2026-12-03, his "Journal, we know how much target hit or stop loss hit, BE or
+ *  order cancelled. All the details needed"): a count per ending, then each trade with the app's reason. */
+function Outcomes({ out }) {
+  return (
+    <div className="wb-outcomes" data-testid="wb-outcomes">
+      <h5>How app trades ended</h5>
+      <div className="wb-pnl-score-tiles wb-journal-tiles">
+        {out.counts.map((c) => (
+          <div className={"tt-tile wb-outcome-tile is-" + c.key} key={c.key} data-testid={`wb-outcome-count-${c.key}`}>
+            <span>{c.label.toUpperCase()}</span><b>{c.count}</b>
+          </div>
+        ))}
+      </div>
+      {out.rows.length ? (
+        <div className="tt-grid">
+          {out.rows.map((r) => (
+            <div className="tt-row" key={r.key} data-testid="wb-outcome-row">
+              <span className="tt-row-main">
+                <b>{r.title}</b>
+                <span className="tt-row-trade"><span className={"wb-outcome is-" + r.okey}>{r.outcome}</span><em>{r.when}</em></span>
+                {r.detail ? <small>{r.detail}</small> : null}
+              </span>
+              <span className="tt-row-right"><span className={"tt-row-money " + r.tone}>{r.money}</span></span>
+            </div>
+          ))}
+        </div>
+      ) : <span className="tt-why">No app trades ended in this range.</span>}
+    </div>
+  );
+}
+
 /** A day's trades, as on the Journal tab. */
 function TradeRows({ rows }) {
   return (
@@ -45,6 +76,12 @@ function TradeRows({ rows }) {
             <b>{r.title}</b>
             <span className="tt-row-trade"><em>{r.contract}</em><em>{r.when}</em></span>
             <small>{r.reason}</small>
+            {r.outcome ? (
+              <small className="wb-outcome-line">
+                <span className={"wb-outcome is-" + r.outcomeKey} data-testid="wb-trade-outcome">{r.outcome}</span>
+                {r.exit ? <span className="tt-dim" data-testid="wb-trade-exit">{r.exit}</span> : null}
+              </small>
+            ) : null}
           </span>
           <span className="tt-row-right">
             <span className={"tt-row-money " + r.tone}>{r.money}{r.pct ? <small className="tt-row-pct">{r.pct}</small> : null}</span>
@@ -212,6 +249,7 @@ export default function WebullPnl({ view, mode, today }) {
   const score = pnlScorecard(acct, range, today, period);
   const tradeDays = pnlTradeDays(acct, range, today);
   const summary = pnlJournalSummary(acct, range, today);
+  const outcomes = pnlOutcomes(view?.history, key, range, today);
   const readYet = !!acct?.readThrough;
   return (
     <div className="tt-card wb-pnl" data-testid="wb-pnl">
@@ -269,6 +307,7 @@ export default function WebullPnl({ view, mode, today }) {
               <div className="tt-tile" data-testid="wb-journal-best"><span>BEST</span><b className="is-up"><TickerMoney text={summary.best} /></b></div>
               <div className="tt-tile" data-testid="wb-journal-worst"><span>WORST</span><b className="is-down"><TickerMoney text={summary.worst} /></b></div>
             </div>
+            <Outcomes out={outcomes} />
             {!tradeDays.length ? <span className="tt-why">No closed trades in this range.</span> : null}
             {tradeDays.map((day) => (
               <div className="wb-day" key={day.day} data-testid="wb-day">

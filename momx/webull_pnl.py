@@ -84,7 +84,7 @@ def _fills(orders: Iterable[Any]) -> list[dict]:
             continue
         seen.add(key)
         out.append({"symbol": str(row["symbol"]), "side": side, "qty": qty, "price": price, "at": at,
-                    "fees": _num(row.get("fees")) or 0.0})
+                    "fees": _num(row.get("fees")) or 0.0, "id": str(row.get("id") or "")})
     out.sort(key=lambda f: (f["at"], 0 if f["side"] == "BUY" else 1))
     return out
 
@@ -120,7 +120,9 @@ def journal(orders: Iterable[Any], *, today: str, held: Iterable[str] = ()) -> d
                  "sold": _cents(b["proceeds"] / (sold_qty * parts["multiplier"])) if sold_qty else 0,
                  "pl": _cents(b["pl"]), "pct": round(b["pl"] / b["cost"] * 100, 1) if b["cost"] else None,
                  "fees": _cents(b["fees"]), "openedAt": b["openedAt"].isoformat(timespec="seconds"),
-                 "closedAt": closed_at.isoformat(timespec="seconds") if closed_at else None, "day": day, "how": how}
+                 "closedAt": closed_at.isoformat(timespec="seconds") if closed_at else None, "day": day, "how": how,
+                 # the Webull orders it was built from (2026-12-03: joined to the app's own trade and how it ended)
+                 "orderIds": list(dict.fromkeys(i for i in b["ids"] if i))}
         trades.append(trade)
 
     for fill in _fills(orders):
@@ -130,8 +132,9 @@ def journal(orders: Iterable[Any], *, today: str, held: Iterable[str] = ()) -> d
         if fill["side"] == "BUY":
             if b is None:
                 b = books[symbol] = {"lots": [], "qty": 0, "cost": 0.0, "proceeds": 0.0, "soldQty": 0, "pl": 0.0,
-                                     "fees": 0.0, "openedAt": fill["at"]}
+                                     "fees": 0.0, "openedAt": fill["at"], "ids": []}
             b["lots"].append([fill["qty"], fill["price"], fill["fees"] / fill["qty"]])
+            b["ids"].append(fill["id"])
             b["qty"] += fill["qty"]
             b["cost"] += fill["qty"] * fill["price"] * mult
             continue
@@ -149,6 +152,7 @@ def journal(orders: Iterable[Any], *, today: str, held: Iterable[str] = ()) -> d
             if not lot[0]:
                 b["lots"].pop(0)
         sold = fill["qty"] - left
+        b["ids"].append(fill["id"])
         if left:
             unmatched += 1                          # sold more than the orders show bought: the rest is left out
         day = fill["at"].date().isoformat()

@@ -23,7 +23,9 @@ def trail_stop(state, entry):
     return round((_c(state["peak"]) - _c(entry)) / 100, 2)
 
 
-def step(state, *, bid, entry, held, side, stock, stop_stock):
+def step(state, *, bid, entry, held, side, stock, stop_stock, verb="sold"):
+    """One check of the rule. verb: "sold" where the sale is booked at once (the Simulation); "selling" where
+    it is only decided and the broker still has to fill it (Webull, 2026-12-03: never claim a sale it did not make)."""
     bid_c, entry_c = _c(bid), _c(entry)
     held = int(held)
 
@@ -38,7 +40,7 @@ def step(state, *, bid, entry, held, side, stock, stop_stock):
         if state["trailChecks"] >= 2 and held > 0:
             return {"qty": held, "kind": "trail", "text": (
                 f"Trailing stop: the bid ${bid:.2f} is at or under the stop ${stop_c / 100:.2f} "
-                f"(best bid ${state['peak']:.2f} less ${entry:.2f} paid), sold {held} at ${bid:.2f}.")}
+                f"(best bid ${state['peak']:.2f} less ${entry:.2f} paid), {verb} {held} at ${bid:.2f}.")}
         return None
 
     # phase "before"
@@ -48,7 +50,7 @@ def step(state, *, bid, entry, held, side, stock, stop_stock):
             word = "Call" if side == "CALL" else "Put"
             return {"qty": held, "kind": "stock-stop", "text": (
                 f"Stock stop: {word} stop {stop_stock:.2f} reached with the stock at {stock:.2f}, "
-                f"sold {held} at ${bid:.2f}.")}
+                f"{verb} {held} at ${bid:.2f}.")}
 
     if bid_c <= entry_c // 2:
         state["stopChecks"] += 1
@@ -58,7 +60,7 @@ def step(state, *, bid, entry, held, side, stock, stop_stock):
         pct = int(round((entry - bid) / entry * 100))
         return {"qty": held, "kind": "option-stop", "text": (
             f"Option stop: the bid ${bid:.2f} is down {pct}% from the ${entry:.2f} paid "
-            f"(the stop is 50%), sold {held} at ${bid:.2f}.")}
+            f"(the stop is 50%), {verb} {held} at ${bid:.2f}.")}
 
     if bid_c >= 2 * entry_c:
         state["phase"] = "runner"
@@ -74,7 +76,7 @@ def step(state, *, bid, entry, held, side, stock, stop_stock):
             text = (f"Up 100%: holding {k}. Its stop is now break-even ${entry:.2f} "
                     f"and trails the best bid.")
         else:
-            text = (f"Up 100%: sold {n} at ${bid:.2f}. The other {k} trail ${stop:.2f} "
+            text = (f"Up 100%: {verb} {n} at ${bid:.2f}. The other {k} trail ${stop:.2f} "
                     f"(best bid less the ${entry:.2f} paid).")
         return {"qty": n, "kind": "double", "text": text}
     return None

@@ -574,6 +574,98 @@ def in_session(now: datetime) -> bool:
     return now.weekday() < 5 and OPEN_AT <= now.time() < CLOSE_AT
 
 
+# ---- 2026-12-03 his "Targets and stop loss ... Journal, we know how much target hit or stop loss hit, BE or order
+# cancelled": the levels the exit rule works to, and how a finished leg ended. ----
+EXIT_PREFIXES = (("Stock stop:", "stock-stop"), ("Option stop:", "option-stop"), ("Up 100%:", "double"),
+                 ("Trailing stop:", "trail"))
+BREAK_EVEN_SHARE = 0.01      # closed within 1% of what was paid = break-even
+
+
+def _exits(leg: Mapping) -> list:
+    """The exit-rule steps this leg took; a leg saved before 2026-12-03 has them only in its events."""
+    if leg.get("exits") is not None:
+        return list(leg["exits"])
+    out = []
+    for event in leg.get("events") or []:
+        text = str((event or {}).get("text") or "")
+        out += [kind for prefix, kind in EXIT_PREFIXES if text.startswith(prefix)]
+    return out
+
+
+def _half(paid: float) -> float:
+    return (int(round(float(paid) * 100)) // 2) / 100       # runner_exit's option stop, in whole cents
+
+
+def leg_levels(leg: Mapping) -> dict | None:
+    """The +100% target, the 50% option stop, the stock stop and the trail, and which of them was hit."""
+    paid = _num(leg.get("paid"))
+    if not paid:
+        return None
+    exits = _exits(leg)
+    state = leg.get("exit") or {}
+    stop = next((k for k in reversed(exits) if k in ("stock-stop", "option-stop")), None)
+    return {"target": round(2 * paid, 2), "optionStop": _half(paid), "stopStock": _num(leg.get("stopStock")),
+            "trailStop": runner_exit.trail_stop(state, paid) if isinstance(state, Mapping) else None,
+            "targetHit": "double" in exits or state.get("phase") == "runner",
+            "stopHit": stop.split("-")[0] if stop else None}
+
+
+def leg_outcome(leg: Mapping) -> dict | None:
+    """How a finished leg ended: {key, label, detail}; None while it is still live."""
+    status = leg.get("status")
+    if status not in ("closed", "cancelled"):
+        return None
+    reason = str(leg.get("closeReason") or leg.get("reason") or "").strip()
+    if status == "cancelled" or int(leg.get("filled") or 0) <= 0:
+        return {"key": "cancelled", "label": "Cancelled", "detail": reason or "The buy was not filled"}
+    exits, paid = _exits(leg), _num(leg.get("paid")) or 0.0
+    if "double" in exits:
+        detail = f"+100% target ${2 * paid:.2f} hit"
+        return {"key": "target", "label": "Target hit",
+                "detail": detail + ("; the rest sold on the trailing stop" if "trail" in exits else "")}
+    cost = paid * 100 * int(leg.get("filled") or 0)
+    pl = _num(leg.get("pl"))
+    if cost and pl is not None and abs(pl) <= cost * BREAK_EVEN_SHARE:
+        return {"key": "be", "label": "Break-even", "detail": f"Closed within 1% of the ${cost:,.2f} paid"}
+    stop = next((k for k in reversed(exits) if k in ("stock-stop", "option-stop")), None)
+    if stop == "stock-stop":
+        level = _num(leg.get("stopStock"))
+        return {"key": "stop", "label": "Stop loss",
+                "detail": f"Stock stop {level:.2f} reached" if level is not None else "Stock stop reached"}
+    if stop == "option-stop":
+        return {"key": "stop", "label": "Stop loss",
+                "detail": f"Option stop: the bid fell to half the ${paid:.2f} paid (${_half(paid):.2f})"}
+    if reason == "Stopped in the app":
+        return {"key": "you", "label": "Stopped by you", "detail": "Stop pressed in the app"}
+    if reason == "Closed in Webull":
+        guessed = _unproven(leg) > 0
+        return {"key": "webull", "label": "Closed in Webull",
+                "detail": "Sold in Webull's own app" + (" (price estimated)" if guessed else "")}
+    if reason.startswith("Expiry day"):
+        return {"key": "expiryDay", "label": "Expiry-day sale", "detail": "Sold at 3:50 PM on its expiry day"}
+    if "xpired" in reason:
+        return {"key": "expired", "label": "Expired", "detail": reason}
+    return {"key": "other", "label": reason or "Closed", "detail": ""}
+
+
+def tag_outcomes(trades: list, legs: list, account: str) -> list:
+    """Journal trades with how the app trade that made them ended (matched on Webull's order ids); outcome None
+    when no app trade made them (his own Webull trade)."""
+    owner = {}
+    for leg in legs:
+        if leg.get("account") != account:
+            continue
+        for order in [leg.get("buy") or {}, *(leg.get("sells") or [])]:
+            if order.get("id"):
+                owner[str(order["id"])] = leg
+    out = []
+    for trade in trades:
+        leg = next((owner[i] for i in trade.get("orderIds") or [] if str(i) in owner), None)
+        out.append({**trade, "entryId": leg.get("entryId") if leg else None,
+                    "outcome": (leg_outcome(leg) or {"key": "open", "label": "Still open", "detail": ""}) if leg else None})
+    return out
+
+
 def _watched(leg: Mapping, now: datetime) -> bool:
     """Active, or closed today (before 4 PM) on a "Closed in Webull" we only inferred: Webull may still show it."""
     return _active(leg) or (_unproven(leg) > 0 and leg.get("day") == now.date().isoformat()
@@ -830,6 +922,38 @@ class WebullPaper:
         wanted = str(entry_id or "")
         with self._lock:
             return bool(wanted) and any(leg["entryId"] == wanted for leg in self._legs)
+
+    def entry_state(self, entry_id: Any, account: Any = None, prefer: tuple = ("margin", "cash")) -> dict | None:
+        """What Webull did for one chart Entry, for the Simulation to follow (2026-12-03 "Sync up with Webull").
+        One leg: that account's when one is asked for (the Simulation stays on the account it bought in), else the
+        first preferred account that bought something, else the first still live, else the first.
+        No network: the engine's own state. None when no leg has this entry (in that account).
+        final = False while the leg's end is a "Closed in Webull" only inferred, which can still be undone."""
+        wanted = str(entry_id or "")
+        with self._lock:
+            legs = [l for l in self._legs if wanted and l["entryId"] == wanted
+                    and (not account or l["account"] == account)]
+            if not legs:
+                return None
+            order = {key: i for i, key in enumerate(prefer)}
+            legs.sort(key=lambda l: order.get(l["account"], len(order)))
+            leg = (next((l for l in legs if l["filled"] > 0), None) or next((l for l in legs if _active(l)), None)
+                   or legs[0])
+            sales = [{"qty": int(o["filled"]), "price": o["price"], "at": o.get("filledAt") or o.get("sentAt"), "id": o.get("id")}
+                     for o in leg["sells"] if int(o.get("filled") or 0) > 0 and o.get("price")]
+            for sale in sales:
+                if isinstance(sale["at"], (int, float)):
+                    sale["at"] = datetime.fromtimestamp(sale["at"], ET).isoformat(timespec="seconds")
+            closes = [{"qty": int(c["n"]), "price": c["price"], "estimated": not c.get("evidence"),
+                       "at": datetime.fromtimestamp(c["at"], ET).isoformat(timespec="seconds") if c.get("at") else None}
+                      for c in leg.get("outsideCloses") or [] if c.get("price") is not None]
+            return {"account": leg["account"], "name": leg["name"], "status": leg["status"], "active": _active(leg),
+                    "filled": int(leg["filled"]), "paid": leg["paid"], "held": _held(leg), "sales": sales,
+                    "closes": closes, "closeReason": leg.get("closeReason") or leg.get("reason"),
+                    # nothing sold or closed (a guessed close undone included): no P&L yet
+                    "pl": leg["pl"] if (leg.get("sold") or leg.get("outside")) else (0.0 if leg["paid"] else leg["pl"]),
+                    "lastBid": leg.get("lastBid"), "bidAt": leg.get("bidAt"),
+                    "final": _active(leg) or not _watched(leg, self._clock().astimezone(ET))}
 
     def stop_run(self, run_id: Any) -> None:
         """Stop on a Ticker trader run: every active leg of every chart Entry of that run (entry ids are
@@ -1367,6 +1491,7 @@ class WebullPaper:
             orders = list((acct.get("orders") or {}).values())
             held = {p.get("symbol") for p in (self._cards.get(key) or {}).get("positions") or [] if p.get("symbol")}
             j = webull_pnl.journal(orders, today=today, held=held)
+            j = {**j, "trades": tag_outcomes(j["trades"], self._legs, key)}
             days = [d["day"] for d in j["days"]] + [t["openedAt"][:10] for t in j["trades"] + j["open"]]
             accounts[key] = {**j, "readThrough": acct.get("readThrough"), "since": min(days) if days else None}
         return {"accounts": accounts, "error": self._history_error,
@@ -1386,6 +1511,7 @@ class WebullPaper:
             self._book_sale(leg, order)               # the price paid may have come since
         if new > 0:
             order["filled"] = filled
+            order["filledAt"] = now.isoformat(timespec="seconds")
             if price:
                 order["price"] = price
             at = f" at ${price:.2f}" if price else ""
@@ -1665,9 +1791,10 @@ class WebullPaper:
         # the exit rule, on this account's own fill price and count; only on a fresh bid
         if bid and leg["paid"] and leg["keep"] > 0 and not leg["sellAll"]:
             step = runner_exit.step(leg["exit"], bid=bid, entry=leg["paid"], held=leg["keep"], side=leg["side"],
-                                    stock=stock, stop_stock=leg["stopStock"])
+                                    stock=stock, stop_stock=leg["stopStock"], verb="selling")
             if step:
                 self._event(leg, step["text"], now)
+                leg.setdefault("exits", []).append(step["kind"])
                 if step["qty"] > 0:
                     leg["keep"] = max(0, leg["keep"] - int(step["qty"]))
                     leg["reason"] = leg.get("reason") or "Exit rule"
@@ -1709,7 +1836,10 @@ class WebullPaper:
                 if not order.get("reasked"):
                     order["reasked"] = True
                     self._event(leg, "Webull has not cancelled it yet: asking again.", now)
-        cap = leg["webullQty"] if leg["webullQty"] is not None else held
+        # Webull's own count caps a sale only once Webull has shown this contract (posSeen). Before that a 0 means the
+        # position was not read as this contract (12-02: every sale was dropped that way), not that Webull holds none:
+        # the app's own count is used and a real "none" comes back as Webull's refusal.
+        cap = leg["webullQty"] if leg["webullQty"] is not None and leg.get("posSeen") else held
         for order in leg["sells"]:
             if _done(order) or order["status"] == "SENDING" or order["cancelAsked"]:
                 continue
@@ -1724,6 +1854,10 @@ class WebullPaper:
         if due <= 0 or not price or (leg.get("stuck") and not leg["sellAll"]) or ts < float(leg.get("retryAt") or 0):
             return
         qty = min(due, cap - selling)        # never more than Webull holds, nor than is not already selling
+        short = (cap, held) if due > max(0, qty) and cap < held else None
+        if short and leg.get("heldBack") != list(short):
+            self._event(leg, f"Not sent: Webull shows {cap} of the {held} the app holds. Selling what Webull shows.", now)
+        leg["heldBack"] = list(short) if short else None     # said once per count, never a silent skip
         if qty <= 0:
             return
         attempt = int(leg["attempt"])
@@ -1812,6 +1946,7 @@ class WebullPaper:
                     continue
                 row = copy.deepcopy(leg)
                 row["trailStop"] = runner_exit.trail_stop(leg["exit"], leg["paid"]) if leg["paid"] else None
+                row["levels"], row["outcome"] = leg_levels(leg), leg_outcome(leg)
                 row["sim"] = (sims or {}).get(leg["entryId"])
                 legs.append(row)
             # Finished trades of the last KEEP_DAYS, short rows, newest first: the page's journal and ticker tiles.
@@ -1819,7 +1954,8 @@ class WebullPaper:
             done.sort(key=lambda l: (str(l.get("endedAt") or l.get("endedOn") or l.get("day") or ""),
                                      str(l.get("openedAt") or "")), reverse=True)
             history = [{**{k: copy.deepcopy(leg.get(k)) for k in HISTORY_FIELDS},
-                        "buyMessage": (leg.get("buy") or {}).get("message")} for leg in done[:HISTORY_MAX]]
+                        "buyMessage": (leg.get("buy") or {}).get("message"),
+                        "levels": leg_levels(leg), "outcome": leg_outcome(leg)} for leg in done[:HISTORY_MAX]]
             late = now.time() >= ALERT_AT
             unsold = [{"entryId": l["entryId"], "account": l["account"], "name": l["name"], "ticker": l["ticker"],
                        "contract": l["contract"], "held": _held(l), "text": _unsold_text(l),

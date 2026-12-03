@@ -419,8 +419,12 @@ def _default_quotes(symbols: list) -> Any:
 class TickerTrader:
     def __init__(self, directory: Path, quotes_fetch: Callable[[list], Any] | None = None,
                  chain_fetch: Callable[[str], Any] | None = None,
-                 clock: Callable[[], datetime] | None = None) -> None:
+                 clock: Callable[[], datetime] | None = None,
+                 follow_fetch: Callable[[str], Mapping | None] | None = None) -> None:
         self.directory = Path(directory)
+        # 2026-12-03 ("If Webull didn't sell off don't do anything. Sync up with Webull"): a chart Entry that went to
+        # Webull practice follows Webull. follow_fetch(entryId) is webull_paper's entry_state: no network, its state.
+        self._follow_fetch = follow_fetch
         self._quotes_fetch = quotes_fetch or _default_quotes
         self._chain_fetch = chain_fetch or _default_chain
         self._clock = clock or (lambda: datetime.now(ET))
@@ -561,7 +565,7 @@ class TickerTrader:
             return self._public(run)
 
     def start_chart(self, ticker: Any, side: Any, *, contract: Any, strike: Any, expiry: Any, price: Any, qty: Any,
-                    stop_stock: Any) -> dict:
+                    stop_stock: Any, follow: bool = False) -> dict:
         """His chart Entry tap (2026-12-01): a run for the chart's exact contract, bought when its live ask is at or
         under his limit `price`, `qty` contracts (fewer only when the cash is short), sold by his exit rule
         (momx/runner_exit.py) instead of T1/T2/T3. No saved chain is needed: the contract is given."""
@@ -584,8 +588,39 @@ class TickerTrader:
                        "createdAt": stamp, "open": None, "trades": [], "pick": None}
                 self._runs[run_id] = run
             run["chart"] = {"entryId": f"{run_id}-{int(now.timestamp())}", **chart}
+            if follow:
+                # Sent to Webull: set before the lock is let go, so no tick can buy on its own quotes first.
+                run["chart"]["follow"] = True
             run.update(status="waiting", pick=None, stopping=False, armedAt=stamp)
-            self._note(run, f"Buying at your ${chart['limit']:.2f} limit or better on the next price update", stamp)
+            self._note(run, "Waiting for Webull to take the buy." if follow else
+                       f"Buying at your ${chart['limit']:.2f} limit or better on the next price update", stamp)
+            self._save()
+            return self._public(run)
+
+    def follow_with(self, fetch: Callable[[str], Mapping | None] | None) -> None:
+        """Where a followed chart Entry reads Webull's state (momx_worker wires webull_paper's entry_state)."""
+        with self._lock:
+            self._follow_fetch = fetch
+
+    def set_follow(self, run_id: Any, entry_id: Any, accounts: Any, why: Any = "") -> dict | None:
+        """After Webull practice answered the Entry: it took the trade (accounts) and the run keeps following it, or
+        it did not, and the run buys nothing (his "If Webull didn't sell off don't do anything")."""
+        with self._lock:
+            run = self._runs.get(str(run_id or ""))
+            chart = run.get("chart") if run else None
+            if not isinstance(chart, dict) or chart.get("entryId") != entry_id or not chart.get("follow"):
+                return None
+            if accounts:
+                if not chart.get("followTaken"):
+                    chart["followTaken"] = True
+                    self._save()
+                return self._public(run)
+            chart["follow"] = False
+            chart["followRefused"] = True
+            stamp = self._clock().replace(microsecond=0).isoformat()
+            if run.get("status") == "waiting" and not run.get("open"):
+                reason = str(why or "").strip().rstrip(".") or "no Webull account took it"
+                self._idle(run, f"Webull did not take it: {reason}. Nothing bought.", stamp)
             self._save()
             return self._public(run)
 
@@ -632,9 +667,27 @@ class TickerTrader:
         with self._lock:
             run = self._run(run_id)
             stamp = self._clock().replace(microsecond=0).isoformat()
-            if run.get("open"):
+            trade, chart = run.get("open"), run.get("chart")
+            following = self._following(run)
+            if following and (self._follow_fetch is None
+                              or self._fetch_follow((trade or chart or {}).get("entryId"), (trade or {}).get("follow")) is None):
+                # Review 2026-12-03: no Webull practice to answer, so nothing here can ever sell or settle it.
+                if trade:
+                    run["stopping"] = True
+                    trade["events"].append({"at": stamp, "text": "Stopped here: Webull practice is not running, so "
+                                                                 f"check Webull for these {int(trade['held'])}."})
+                    self._close(run, trade, stamp)
+                else:
+                    run.update(status="stopped", pick=None, stopping=False)
+                    self._note(run, "Stopped. Tap Trade again to start.", stamp)
+            elif trade:
                 run["stopping"] = True
-                self._note(run, "Stopping: selling at the next fresh bid", stamp)
+                self._note(run, "Stopping: Webull is selling." if trade.get("follow")
+                           else "Stopping: selling at the next fresh bid", stamp)
+            elif following:
+                # Review 2026-12-03: Webull may fill before its cancel lands; keep following until Webull settles it.
+                run["stopping"] = True
+                self._note(run, "Stopping: cancelling the Webull buy.", stamp)
             else:
                 run.update(status="stopped", pick=None, stopping=False)
                 self._note(run, "Stopped. Tap Trade again to start.", stamp)
@@ -850,6 +903,12 @@ class TickerTrader:
             want: list[list[str]] = []          # each run's symbols, kept together
             plan: list[tuple] = []
             for run in self._runs.values():
+                if self._following(run):
+                    try:
+                        changed |= self._follow(run, stamp)
+                    except Exception as exc:  # noqa: BLE001 - one run never stops the others
+                        changed |= self._note(run, f"Waiting for Webull: {type(exc).__name__}", stamp)
+                    continue
                 trade = run.get("open")
                 if trade:
                     if session_open(now) or expired(trade, now):
@@ -902,6 +961,137 @@ class TickerTrader:
                     changed |= self._note(run, f"Waiting: {type(exc).__name__}", stamp)
             if changed:
                 self._save()
+
+    @staticmethod
+    def _following(run: Mapping) -> bool:
+        trade, chart = run.get("open"), run.get("chart")
+        if isinstance(trade, Mapping):
+            return bool(trade.get("follow"))
+        return run.get("status") == "waiting" and isinstance(chart, Mapping) and bool(chart.get("follow"))
+
+    def _fetch_follow(self, entry_id: Any, account: Any = None) -> Mapping | None:
+        """Webull's state for this entry; pinned to the account the trade bought in once it has one (review
+        2026-12-03: with both accounts on, Cash and Margin fill at different times)."""
+        if not self._follow_fetch or not entry_id:
+            return None
+        state = (self._follow_fetch(entry_id, account) if isinstance(account, str) and account
+                 else self._follow_fetch(entry_id))
+        return state if isinstance(state, Mapping) else None
+
+    def _follow(self, run: dict, stamp: str) -> bool:
+        """A chart Entry that went to Webull: copy what Webull did. Bought only when Webull filled, at Webull's
+        price and count; sold only when Webull sold, at Webull's prices; closed when Webull's trade ended for
+        good. Never a buy or a sale on the Simulation's own quotes."""
+        trade, chart = run.get("open"), run.get("chart") or {}
+        entry_id = (trade or {}).get("entryId") or chart.get("entryId")
+        stopping = bool(run.get("stopping"))
+        if self._follow_fetch is None and trade is None:
+            if stopping:
+                run.update(status="stopped", pick=None, stopping=False)
+                return self._note(run, "Stopped. Tap Trade again to start.", stamp)
+            return self._idle(run, "Webull practice is not running: nothing bought.", stamp)
+        state = self._fetch_follow(entry_id, (trade or {}).get("follow"))
+        if state is None:
+            if trade:
+                return self._note(run, "Waiting for Webull's numbers.", stamp)
+            if chart.get("followTaken"):
+                return self._idle(run, "Webull has no record of this buy: nothing bought.", stamp)
+            return self._note(run, "Waiting for Webull to take the buy.", stamp)
+        name = str(state.get("name") or "")
+        filled, paid = int(_num(state.get("filled")) or 0), _pos(state.get("paid"))
+        if trade is None:
+            if filled > 0 and not paid:
+                return self._note(run, f"Webull {name} bought {filled}: waiting for its price.", stamp)
+            if filled <= 0:
+                if state.get("active"):
+                    if stopping:
+                        return self._note(run, "Stopping: cancelling the Webull buy.", stamp)
+                    return self._note(run, f"Waiting for Webull {name} to fill your ${float(chart['limit']):.2f} buy.", stamp)
+                if stopping:
+                    run.update(status="stopped", pick=None, stopping=False)
+                    return self._note(run, "Stopped. Webull's buy was cancelled: nothing bought.", stamp)
+                reason = str(state.get("closeReason") or "not filled").rstrip(".")
+                return self._idle(run, f"Webull did not buy it: {reason}. Nothing bought.", stamp)
+            number = len(run.get("trades") or []) + 1
+            trade = run["open"] = {
+                "id": f"{run['id']}-{number}-{int(datetime.fromisoformat(stamp).timestamp())}", "day": stamp[:10],
+                "ticker": run["ticker"], "side": run["side"], "contract": chart["contract"],
+                "strike": float(chart["strike"]), "expiry": chart["expiry"], "qty": filled, "held": filled,
+                "split": [filled], "entry": round(paid, 2), "entrySpot": None, "cost": round(paid * 100 * filled, 2),
+                "boughtAt": stamp, "stopStart": _num(chart.get("stopStock")), "stopStock": _num(chart.get("stopStock")),
+                "stopKind": "stop", "stopOption": option_stop({"entry": round(paid, 2)}),
+                "t1": None, "t2": None, "t3": None, "targets": [], "expectedMove": None, "chainAt": None,
+                "hits": [], "sells": [], "events": [{"at": stamp, "text": f"Webull {name} bought {filled} at ${paid:.2f}."}],
+                "status": "open", "pl": 0.0, "mode": "chart", "entryId": entry_id, "limit": _num(chart.get("limit")),
+                "exit": None, "follow": state.get("account") or True, "followName": name, "logged": [],
+                "why": f"From the chart, sent to Webull {name}: Webull bought {filled} at ${paid:.2f} "
+                       f"(your limit ${float(chart['limit']):.2f}). This follows Webull's own fills.",
+            }
+            run.update(status="open", pick=None)
+            if not stopping:
+                self._note(run, f"In a trade: {filled} x {float(chart['strike']):g} {run['side'].title()} (follows Webull {name})", stamp)
+        changed = False
+        if filled > 0 and paid and (filled != trade["qty"] or round(paid, 2) != trade["entry"]):
+            trade.update(qty=filled, entry=round(paid, 2), cost=round(paid * 100 * filled, 2),
+                         stopOption=option_stop({"entry": round(paid, 2)}))
+            trade["events"].append({"at": stamp, "text": f"Webull {name}: {filled} bought in all at ${paid:.2f}."})
+            changed = True
+        # Each sale and close keyed once (review 2026-12-03: matching by list position logged a close twice), in time order.
+        sells = [{"qty": int(x["qty"]), "price": round(float(x["price"]), 2), "at": x.get("at") or stamp, "kind": "sale",
+                  "key": f"sale:{x.get('id') or i}"}
+                 for i, x in enumerate(state.get("sales") or []) if _pos(x.get("qty")) and _num(x.get("price")) is not None]
+        sells += [{"qty": int(x["qty"]), "price": round(float(x["price"]), 2), "at": x.get("at") or stamp, "kind": "close",
+                   "estimated": bool(x.get("estimated")), "key": f"close:{x.get('at') or i}:{int(x['qty'])}"}
+                  for i, x in enumerate(state.get("closes") or []) if _pos(x.get("qty")) and _num(x.get("price")) is not None]
+        sells.sort(key=lambda x: str(x["at"]))
+        logged = trade.setdefault("logged", [])
+        if not logged and trade["sells"] and len(trade["events"]) > 1:
+            logged.extend(x["key"] for x in sells[:len(trade["sells"])])       # a trade saved before the keys
+        keys = {x["key"] for x in sells}
+        for key in [k for k in logged if k.startswith("close:") and k not in keys]:
+            # the engine undid a close it had only guessed: Webull shows the contracts again
+            logged.remove(key)
+            trade["events"].append({"at": stamp, "text": f"Webull {name} shows {key.rsplit(':', 1)[-1]} again: that close is undone."})
+            changed = True
+        for sale in sells:
+            if sale["key"] in logged:
+                continue
+            logged.append(sale["key"])
+            text = (f"Webull {name} sold {sale['qty']} at ${sale['price']:.2f}." if sale["kind"] == "sale" else
+                    f"Closed in Webull: {sale['qty']} at ${sale['price']:.2f}"
+                    + (" (price estimated)." if sale.get("estimated") else "."))
+            trade["events"].append({"at": stamp, "text": text})
+            changed = True
+        booked = [{"at": x["at"], "qty": x["qty"], "price": x["price"],
+                   "pl": round((x["price"] - trade["entry"]) * 100 * x["qty"], 2)} for x in sells]
+        if booked != trade["sells"]:
+            trade["sells"] = booked
+            changed = True
+        pl = _num(state.get("pl"))
+        pl = round(pl, 2) if pl is not None else round(sum(x["pl"] for x in booked), 2)
+        held = max(0, int(_num(state.get("held")) or 0))
+        if (trade["pl"], trade["held"]) != (pl, held):
+            trade.update(pl=pl, held=held)
+            changed = True
+        bid = _num(state.get("lastBid"))
+        if bid is not None and bid >= 0 and trade.get("bid") != round(bid, 2):
+            trade.update(bid=round(bid, 2), bidAt=state.get("bidAt") or stamp)
+            changed = True
+        if not state.get("active") and held == 0:
+            if state.get("final") is False:
+                # Review 2026-12-03: a close the engine only guessed from Webull's position read; it is undone if
+                # Webull shows the contracts again before 4 PM, so the trade stays open until then.
+                return self._note(run, f"Webull {name} shows it closed (price estimated): checking it until 4 PM.",
+                                  stamp) or changed
+            reason = str(state.get("closeReason") or "Closed").rstrip(".")
+            trade["events"].append({"at": stamp, "text": f"Webull {name}: {reason}."})
+            trade.pop("logged", None)
+            self._close(run, trade, stamp)
+            trade["reason"] = " ".join(e["text"] for e in trade["events"][1:])
+            return True
+        if not stopping:
+            changed |= self._note(run, f"In a trade: {held} of {trade['qty']} held in Webull {name}.", stamp)
+        return changed
 
     def _idle(self, run: dict, why: str, stamp: str) -> bool:
         run.update(status="idle", pick=None)

@@ -45,7 +45,9 @@ class World:
         self.stale = False
         self.broken = False
         self.trader = ticker_trader.TickerTrader(tmp_path / "momx_ticker_trader", quotes_fetch=self.fetch,
-                                                 chain_fetch=self.no_chain, clock=self.clock)
+                                                 chain_fetch=self.no_chain, clock=self.clock,
+                                                 follow_fetch=lambda entry_id, account=None:
+                                                 self.engine.entry_state(entry_id, account=account))
         self.fake = FakeWebull()
         self.engine = webull_paper.WebullPaper(tmp_path / "momx_webull_paper", client=self.fake,
                                                quotes_fetch=self.fetch, clock=self.clock)
@@ -199,7 +201,9 @@ def test_stop_also_stops_the_webull_trade(tmp_path, monkeypatch, world):
             stop_status, stopped = api.post(ROUTE + "/stop", {"id": "NVDA-CALL"}, headers=ADMIN)
             leg = world.engine.view()["legs"][0]
             world.work()                                            # the next pass sells what Webull holds
-    assert stop_status == 200 and stopped["ok"] is True and stopped["run"]["status"] == "stopped"
+    # Review 2026-12-03: the Simulation had not read Webull's fill yet, so it keeps following until Webull settles it.
+    assert stop_status == 200 and stopped["ok"] is True and stopped["run"]["status"] == "waiting"
+    assert stopped["run"]["note"] == "Stopping: cancelling the Webull buy."
     assert leg["entryId"] == out["run"]["chart"]["entryId"] and leg["stopAsked"] is True
     assert "Stop pressed in the app." in [e["text"] for e in leg["events"]]
     sells = [o for o in world.places(MARGIN_ID) if o["side"] == "SELL"]
@@ -213,9 +217,10 @@ def test_webull_view_shows_both_accounts_and_the_sim_next_to_each_leg(tmp_path, 
         with running_api(worker_port=worker.port) as api:
             _, out = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
             world.work()                                            # both buys go out, both cards are read
-            world.trader.tick()                                     # the sim buys at the ask 1.10
-            world.trader.tick()
-            world.trader.tick()                                     # and records the bid
+            world.fake.fill(CASH_ID, "BUY", 3, 1.10)
+            world.fake.fill(MARGIN_ID, "BUY", 3, 1.10)
+            world.work()                                            # Webull filled both, bid 1.00 seen
+            world.trader.tick()                                     # the sim follows Webull Margin
             status, view = api.get(ROUTE + "/webull", headers=ADMIN)
     entry_id = out["run"]["chart"]["entryId"]
     assert status == 200 and view["mode"] == "both" and view["keysSet"] is True
@@ -225,22 +230,22 @@ def test_webull_view_shows_both_accounts_and_the_sim_next_to_each_leg(tmp_path, 
     assert view["history"] == []          # 2026-12-02: finished trades only; both are still open here
     for leg in view["legs"]:
         assert leg["entryId"] == entry_id
-        assert leg["sim"] == {"status": "open", "qty": 3, "entry": 1.1, "pl": -30.0}
+        assert leg["sim"] == {"status": "open", "qty": 3, "entry": 1.1, "pl": -30.0, "follows": "Margin"}
 
 
 def test_sims_cover_waiting_open_and_closed_chart_trades():
     runs = [
         {"chart": {"entryId": "A-1", "qty": 2}, "status": "waiting", "open": None, "trades": [], "openPl": None},
         {"chart": {"entryId": "B-2", "qty": 3}, "status": "open", "openPl": -30.0, "trades": [],
-         "open": {"entryId": "B-2", "qty": 3, "held": 1, "entry": 1.1, "pl": 50.0}},
+         "open": {"entryId": "B-2", "qty": 3, "held": 1, "entry": 1.1, "pl": 50.0, "followName": "Margin"}},
         {"chart": None, "status": "idle", "open": None, "openPl": None,
          "trades": [{"entryId": "C-3", "qty": 4, "entry": 2.0, "pl": 120.0, "status": "closed"},
                     {"qty": 1, "entry": 1.0, "pl": 5.0, "status": "closed"}]},
     ]
     assert momx_worker._webull_sims(runs) == {
         "A-1": {"status": "waiting", "qty": 2, "entry": None, "pl": None},
-        "B-2": {"status": "open", "qty": 3, "entry": 1.1, "pl": 20.0},
-        "C-3": {"status": "closed", "qty": 4, "entry": 2.0, "pl": 120.0},
+        "B-2": {"status": "open", "qty": 3, "entry": 1.1, "pl": 20.0, "follows": "Margin"},
+        "C-3": {"status": "closed", "qty": 4, "entry": 2.0, "pl": 120.0, "follows": None},
     }
 
 
@@ -282,32 +287,26 @@ def test_viewer_gets_403_on_every_new_route(tmp_path, monkeypatch, world):
 
 
 def test_stop_sells_an_older_webull_leg_after_the_sim_closed_and_a_new_entry_replaced_it(tmp_path, monkeypatch, world):
-    """The sim trade closes on its own while Webull still holds the first entry; a second chart Entry replaces
-    the run's chart. Stop must still reach BOTH Webull legs of the run, not just the newest entry."""
+    """An older chart Entry of the run still holds in Webull while a newer Entry replaced the run's chart. Stop must
+    still reach BOTH Webull legs of the run, not just the newest entry. (2026-12-03: the sim now follows Webull and
+    cannot close on its own, so the older entry is a leg the run no longer points at.)"""
+    older = f"NVDA-CALL-{int(world.now.timestamp()) - 3600}"
+    world.engine.open_trade(dict(BODY, entryId=older, price=1.10))
+    world.work()
+    world.fake.fill(MARGIN_ID, "BUY", 3, 1.10)
+    world.work()                                                    # Webull holds 3 of the older entry
+    world.now = datetime.fromtimestamp(world.now.timestamp() + 60, ticker_trader.ET)
     with running_worker(tmp_path, monkeypatch) as worker:
         worker.as_admin(monkeypatch, email=OWNER)
         with running_api(worker_port=worker.port) as api:
-            _, first = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
-            world.work()                                            # first buy goes to Webull Margin
-            world.fake.fill(MARGIN_ID, "BUY", 3, 1.10)
-            world.work()                                            # Webull holds 3
-            world.trader.tick()                                     # the sim buys at 1.10
-            world.quotes["NVDA"] = {"last": 90.0}                   # under the 95 stock stop: the sim sells
-            for _ in range(4):
-                world.now = datetime.fromtimestamp(world.now.timestamp() + 5, ticker_trader.ET)
-                world.trader.tick()
-            sim_after = world.trader.snapshot()["runs"][0]
-            world.quotes["NVDA"] = {"last": 100.0}
-            world.now = datetime.fromtimestamp(world.now.timestamp() + 60, ticker_trader.ET)
             second_status, second = api.post(ROUTE + "/entry", dict(BODY, price=0.90), headers=ADMIN)
             world.work()                                            # second buy goes out, unfilled
             stop_status, _ = api.post(ROUTE + "/stop", {"id": "NVDA-CALL"}, headers=ADMIN)
             legs_after_stop = {leg["entryId"]: leg for leg in world.engine.view()["legs"]}
             world.work()                                            # the next pass cancels and sells
-    first_id, second_id = first["run"]["chart"]["entryId"], second["run"]["chart"]["entryId"]
-    assert sim_after["open"] is None and sim_after["trades"][0]["status"] == "closed"     # the sim is out
-    assert second_status == 200 and first_id != second_id and stop_status == 200
-    assert legs_after_stop[first_id]["stopAsked"] is True and legs_after_stop[second_id]["stopAsked"] is True
+    second_id = second["run"]["chart"]["entryId"]
+    assert second_status == 200 and older != second_id and stop_status == 200
+    assert legs_after_stop[older]["stopAsked"] is True and legs_after_stop[second_id]["stopAsked"] is True
     sells = [o for o in world.places(MARGIN_ID) if o["side"] == "SELL"]
     assert [o["quantity"] for o in sells] == ["3"]                  # the older leg sells what Webull holds
     second_buy = [o for o in world.places(MARGIN_ID) if o["side"] == "BUY"][1]["client_order_id"]
@@ -324,10 +323,38 @@ def test_a_failing_webull_leg_logs_the_cause_and_answers_in_plain_words(tmp_path
         with running_api(worker_port=worker.port) as api:
             status, out = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
     logged = capfd.readouterr().out
-    assert status == 200 and out["run"]["status"] == "waiting"         # the sim trade stands
-    assert out["webull"]["error"] == "Webull practice could not take this trade. The Ticker trader has it."
+    # 2026-12-03 "If Webull didn't sell off don't do anything": Webull did not take it, so the sim buys nothing.
+    assert status == 200 and out["run"]["status"] == "idle" and out["run"]["open"] is None
+    assert out["run"]["note"] == "Webull did not take it: Webull practice could not take this trade. Nothing bought."
+    assert out["webull"]["error"] == "Webull practice could not take this trade."
     assert "RuntimeError" not in out["webull"]["error"]
     assert "[webull-paper] open_trade failed: RuntimeError: state.json is locked" in logged
+
+
+def test_webull_legs_made_before_an_error_are_still_followed(tmp_path, monkeypatch, world, capfd):
+    # Review 2026-12-03: open_trade can fail after its legs are live (saving them failed). The Simulation must
+    # follow those legs, not say "Nothing bought" while Webull buys.
+    real = world.engine.open_trade
+
+    def late_boom(spec):
+        real(spec)
+        raise OSError("state.json could not be saved")
+
+    monkeypatch.setattr(world.engine, "open_trade", late_boom)
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            status, out = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+            world.work()
+            world.fake.fill(MARGIN_ID, "BUY", 3, 1.05)
+            world.work()
+            world.trader.tick()                                     # the sim follows Webull's fill
+            _, snap = api.get(ROUTE, headers=ADMIN)
+    capfd.readouterr()
+    assert status == 200 and out["webull"]["error"] is None and out["webull"]["accounts"] == ["margin"]
+    assert out["run"]["status"] == "waiting"
+    run = next(r for r in snap["runs"] if r["id"] == "NVDA-CALL")
+    assert run["open"]["qty"] == 3 and run["open"]["entry"] == 1.05 and run["open"]["follow"] == "margin"
 
 
 def test_webull_stop_stops_one_entry_and_answers_in_plain_words(tmp_path, monkeypatch, world):
@@ -437,7 +464,7 @@ def test_a_trade_is_held_past_350_and_overnight_in_the_sim_and_in_webull(tmp_pat
             world.work()                                            # the buy goes out
             world.fake.fill(MARGIN_ID, "BUY", 3, 1.10)
             world.work()                                            # Webull filled 3
-            world.trader.tick()                                     # the sim buys at the ask 1.10
+            world.trader.tick()                                     # the sim follows Webull's fill
             world.now = world.now.replace(hour=15, minute=50, second=5)
             world.work()
             world.trader.tick()
@@ -452,4 +479,66 @@ def test_a_trade_is_held_past_350_and_overnight_in_the_sim_and_in_webull(tmp_pat
     assert leg["status"] == "open" and leg["held"] == 3 and leg["sellAll"] is False
     assert view["unsold"] == [] and view["history"] == []
     run = next(r for r in sim["runs"] if r["id"] == "NVDA-CALL")
-    assert run["open"]["held"] == 3 and run["note"] == ticker_trader.HELD_NOTE
+    assert run["open"]["held"] == 3 and run["open"]["entry"] == 1.1 and not run.get("trades")
+    assert run["note"] == "In a trade: 3 of 3 held in Webull Margin."
+
+
+def test_the_sim_does_nothing_until_webull_sells_then_shows_webulls_numbers(tmp_path, monkeypatch, world):
+    """2026-12-03 Ganesh: "If Webull didn't sell off don't do anything. Sync up with Webull"."""
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, out = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+            world.quotes[CALL] = {"bid": 1.0, "ask": 1.05}         # under his limit: the old sim bought here
+            world.trader.tick()
+            _, before = api.get(ROUTE + "/webull", headers=ADMIN)
+            world.work()                                            # the buy goes out
+            world.fake.fill(MARGIN_ID, "BUY", 3, 1.02)
+            world.work()
+            world.trader.tick()
+            world.quotes["NVDA"] = {"last": 90.0}                   # through the 95 stock stop
+            world.quotes[CALL] = {"bid": 0.50, "ask": 0.55}
+            world.work()                                            # Webull's sale goes out...
+            for _ in range(3):
+                world.trader.tick()
+            _, unsold = api.get(ROUTE, headers=ADMIN)               # ...but has not filled: the sim still holds
+            world.fake.fill(MARGIN_ID, "SELL", 3, 0.50)
+            world.work()
+            world.trader.tick()
+            _, view = api.get(ROUTE + "/webull", headers=ADMIN)
+            _, sim = api.get(ROUTE, headers=ADMIN)
+    entry_id = out["run"]["chart"]["entryId"]
+    assert out["run"]["status"] == "waiting" and out["run"]["note"] == "Waiting for Webull to take the buy."
+    assert next(l for l in before["legs"] if l["entryId"] == entry_id)["sim"]["status"] == "waiting"
+    held = next(r for r in unsold["runs"] if r["id"] == "NVDA-CALL")
+    assert held["open"]["held"] == 3 and held["open"]["entry"] == 1.02 and not held.get("trades")
+    leg = next(l for l in view["legs"] if l["entryId"] == entry_id)
+    assert leg["pl"] == -156.0 and leg["sim"] == {"status": "closed", "qty": 3, "entry": 1.02, "pl": -156.0, "follows": "Margin"}
+    run = next(r for r in sim["runs"] if r["id"] == "NVDA-CALL")
+    assert run["open"] is None and run["trades"][-1]["reason"].startswith("Webull Margin sold 3 at $0.50.")
+    assert not any("sold 3 at" in e["text"] for e in leg["events"] if e["text"].startswith("Stock stop"))
+
+
+def test_the_webull_view_shows_target_stops_and_how_each_trade_ended(tmp_path, monkeypatch, world):
+    # 2026-12-03 "Just show here 1. Targets and stop loss ... 2. Journal, we know how much target hit or stop loss
+    # hit, BE or order cancelled."
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, out = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+            world.work()
+            world.fake.fill(MARGIN_ID, "BUY", 3, 1.10)
+            world.work()
+            _, live = api.get(ROUTE + "/webull", headers=ADMIN)
+            world.quotes["NVDA"] = {"last": 94.0}                  # through his 95.00 stock stop
+            world.work()
+            world.fake.fill(MARGIN_ID, "SELL", 3, 1.00)
+            world.work()
+            _, done = api.get(ROUTE + "/webull", headers=ADMIN)
+    leg = live["legs"][0]
+    assert leg["levels"] == {"target": 2.2, "optionStop": 0.55, "stopStock": 95.0, "trailStop": None,
+                             "targetHit": False, "stopHit": None}
+    assert leg["outcome"] is None
+    row = next(h for h in done["history"] if h["entryId"] == out["run"]["chart"]["entryId"])
+    assert row["outcome"] == {"key": "stop", "label": "Stop loss", "detail": "Stock stop 95.00 reached"}
+    assert row["levels"]["stopHit"] == "stock"

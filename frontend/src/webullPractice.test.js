@@ -273,3 +273,21 @@ test("each trade row shows its P&L as a percent of what was paid, for Webull and
   assert.equal(none.plPct, "");
   assert.equal(none.sim, "Simulation: +$5.00");
 });
+
+// 2026-12-03 his "Just show here 1. Targets and stop loss and add in journal also target hitted or stop loss hitted".
+test("a Webull trade row shows its target and stops, and marks the one that was hit", () => {
+  const live = { ...VIEW.legs[0], status: "open", paid: 1.0,
+    levels: { target: 2.0, optionStop: 0.5, stopStock: 100, trailStop: null, targetHit: false, stopHit: null }, outcome: null };
+  assert.deepEqual(legRows({ legs: [live] })[0].levels, [
+    { text: "Target $2.00 (+100%)", cls: "" }, { text: "Option stop $0.50 (−50%)", cls: "" }, { text: "Stock stop 100.00", cls: "" }]);
+  const ran = { ...live, levels: { ...live.levels, targetHit: true, trailStop: 1.0 } };
+  assert.deepEqual(legRows({ legs: [ran] })[0].levels, [
+    { text: "Target $2.00 hit", cls: "is-hit" }, { text: "Trailing stop $1.00", cls: "" }, { text: "Option stop $0.50 (−50%)", cls: "" },
+    { text: "Stock stop 100.00", cls: "" }]);
+  const stopped = { ...live, status: "closed", levels: { ...live.levels, stopHit: "stock" },
+    outcome: { key: "stop", label: "Stop loss", detail: "Stock stop 100.00 reached" } };
+  const row = legRows({ legs: [stopped] })[0];
+  assert.deepEqual(row.levels.at(-1), { text: "Stock stop 100.00 hit", cls: "is-stop-hit" });
+  assert.deepEqual([row.outcome, row.outcomeKey, row.outcomeDetail], ["Stop loss", "stop", "Stock stop 100.00 reached"]);
+  assert.deepEqual(legRows({ legs: [{ ...VIEW.legs[0], levels: null }] })[0].levels, []);   // nothing bought yet
+});

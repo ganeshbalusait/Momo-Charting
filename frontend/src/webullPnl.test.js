@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, pnlDayTrades, pnlWeekTrades, pnlPickPeriod, holdMinutes, pnlTradeDays, rangeStart, shiftMonth,
+  pnlOutcomes,
 } from "./webullPnl.js";
 
 const day = (d, pl, byTicker, byClass = { options: pl }, fees = 0.3) => ({ day: d, pl, fees, byTicker, byClass });
@@ -257,4 +258,56 @@ test("a picked week lists its trades with the week's total", () => {
   assert.deepEqual([w.label, w.total, w.tone, w.count], ["Week of Nov 23", "−$199.14", "is-down", 3]);
   assert.deepEqual(w.rows.map((r) => r.title), ["SPY · Call", "AAPL · Put", "NVDA · Put"], "newest day first");
   assert.equal(pnlWeekTrades(ACCT, "2026-11-16", "2026-11"), null, "no trades that week");
+});
+
+// 2026-12-03 his "Journal, we know how much target hit or stop loss hit, BE or order cancelled. All the details needed".
+const OUT = (key, label, detail) => ({ key, label, detail });
+const HISTORY = [
+  { entryId: "e5", account: "margin", ticker: "CSCO", side: "PUT", strike: 104, day: "2026-12-03", endedOn: "2026-12-03", status: "closed", pl: -63,
+    outcome: OUT("stop", "Stop loss", "Option stop: the bid fell 50% from the $0.28 paid") },
+  { entryId: "e4", account: "margin", ticker: "UAL", side: "CALL", strike: 111, day: "2026-12-03", endedOn: "2026-12-03", status: "cancelled", pl: null,
+    outcome: OUT("cancelled", "Cancelled", "Not filled by 3:50 PM") },
+  { entryId: "e3", account: "margin", ticker: "AMD", side: "CALL", strike: 492.5, day: "2026-12-02", endedOn: "2026-12-02", status: "closed", pl: 140,
+    outcome: OUT("target", "Target hit", "+100% target $5.90 hit: sold 2; the other 1 trailed") },
+  { entryId: "e2", account: "margin", ticker: "MSTR", side: "CALL", strike: 91, day: "2026-12-02", endedOn: "2026-12-02", status: "closed", pl: 1,
+    outcome: OUT("be", "Break-even", "Closed within 1% of what was paid") },
+  { entryId: "e1", account: "cash", ticker: "NVDA", side: "CALL", strike: 155, day: "2026-12-02", endedOn: "2026-12-02", status: "closed", pl: -99,
+    outcome: OUT("stop", "Stop loss", "Stock stop 149.78 hit") },
+];
+
+test("how the app's Webull trades ended: target, stop loss, break-even, cancelled, counted for the account and range", () => {
+  const out = pnlOutcomes(HISTORY, "margin", "5D", "2026-12-03");
+  assert.deepEqual(out.counts.map((c) => [c.label, c.count]), [["Target hit", 1], ["Stop loss", 1], ["Break-even", 1], ["Cancelled", 1]]);
+  assert.equal(out.total, 4);
+  assert.deepEqual(out.rows.map((r) => [r.title, r.outcome, r.money]), [
+    ["CSCO 104 Put", "Stop loss", "−$63.00"], ["UAL 111 Call", "Cancelled", ""], ["AMD 492.5 Call", "Target hit", "+$140.00"],
+    ["MSTR 91 Call", "Break-even", "+$1.00"]]);
+  assert.equal(out.rows[0].detail, "Option stop: the bid fell 50% from the $0.28 paid");
+  assert.equal(out.rows[0].when, "Dec 3");
+  // A picked calendar day narrows it; another account has its own; nothing in range still shows the four zeros.
+  const day = pnlOutcomes(HISTORY, "margin", "5D", "2026-12-03", { from: "2026-12-02", to: "2026-12-02", label: "Tue, Dec 2" });
+  assert.deepEqual(day.rows.map((r) => r.title), ["AMD 492.5 Call", "MSTR 91 Call"]);
+  assert.deepEqual(pnlOutcomes(HISTORY, "cash", "5D", "2026-12-03").counts.map((c) => c.count), [0, 1, 0, 0]);
+  const none = pnlOutcomes([], "margin", "5D", "2026-12-03");
+  assert.deepEqual(none.counts.map((c) => c.count), [0, 0, 0, 0]) ;
+  assert.equal(none.total, 0);
+  // Other endings show only when they happened.
+  const you = pnlOutcomes([{ ...HISTORY[0], outcome: OUT("you", "Stopped by you", "Stop pressed in the app") }], "margin", "1D", "2026-12-03");
+  assert.deepEqual(you.counts.map((c) => c.label), ["Target hit", "Stop loss", "Break-even", "Cancelled", "Stopped by you"]);
+});
+
+test("a journal trade the app made says how it ended; his own Webull trade says so", () => {
+  const acct = { days: [{ day: "2026-12-03", pl: -63 }], trades: [
+    { contract: "CSCO261204P00104000", ticker: "CSCO", kind: "PUT", strike: 104, expiry: "2026-12-04", qty: 3, paid: 0.28, sold: 0.07, pl: -63, pct: -75,
+      fees: 0, openedAt: "2026-12-03T09:54:07-05:00", closedAt: "2026-12-03T09:54:28-05:00", day: "2026-12-03", how: "Sold",
+      outcome: OUT("stop", "Stop loss", "Option stop: the bid fell 50% from the $0.28 paid") },
+    { contract: "GOOGL261130C00287500", ticker: "GOOGL", kind: "CALL", strike: 287.5, expiry: "2026-11-30", qty: 3, paid: 0.35, sold: 2.45, pl: 629.7, pct: 599.7,
+      fees: 0.3, openedAt: "2026-12-03T09:43:55-05:00", closedAt: "2026-12-03T13:51:17-05:00", day: "2026-12-03", how: "Sold", outcome: null },
+  ] };
+  const [day] = pnlTradeDays(acct, "5D", "2026-12-03");
+  assert.equal(day.rows[0].outcome, "Stop loss");
+  assert.equal(day.rows[0].outcomeKey, "stop");
+  assert.equal(day.rows[0].exit, "Option stop: the bid fell 50% from the $0.28 paid");
+  assert.equal(day.rows[1].outcome, "Your own Webull trade");
+  assert.equal(day.rows[1].outcomeKey, "manual");
 });

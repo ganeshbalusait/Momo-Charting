@@ -579,3 +579,23 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
     });
   });
 }
+
+// 2026-12-03 Ganesh: "If Webull didn't sell off don't do anything. Sync up with Webull". A chart Entry sent to Webull
+// shows Webull's own fill and says it follows Webull; the rules say nothing is sold here unless Webull sold.
+const FOLLOWED = { ...NVDA, note: "In a trade: 3 of 3 held in Webull Margin.", noteAt: "2026-11-13T10:42:00-05:00" };
+for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
+  e2eTest(`${name}: a chart trade sent to Webull says it follows Webull`, async () => {
+    const server = fakeServer([FOLLOWED]);
+    await withApp({ view: "Bot", viewport, storage: OPEN_ON_IT, fakeReads: server.fakeReads, fakeWrites: server.fakeWrites }, async (app) => {
+      const panel = app.page.locator(PANEL);
+      await panel.locator(".tt-rules", { hasText: "If Webull did not sell, nothing is sold here." }).waitFor({ timeout: 60_000 });
+      await panel.locator("[data-testid='tt-row']").first().click();
+      const run = panel.locator("[data-testid='tt-run']");
+      await run.waitFor();
+      assert.match(await run.locator("[data-testid='tt-note']").textContent(), /^In a trade: 3 of 3 held in Webull Margin\./);
+      assert.equal(await overflowsSideways(app.page), false);
+      assert.deepEqual(app.writes, []);
+      assert.deepEqual(app.pageErrors, []);
+    });
+  });
+}
