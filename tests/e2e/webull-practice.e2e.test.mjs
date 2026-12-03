@@ -152,6 +152,16 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.ok(closedRow.includes("Closed in Webull"), closedRow);
       assert.ok(closedRow.includes("Simulation: +$220.00"), closedRow);
       assert.ok((await text(legs.nth(0))).includes("Simulation: +$66.00"));
+      // 2026-12-03 "Add percentage also": Webull's P&L and the simulation's, each as a % of what was paid.
+      assert.equal(await text(legs.nth(0).locator(tid("wb-leg-pct"))), "+6.2%");
+      assert.equal(await text(legs.nth(1).locator(tid("wb-leg-pct"))), "−6.0%");
+      assert.equal(await text(legs.nth(0).locator(tid("wb-leg-sim"))), "Simulation: +$66.00 · +18.3%");
+      assert.equal(await text(legs.nth(1).locator(tid("wb-leg-sim"))), "Simulation: +$220.00 · +107.3%");
+      for (const i of [0, 1]) {
+        const box = await legs.nth(i).locator(tid("wb-leg-sim")).boundingBox();
+        const row = await legs.nth(i).boundingBox();
+        assert.ok(box && row && box.x >= row.x - 1 && box.x + box.width <= row.x + row.width + 1, "the simulation line fits in its row");
+      }
 
       // Today's orders, Margin's only: his own Webull order carries the pill; the open sell shows once.
       assert.equal(await section.locator(tid("wb-order")).count(), 3);

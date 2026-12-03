@@ -130,7 +130,7 @@ test("trades from the app: Webull's result with the simulation under it", () => 
   assert.equal(open.sold, "1 sold");
   assert.equal(open.pl, "+$22.00");
   assert.equal(open.tone, "is-up");
-  assert.equal(open.sim, "Simulation: +$66.00");
+  assert.equal(open.sim, "Simulation: +$66.00 · +18.3%");
   assert.equal(cancelled.status, "Cancelled in Webull");
   assert.equal(cancelled.sim, "Simulation: not bought");
   assert.equal(cancelled.pl, "");
@@ -138,7 +138,7 @@ test("trades from the app: Webull's result with the simulation under it", () => 
   assert.equal(closed.status, "Closed in Webull");
   assert.equal(closed.pl, "−$12.00");
   assert.equal(closed.tone, "is-down");
-  assert.equal(closed.sim, "Simulation: +$220.00");
+  assert.equal(closed.sim, "Simulation: +$220.00 · +107.3%");
   assert.equal(legRows({ legs: [{ ...VIEW.legs[0], status: "open" }] })[0].status, "Open");
   assert.equal(legRows({ legs: [{ ...VIEW.legs[0], status: "closed", closeReason: "Exit rule" }] })[0].status, "Exit rule");
   assert.equal(legRows({ legs: [{ ...VIEW.legs[0], status: "closed", closeReason: null }] })[0].status, "Closed");
@@ -250,4 +250,26 @@ test("only the chosen account shows; Both and Off show both; a live trade keeps 
   assert.deepEqual(keys(tradeCards([cash, margin], "margin", { unsold: [{ account: "cash", held: 1 }] })), ["margin:target", "cash:-"]);
   assert.deepEqual([...shownAccounts([cash, margin], "margin", live)].sort(), ["cash", "margin"]);
   assert.deepEqual([...shownAccounts([cash, margin], "margin", {})], ["margin"]);
+});
+
+test("each trade row shows its P&L as a percent of what was paid, for Webull and for the simulation (2026-12-03 'Add percentage also')", () => {
+  const [open, cancelled, closed] = legRows(VIEW);
+  assert.equal(open.plPct, "+6.2%");                       // +$22 on 3 x $1.18 = $354
+  assert.equal(open.sim, "Simulation: +$66.00 · +18.3%");  // +$66 on 3 x $1.20 = $360
+  assert.equal(cancelled.plPct, "");
+  assert.equal(cancelled.sim, "Simulation: not bought");
+  assert.equal(closed.plPct, "−6.0%");
+  assert.equal(closed.sim, "Simulation: +$220.00 · +107.3%");
+  // His screenshot: NVDA paid $0.34 x 3, −$99 in Webull, −$51 in the simulation; ANT paid $2.30 x 1, +$70.
+  const nvda = { ...VIEW.legs[2], paid: 0.34, filled: 3, pl: -99, sim: { status: "closed", qty: 3, entry: 0.34, pl: -51 } };
+  const ant = { ...VIEW.legs[2], paid: 2.3, filled: 1, pl: 70, sim: { status: "closed", qty: 1, entry: 2.25, pl: -125 } };
+  const [n, a] = legRows({ legs: [nvda, ant] });
+  assert.equal(n.plPct, "−97.1%");
+  assert.equal(n.sim, "Simulation: −$51.00 · −50.0%");
+  assert.equal(a.plPct, "+30.4%");
+  assert.equal(a.sim, "Simulation: −$125.00 · −55.6%");
+  // Nothing to divide by: no percent, never "NaN%" or "Infinity%".
+  const none = legRows({ legs: [{ ...VIEW.legs[2], paid: null, filled: 0, pl: 5, sim: { status: "closed", qty: 0, entry: 2, pl: 5 } }] })[0];
+  assert.equal(none.plPct, "");
+  assert.equal(none.sim, "Simulation: +$5.00");
 });

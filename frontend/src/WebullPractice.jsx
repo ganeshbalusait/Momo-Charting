@@ -234,7 +234,10 @@ export default function WebullPractice() {
                 </span>
                 <span className="bh-row-r">
                   {l.pl ? <b className={"bh-num " + l.tone}>{l.pl}</b> : null}
-                  <span className="bh-row-s bh-num" data-testid="wb-leg-sim">{l.sim}</span>
+                  {l.plPct ? <span className={"bh-row-s bh-num " + l.tone} data-testid="wb-leg-pct">{l.plPct}</span> : null}
+                  <span className="bh-row-s bh-num" data-testid="wb-leg-sim">{l.sim.includes(": ")
+                    ? <>{l.sim.slice(0, l.sim.indexOf(": ") + 1)} <span className="wb-nowrap">{l.sim.slice(l.sim.indexOf(": ") + 2)}</span></>
+                    : l.sim}</span>
                   {l.canStop ? (
                     <button type="button" className="wb-stop" data-testid="wb-leg-stop" disabled={!!stopping.id}
                       aria-label={"Stop " + l.title} onClick={() => stop(l.entryId)}>{stopping.id === l.entryId ? "Stopping…" : l.stopLabel}</button>

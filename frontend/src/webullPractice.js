@@ -217,9 +217,21 @@ export function stopFailText(status, body) {
   return "Stop did not reach the app. Try again.";
 }
 
+/** A trade's P&L as a percent of what it cost (price x contracts x 100), one decimal: "+30.4%", "" when unknown.
+ * (2026-12-03 his "Add percentage also" on Today's trades.) */
+export function tradePct(pl, price, qty) {
+  const p = num(pl), cost = (num(price) ?? 0) * (num(qty) ?? 0) * 100;
+  if (p === null || !(cost > 0)) return "";
+  const pct = (p / cost) * 100, tenths = Math.round(pct * 10);
+  return (tenths > 0 ? "+" : tenths < 0 ? "−" : "") + Math.abs(pct).toFixed(1) + "%";
+}
+
 function simText(sim) {
   if (!sim || typeof sim !== "object") return "Simulation: not bought";
-  if (num(sim.pl) !== null) return `Simulation: ${webullSigned(sim.pl)}`;
+  if (num(sim.pl) !== null) {
+    const pct = tradePct(sim.pl, sim.entry, sim.qty);
+    return `Simulation: ${webullSigned(sim.pl)}${pct ? ` · ${pct}` : ""}`;   // the amount and its % stay on one line
+  }
   if (num(sim.entry) !== null) return `Simulation: ${num(sim.qty) ?? ""} bought at ${webullMoney(sim.entry)}`.replace(/: +b/, ": b");
   return "Simulation: not bought";
 }
@@ -240,6 +252,7 @@ export function legRows(view) {
     held: `${num(leg.held) ?? 0} held`,
     sold: `${num(leg.sold) ?? 0} sold`,
     pl: num(leg.pl) === null ? "" : webullSigned(leg.pl),
+    plPct: tradePct(leg.pl, leg.paid, leg.filled),
     tone: tone(leg.pl),
     status: legStatus(leg),
     sim: simText(leg.sim),
