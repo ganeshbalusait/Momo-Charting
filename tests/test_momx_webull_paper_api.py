@@ -425,3 +425,31 @@ def test_a_picked_calendar_day_or_week_filters_the_journal_tables(tmp_path, monk
     assert out["dec2"] == {"tickers": [], "symbols": []}, "no GOOGL on a picked Dec 2"
     assert out["week"]["tickers"] == ["GOOGL"] and out["week"]["list"]["total"] == "+$629.70"
     assert out["none"] == {"tickers": ["GOOGL"], "symbols": ["GOOGL"]}
+
+
+def test_a_trade_is_held_past_350_and_overnight_in_the_sim_and_in_webull(tmp_path, monkeypatch, world):
+    """2026-12-03 Ganesh: "Don't sell off 3:50 pm. It should be 1. Target hit 2. Stop loss 3. Option expires"."""
+    world.now = datetime(2026, 11, 17, 10, 0, 0, tzinfo=ticker_trader.ET)    # a Tuesday; expires Friday 11-20
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, out = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+            world.work()                                            # the buy goes out
+            world.fake.fill(MARGIN_ID, "BUY", 3, 1.10)
+            world.work()                                            # Webull filled 3
+            world.trader.tick()                                     # the sim buys at the ask 1.10
+            world.now = world.now.replace(hour=15, minute=50, second=5)
+            world.work()
+            world.trader.tick()
+            world.now = world.now.replace(hour=16, minute=5, second=0)
+            world.work()
+            world.trader.tick()
+            status, view = api.get(ROUTE + "/webull", headers=ADMIN)
+            _, sim = api.get(ROUTE, headers=ADMIN)
+    entry_id = out["run"]["chart"]["entryId"]
+    assert status == 200 and [o["side"] for o in world.places(MARGIN_ID)] == ["BUY"]     # no sell sent
+    leg = next(l for l in view["legs"] if l["entryId"] == entry_id)
+    assert leg["status"] == "open" and leg["held"] == 3 and leg["sellAll"] is False
+    assert view["unsold"] == [] and view["history"] == []
+    run = next(r for r in sim["runs"] if r["id"] == "NVDA-CALL")
+    assert run["open"]["held"] == 3 and run["note"] == ticker_trader.HELD_NOTE

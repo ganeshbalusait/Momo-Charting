@@ -556,3 +556,26 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
     });
   }, { timeout: 240_000 });
 }
+
+// 2026-12-03 Ganesh: "Don't sell off 3:50 pm. It should be 1. Target hit 2. Stop loss 3. Option expires". After the
+// close an open trade is still "In a trade" with the overnight note, and the rules say what sells it.
+const HELD_NOTE = "Market closed: held overnight. The target and stops are checked again from 9:30.";
+const HELD = { ...NVDA, note: HELD_NOTE, noteAt: "2026-11-13T16:05:00-05:00" };
+for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
+  e2eTest(`${name}: after the close an open trade is held overnight, not sold at 3:50`, async () => {
+    const server = fakeServer([HELD]);
+    await withApp({ view: "Bot", viewport, storage: OPEN_ON_IT, fakeReads: server.fakeReads, fakeWrites: server.fakeWrites }, async (app) => {
+      const panel = app.page.locator(PANEL);
+      await panel.locator(".tt-rules", { hasText: "held overnight until a target, a stop or its expiry day" }).waitFor({ timeout: 60_000 });
+      assert.doesNotMatch(await panel.locator(".tt-rules").textContent(), /Everything is closed at 3:50/);
+      await panel.locator("[data-testid='tt-row']").first().click();
+      const run = panel.locator("[data-testid='tt-run']");
+      await run.waitFor();
+      assert.match(await run.locator("[data-testid='tt-note']").textContent(), /^Market closed: held overnight\. The target and stops are checked again from 9:30\./);
+      assert.match((await run.locator("[data-testid='tt-status']").textContent()).trim(), /^In a trade/);
+      assert.equal(await overflowsSideways(app.page), false);
+      assert.deepEqual(app.writes, []);
+      assert.deepEqual(app.pageErrors, []);
+    });
+  });
+}

@@ -460,7 +460,9 @@ class SandboxClient:
 # ==== the engine ==================================================================================
 # Sends the chart Entry's LIMIT buy to the chosen practice account(s), follows Webull (his own cancels
 # and closes in Webull's app included), runs his exit rule per account on that account's own fill,
-# chases unfilled sells, sells everything at 15:50 and warns at 15:58. One thread calls work(); the
+# chases unfilled sells and warns at 15:58. From 15:50 the rest of an open buy is cancelled; what is held
+# is kept overnight (2026-12-03 Ganesh: "Don't sell off 3:50 pm. It should be 1. Target hit 2. Stop loss
+# 3. Option expires") and sold at 15:50 only on its expiry day, before Webull exercises it into shares. One thread calls work(); the
 # routes call open_trade / stop_entry / set_mode / view, which never touch the network. Network calls
 # happen outside the lock; the lock only guards the saved state.
 
@@ -611,6 +613,12 @@ def _et_day(ts: Any) -> str:
 
 def _strike_text(strike: Any) -> str:
     return f"{float(strike):g}"
+
+
+def _expiry_due(leg: Mapping, day: str) -> bool:
+    """The contract expires on this ET day (YYYY-MM-DD) or already has: what is held is sold from 15:50."""
+    expiry = "".join(ch for ch in str(leg.get("expiry") or "") if ch.isdigit())[:8]
+    return len(expiry) == 8 and expiry <= day.replace("-", "")
 
 
 def _unsold_text(leg: Mapping) -> str:
@@ -862,8 +870,9 @@ class WebullPaper:
         return self._refreshed_at is None or ts - self._refreshed_at >= every - 0.5
 
     def _rules(self, now: datetime) -> None:
-        """A buy never sent by the end of its day is dropped. Once per leg: Stop pressed, or 15:50 reached
-        -> sell everything held, cancel the open buy."""
+        """A buy never sent by the end of its day is dropped. Once per leg: Stop pressed, 15:50 with nothing
+        bought, or 15:50 on the contract's expiry day -> sell everything held, cancel the open buy. Any other
+        day at 15:50 only the rest of the open buy is cancelled (_decide); what is held is kept overnight."""
         today = now.date().isoformat()
         for leg in self._legs:
             if not _active(leg):
@@ -881,9 +890,12 @@ class WebullPaper:
                 continue
             if leg["stopAsked"]:
                 reason = "Stopped in the app"
-            elif now.time() >= SELL_OFF_AT:
-                reason = "3:50 PM sell-off" if leg["filled"] > 0 else "Not filled by 3:50 PM"
-                self._event(leg, "3:50 PM: selling what is held and cancelling any open buy.", now)
+            elif now.time() >= SELL_OFF_AT and leg["filled"] <= 0:
+                reason = "Not filled by 3:50 PM"
+                self._event(leg, "3:50 PM: nothing bought, cancelling the buy.", now)
+            elif now.time() >= SELL_OFF_AT and _expiry_due(leg, today):
+                reason = "Expiry day, 3:50 PM"
+                self._event(leg, "3:50 PM on its expiry day: selling what is held and cancelling any open buy.", now)
             else:
                 continue
             leg["sellAll"], leg["keep"], leg["reason"] = True, 0, reason
@@ -1017,7 +1029,7 @@ class WebullPaper:
             return []
         day, ts, alerts = now.date().isoformat(), now.timestamp(), []
         for leg in self._legs:
-            if not (_active(leg) and (_held(leg) > 0 or _unconfirmed_leg(leg))) or leg.get("alerted") == day:
+            if not (_active(leg) and ((_held(leg) > 0 and _expiry_due(leg, day)) or _unconfirmed_leg(leg)))                     or leg.get("alerted") == day:
                 continue
             if ts - float(leg.get("alertTriedAt") or 0) < ALERT_RETRY_SECONDS:
                 continue
@@ -1681,7 +1693,8 @@ class WebullPaper:
                 price = self._fallback_price(leg, ts)
 
         buy = leg["buy"]
-        if not _done(buy) and not buy["cancelAsked"] and (due > 0 or leg["sellAll"] or leg["webullClosed"]):
+        buy_over = now.time() >= SELL_OFF_AT          # buys end at 15:50; what is held is kept
+        if not _done(buy) and not buy["cancelAsked"] and (due > 0 or leg["sellAll"] or leg["webullClosed"] or buy_over):
             if buy["status"] == "SENDING" and not buy.get("sentAt") and not buy.get("recheck"):
                 buy["status"], buy["cancelAsked"] = "CANCELLED", True      # never sent: nothing to ask Webull
             elif buy["status"] != "SENDING" and can_send:
@@ -1811,7 +1824,8 @@ class WebullPaper:
             unsold = [{"entryId": l["entryId"], "account": l["account"], "name": l["name"], "ticker": l["ticker"],
                        "contract": l["contract"], "held": _held(l), "text": _unsold_text(l),
                        "stuck": bool(l.get("stuck"))}
-                      for l in self._legs if _active(l) and ((_held(l) > 0 and (late or l.get("stuck")))
+                      for l in self._legs if _active(l) and ((_held(l) > 0 and ((late and _expiry_due(l, today))
+                                                                                 or l.get("stuck")))
                                                              or (late and _unconfirmed_leg(l)))]
             return {"mode": mode, "keysSet": keys_set,
                     "asOf": datetime.fromtimestamp(self._refreshed_at, ET).isoformat(timespec="seconds")

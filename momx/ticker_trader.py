@@ -42,7 +42,11 @@ stop where the option is down 50%, and T1 / T2 / T3.
              would sell it at a loss with no price move at all.
     targets  one contract at each (2 contracts: T1 and T2; 1 contract: T2);
              the stop moves to break-even after T1 and to T1 after T2
-    close    everything left is sold at 15:50 ET
+    hold     (2026-12-03 Ganesh: "Don't sell off 3:50 pm. It should be 1. Target hit 2. Stop loss
+             3. Option expires") nothing is sold at 15:50: an open trade is held overnight and the
+             targets and stops are checked again from the 9:30 open. Only on the contract's own
+             expiry day is what is left sold at 15:50 (Webull would turn an in-the-money option
+             left at the close into 100 shares a contract, which the account cannot carry).
     expiry   a contract past its expiry with no quote is closed at $0.00
              ("Expired worthless"), or at its intrinsic value when in the money
     re-entry never by itself: "Trade again" starts the next one
@@ -108,6 +112,8 @@ END_MINUTE = 16 * 60
 STATE_FILE = "state.json"
 TICKER_RE = re.compile(r"^[A-Z.]{1,6}$")
 CLOSED_NOTE = "Market closed: buys at the 9:30 open"
+HELD_NOTE = "Market closed: held overnight. The target and stops are checked again from 9:30."
+EXPIRY_SALE = "Expiry day, 3:50 PM"
 #: Chart Entry runs (2026-12-01): his contract count, and the rest of an OCC symbol after the ticker.
 MIN_CHART_QTY, MAX_CHART_QTY = 1, 20
 OCC_RE = re.compile(r"^\s*\d{6}([CP])\d{8}$")
@@ -262,6 +268,12 @@ def _stock_price(quote: Any) -> float | None:
         return last
     bid, ask = _pos(quote.get("bid")), _pos(quote.get("ask"))
     return (bid + ask) / 2 if bid and ask else None
+
+
+def expiry_day(trade: Mapping, now: datetime) -> bool:
+    """Today is the contract's expiry day (or later): what is left is sold from 15:50."""
+    day = str(trade.get("expiry") or "")[:10]
+    return len(day) == 10 and now.date().isoformat() >= day
 
 
 def buying_open(now: datetime) -> bool:
@@ -847,7 +859,7 @@ class TickerTrader:
                         if run.get("quoteDead"):
                             run["quoteDead"] = False        # the market is shut: no quote is expected, the note below says why
                             changed = True
-                        changed |= self._note(run, "Market closed: this trade is sold at the first fresh bid after the open", stamp)
+                        changed |= self._note(run, HELD_NOTE, stamp)
                 elif run.get("status") == "waiting":
                     chart = run.get("chart") if isinstance(run.get("chart"), Mapping) else None
                     if buying_open(now):
@@ -1072,10 +1084,10 @@ class TickerTrader:
             return self._note(run, text, stamp) or changed
 
         minute = now.hour * 60 + now.minute
-        # Sold in full whatever the stock does: his Stop button, the 15:50 close, a trade left from another day.
+        # Sold in full whatever the stock does: his Stop button, or 15:50 on the contract's expiry day. Any other
+        # day nothing is sold at 15:50: the trade is held overnight until a target, a stop or expiry (2026-12-03).
         full = ("Stopped by you" if run.get("stopping") else
-                "15:50 close" if minute >= CLOSE_OUT_MINUTE else
-                "Left open from an earlier day" if trade.get("day") != now.date().isoformat() else "")
+                EXPIRY_SALE if minute >= CLOSE_OUT_MINUTE and expiry_day(trade, now) else "")
         if full:
             if bid is None:
                 return no_bid(full)

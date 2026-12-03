@@ -2,6 +2,16 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-03T09:59:00-05:00",
+      "heading": "Trades are no longer sold at 3:50 PM: they are held until a target, the stop or the option's expiry",
+      "items": [
+        "Webull practice trades and the Simulation no longer sell everything at 3:50 PM. A trade you are in is held overnight, and from the 9:30 open the targets, the stock stop and the 50% option stop are checked again.",
+        "On the option's own expiry day, whatever is still held is sold at 3:50 PM (\"Expiry day, 3:50 PM\"), so Webull does not turn an in-the-money option into 100 shares a contract. A buy that has filled nothing by 3:50 PM is still cancelled, and the rest of a part-filled buy is cancelled at 3:50 PM while the part you bought is kept.",
+        "The red \"not sold yet\" warning at 3:58 PM now only comes for a trade on its expiry day. After the close a held trade reads \"Market closed: held overnight\".",
+        "Today's trades still follow the old 3:50 PM rule: the change starts after the app restarts after 4:00 PM."
+      ]
+    },
+    {
       "at": "2026-12-03T08:54:00-05:00",
       "heading": "Webull: pick a day or week on the P&L calendar to see just it; My Positions in its own box",
       "items": [

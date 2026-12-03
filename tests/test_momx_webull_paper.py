@@ -830,6 +830,66 @@ def test_unsold_at_358_alerts_once_and_shows_in_view(tmp_path):
     assert unsold[0]["text"] == "NVDA 104 Call: 3 left in Margin. Check Webull."
 
 
+def before_expiry(tmp_path, day):
+    """The engine on an earlier ET day (SPEC's contract expires 2026-11-20)."""
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    clock.now = datetime(2026, 11, day, 10, 0, tzinfo=ET)
+    return eng, fake, clock, quotes, alerts
+
+
+def test_a_held_trade_is_not_sold_at_350_before_its_expiry_day(tmp_path):
+    # 2026-12-03 Ganesh: "Don't sell off 3:50 pm. It should be 1. Target hit 2. Stop loss 3. Option expires".
+    eng, fake, clock, quotes, alerts = before_expiry(tmp_path, 17)     # a Tuesday; expires Friday
+    eng.open_trade(SPEC)
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+    tick(eng, clock)
+    quotes.bid = 1.20
+    clock.at(15, 50)
+    eng.work()
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert fake.placed(MARGIN_ID, "SELL") == [] and leg["sellAll"] is False and leg["held"] == 3
+    assert "3:50 PM sell-off" not in (leg.get("reason") or "")
+    clock.at(15, 58)
+    eng.work()
+    tick(eng, clock)
+    assert alerts == [] and eng.view()["unsold"] == []    # held on purpose: no "not sold yet" warning
+    clock.now = datetime(2026, 11, 18, 9, 30, 5, tzinfo=ET)  # next morning: the stop is checked again
+    quotes.stock = 99.0
+    eng.work()
+    assert [o["quantity"] for o in fake.placed(MARGIN_ID, "SELL")] == ["3"]
+
+
+def test_at_350_the_rest_of_an_open_buy_is_cancelled_but_what_is_held_is_kept(tmp_path):
+    eng, fake, clock, quotes, alerts = before_expiry(tmp_path, 17)
+    eng.open_trade(SPEC)
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 1, 1.00)                 # 1 of 3 bought
+    tick(eng, clock)
+    quotes.bid = 1.20
+    clock.at(15, 50)
+    eng.work()
+    buy = fake.placed(MARGIN_ID, "BUY")[0]["client_order_id"]
+    assert ("cancel", MARGIN_ID, buy) in fake.calls and fake.placed(MARGIN_ID, "SELL") == []
+    leg = leg_of(eng)
+    assert leg["held"] == 1 and leg["sellAll"] is False and leg["buy"]["cancelAsked"] is True
+
+
+def test_on_its_expiry_day_what_is_held_is_sold_at_350(tmp_path):
+    eng, fake, clock, quotes, alerts = before_expiry(tmp_path, 20)     # expires today
+    eng.open_trade(SPEC)
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+    tick(eng, clock)
+    quotes.bid = 1.20
+    clock.at(15, 50)
+    eng.work()
+    leg = leg_of(eng)
+    assert [(o["quantity"], o["limit_price"]) for o in fake.placed(MARGIN_ID, "SELL")] == [("3", "1.20")]
+    assert leg["reason"] == "Expiry day, 3:50 PM" and leg["sellAll"] is True
+
+
 def test_a_failing_alert_never_breaks_the_loop(tmp_path):
     eng, fake, clock, quotes, alerts = bought(tmp_path)
 

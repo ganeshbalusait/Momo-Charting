@@ -213,15 +213,38 @@ def test_puts_are_the_mirror(world):
     assert run_of(trader, "NVDA-PUT")["open"] is None
 
 
-def test_everything_left_is_closed_at_1550(world):
-    trader = bought(world)
+def test_a_trade_is_not_sold_at_350_it_is_held_overnight_until_a_target_or_stop(world):
+    # 2026-12-03 Ganesh: "Don't sell off 3:50 pm. It should be 1. Target hit 2. Stop loss 3. Option expires".
+    trader = bought(world)                                    # expires 2026-11-20, bought 2026-11-13
     world.now = datetime(2026, 11, 13, 15, 49, 55, tzinfo=ET)
-    world.step(trader, 1)
-    assert run_of(trader)["open"] is not None
+    world.set(100.5, bid=1.2, ask=1.3)
+    world.step(trader, 10)
+    run = run_of(trader)
+    assert run["open"]["held"] == 3 and not run.get("trades")
+    world.now = datetime(2026, 11, 13, 16, 5, 0, tzinfo=ET)   # after the close: held, and the screen says so
+    world.step(trader)
+    run = run_of(trader)
+    assert run["open"]["held"] == 3 and run["note"] == ticker_trader.HELD_NOTE
+    assert "15:50" not in run["note"] and "sold at the first" not in run["note"]
+    world.now = datetime(2026, 11, 16, 9, 30, 0, tzinfo=ET)   # Monday's open: checked again, nothing hit
+    world.set(100.5, bid=1.2, ask=1.3)
+    world.step(trader)
+    assert run_of(trader)["open"]["held"] == 3
+    world.set(90.0, bid=0.4, ask=0.5)                         # the stock goes through the stop
+    world.step(trader)
+    run = run_of(trader)
+    trade = run["trades"][0]
+    assert run["open"] is None and trade["reason"].startswith("Stop: stock traded through")
+
+
+def test_on_its_expiry_day_whatever_is_left_is_sold_at_350(world):
+    # Webull turns an in-the-money option left at expiry into 100 shares a contract: sold first.
+    trader = bought(world)
+    world.now = datetime(2026, 11, 20, 15, 49, 55, tzinfo=ET)
     world.set(100.5, bid=1.2, ask=1.3)
     world.step(trader, 10)
     trade = run_of(trader)["trades"][0]
-    assert trade["reason"] == "15:50 close: sold 3 at the bid $1.20." and trade["pl"] == 30.0
+    assert trade["reason"] == "Expiry day, 3:50 PM: sold 3 at the bid $1.20." and trade["pl"] == 30.0
 
 
 def test_a_stale_quote_waits_and_never_invents_a_price(world):
@@ -496,14 +519,14 @@ def test_the_module_has_no_broker_code():
 
 # ---- 2026-11-13 review: a $0.00 bid, the expiry exit, the quote's own time, the lock ----
 
-def test_a_real_zero_bid_is_a_price_the_1550_close_books_the_loss(world):
+def test_a_real_zero_bid_is_a_price_the_expiry_day_sale_books_the_loss(world):
     trader = bought(world)
-    world.now = datetime(2026, 11, 13, 15, 50, 5, tzinfo=ET)
+    world.now = datetime(2026, 11, 20, 15, 50, 5, tzinfo=ET)  # its expiry day
     world.set(100.2, bid=0.0, ask=0.02)                       # worthless, but a real market
     world.step(trader)
     run = run_of(trader)
     trade = run["trades"][0]
-    assert run["open"] is None and trade["reason"] == "15:50 close: sold 3 at the bid $0.00."
+    assert run["open"] is None and trade["reason"] == "Expiry day, 3:50 PM: sold 3 at the bid $0.00."
     assert trade["pl"] == -330.0 and run["balance"] == 9670.0 and trade["sells"][0]["price"] == 0.0
 
 
@@ -1269,12 +1292,13 @@ def test_the_dead_quote_clock_starts_again_each_day(world):
     trader = bought(world)
     world.quotes.pop(CALL)
     world.now = datetime(2026, 11, 13, 15, 59, 0, tzinfo=ET)
-    world.step(trader)                                        # 15:50 close with no bid
-    assert run_of(trader)["note"].startswith("15:50 close: Waiting for a fresh quote on the 104 Call")
+    world.step(trader)                                        # no bid at 15:59: nothing is due, it is held
+    assert run_of(trader)["open"]["held"] == 3
     world.now = datetime(2026, 11, 16, 9, 30, 0, tzinfo=ET)   # Monday's open
     world.step(trader)
     run = run_of(trader)
-    assert run["quoteDead"] is False and run["note"].startswith("Left open from an earlier day: Waiting for")
+    assert run["quoteDead"] is False and run["open"]["held"] == 3
+    assert not run["note"].startswith("Left open from an earlier day")
 
 
 # ---- 2026-12-01: chart Entry runs (his exact contract, his limit price, his exit rule: momx/runner_exit.py) ----
@@ -1450,13 +1474,16 @@ def test_unfilled_chart_limit_goes_idle_at_350(world):
     assert run["note"] == "Your $1.10 limit was not reached by 3:50 PM."
 
 
-def test_chart_trade_still_sells_everything_at_350(world):
+def test_chart_trade_is_held_past_350_and_sold_at_350_on_its_expiry_day(world):
     trader = chart_bought(world)
     world.now = datetime(2026, 11, 13, 15, 49, 55, tzinfo=ET)
     world.set(100.5, bid=1.2, ask=1.3)
     world.step(trader, 10)
+    assert run_of(trader)["open"]["held"] == 3
+    world.now = datetime(2026, 11, 20, 15, 49, 55, tzinfo=ET)  # its expiry day
+    world.step(trader, 10)
     trade = run_of(trader)["trades"][0]
-    assert trade["reason"] == "15:50 close: sold 3 at the bid $1.20." and trade["pl"] == 30.0
+    assert trade["reason"] == "Expiry day, 3:50 PM: sold 3 at the bid $1.20." and trade["pl"] == 30.0
 
 
 def test_chart_trade_still_sells_everything_on_stop(world):

@@ -23,7 +23,7 @@ const RULES = [
   ["Targets", "T1, T2, T3 from the chart. One contract sold at each. Stop to break-even after T1, to T1 after T2."],
   ["Size", "3 contracts, fewer when 3 cost more than 10% of the account. A contract that costs more than 10% is still bought, one only, when the account can pay for it."],
   ["Account", "One account for every ticker. A buy takes its cost out of the cash; a sale puts the money back."],
-  ["Hours", "Buys the moment you tap Trade while the market is open. Everything is closed at 3:50 PM ET."],
+  ["Hours", "Buys the moment you tap Trade, 9:30 to 3:50 PM ET. Nothing is sold at 3:50: a trade is held overnight until a target, a stop or its expiry day, when what is left is sold at 3:50 PM."],
 ];
 
 function localStore() {
