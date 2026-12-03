@@ -72,10 +72,18 @@ CONTRACTS = 3
 MAX_TRADE_SHARE = 0.10
 #: The most tickers buying or holding at once. Finished and stopped tickers keep their history and do not count
 #: (2026-12-02: all 10 slots held finished trades, so his chart Entry popup refused a new NVDA Put).
-#: 25 since 2026-12-02 (his "Why 10 tickers trade? I want more"); each trade is still at most 10% of the
-#: account and never more than the cash left, so the cash, not this number, limits how many can be bought.
-MAX_RUNS = 25
-FULL_TEXT = f"The Ticker trader runs at most {MAX_RUNS} tickers at once. Stop one to add another."
+#: 1,000 since 2026-12-02 (10, then 25 for "I want more", then "Raise the limit to 1000"); each trade is still at
+#: most 10% of the account and never more than the cash left, so the cash, not this number, limits what is bought.
+MAX_RUNS = 1000
+#: Symbols per price call. The price server reads at most 400 per call (api_server /api/option-quotes); with up to
+#: MAX_RUNS tickers (two symbols each) the symbols go in batches, up to QUOTE_WORKERS read side by side. Batches are
+#: kept as large as the server allows so a full trader makes few calls (the data feed's request limit is shared).
+QUOTE_BATCH = 380
+QUOTE_WORKERS = 4
+
+
+def full_text() -> str:
+    return f"The Ticker trader runs at most {MAX_RUNS:,} tickers at once. Stop one to add another."
 #: A quote whose OWN time (quoteAt, the exchange's) is older than this is never used for a
 #: fill, the stop or a target. 60 s, not 15: outside the busiest names an option's quote
 #: changes less often than every 15 s.
@@ -510,7 +518,7 @@ class TickerTrader:
     def _room(self, run: Mapping | None) -> None:
         """Refuse a start that would make more than MAX_RUNS tickers buying or holding."""
         if (run is None or not self._busy(run)) and self._active() >= MAX_RUNS:
-            raise TraderError(409, FULL_TEXT)
+            raise TraderError(409, full_text())
 
     def _run(self, run_id: Any) -> dict:
         run = self._runs.get(str(run_id or ""))
@@ -651,11 +659,11 @@ class TickerTrader:
             return self._public(asked) if asked is not None else None
 
     # ---- read -----------------------------------------------------------
-    def _public(self, run: Mapping) -> dict:
+    def _public(self, run: Mapping, account: Mapping | None = None) -> dict:
         """One run for the screen. `balance` is the shared account's cash, `startBalance` its starting
-        size, `net` this ticker's own profit or loss so far."""
+        size, `net` this ticker's own profit or loss so far. `account`: worked out once by the caller for many runs."""
         out = json.loads(json.dumps(run))
-        account = self.account()
+        account = dict(account) if account is not None else self.account()
         out["startBalance"], out["balance"], out["account"] = account["startBalance"], account["cash"], account
         trades = out.get("trades") or []
         held = out.get("open") if isinstance(out.get("open"), Mapping) else {}
@@ -674,7 +682,8 @@ class TickerTrader:
     def snapshot(self) -> dict:
         with self._lock:
             now = self._clock()
-            return {"runs": [self._public(r) for r in self._runs.values()], "maxRuns": MAX_RUNS, "activeRuns": self._active(), "account": self.account(),
+            account = self.account()        # once, not once per ticker (16 s at 1,000 tickers, review 2026-12-02)
+            return {"runs": [self._public(r, account) for r in self._runs.values()], "maxRuns": MAX_RUNS, "activeRuns": self._active(), "account": account,
                     "startBalance": START_BALANCE, "minSize": MIN_SIZE, "maxSize": MAX_SIZE, "contracts": CONTRACTS, "maxTradeShare": MAX_TRADE_SHARE,
                     "quoteSeconds": QUOTE_SECONDS,
                     "marketOpen": session_open(now), "asOf": now.replace(microsecond=0).isoformat(),
@@ -760,6 +769,64 @@ class TickerTrader:
         trade = run.get("open")
         return ("open", trade.get("id")) if trade else ("waiting", run.get("armedAt"))
 
+    @staticmethod
+    def _batches(groups: list) -> list:
+        """Each run's symbols (its stock and its contract) stay in one batch, so one never comes without the other;
+        a symbol two runs share may be asked in both their batches."""
+        batches: list = []
+        current: list = []
+        for group in groups:
+            names = [n for n in dict.fromkeys(group) if n not in current]
+            if current and len(current) + len(names) > QUOTE_BATCH:
+                batches.append(current)
+                current, names = [], list(dict.fromkeys(group))
+            current += names
+        if current:
+            batches.append(current)
+        return batches
+
+    def _read_quotes(self, groups: list) -> dict:
+        """The prices for each run's symbols (`groups`), read in batches of up to QUOTE_BATCH, QUOTE_WORKERS at a
+        time. Each reply is judged by when IT came back (a batch read late in the tick is not old): one that fails,
+        is broken, or is older than REPLY_SECONDS adds nothing, and only the runs in it wait for the next tick."""
+        batches = self._batches(groups)
+
+        def one(batch: list) -> Mapping:
+            try:
+                doc = self._quotes_fetch(batch)
+                received = self._clock().timestamp()
+                if not isinstance(doc, Mapping) or not isinstance(doc.get("quotes"), Mapping):
+                    return {}
+                seen = _num(doc.get("asOf"))
+                fresh = seen is not None and -5 <= received - seen <= REPLY_SECONDS
+                return doc["quotes"] if fresh else {}
+            except Exception:  # noqa: BLE001 - no price from this batch this tick
+                return {}
+
+        if len(batches) <= 1:
+            return dict(one(batches[0])) if batches else {}
+        parts: list = [{}] * len(batches)
+        left = list(enumerate(batches))
+        guard = threading.Lock()
+
+        def work() -> None:
+            while True:
+                with guard:
+                    if not left:
+                        return
+                    i, batch = left.pop(0)
+                parts[i] = one(batch)
+
+        threads = [threading.Thread(target=work, daemon=True) for _ in range(min(QUOTE_WORKERS, len(batches)))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        out: dict = {}
+        for part in parts:
+            out.update(part)
+        return out
+
     def tick(self, now: datetime | None = None) -> None:
         # 1. Under the lock: what to ask for. 2. Lock released: the quote call (short
         # timeout), so the page's read and his buttons never wait on it. 3. Under the
@@ -768,13 +835,13 @@ class TickerTrader:
             now = now or self._clock()
             stamp = now.replace(microsecond=0).isoformat()
             changed = False
-            want: list[str] = []
+            want: list[list[str]] = []          # each run's symbols, kept together
             plan: list[tuple] = []
             for run in self._runs.values():
                 trade = run.get("open")
                 if trade:
                     if session_open(now) or expired(trade, now):
-                        want += [trade["contract"], run["ticker"]]
+                        want.append([trade["contract"], run["ticker"]])
                         plan.append((run["id"], self._token(run)))
                     else:
                         if run.get("quoteDead"):
@@ -784,11 +851,12 @@ class TickerTrader:
                 elif run.get("status") == "waiting":
                     chart = run.get("chart") if isinstance(run.get("chart"), Mapping) else None
                     if buying_open(now):
-                        want.append(run["ticker"])
+                        group = [run["ticker"]]
                         if chart:
-                            want.append(chart["contract"])
+                            group.append(chart["contract"])
                         elif run.get("pick"):
-                            want.append(run["pick"]["contract"])
+                            group.append(run["pick"]["contract"])
+                        want.append(group)
                         plan.append((run["id"], self._token(run)))
                     elif chart:
                         # His limit was never reached inside the window: the order is let go, never carried to tomorrow.
@@ -799,15 +867,8 @@ class TickerTrader:
                 self._save()
         if not plan:
             return
-        quotes: Mapping = {}
+        quotes = self._read_quotes(want)
         timed = True
-        try:
-            doc = self._quotes_fetch(list(dict.fromkeys(want))) or {}
-            seen = _num(doc.get("asOf"))
-            if seen is not None and -5 <= now.timestamp() - seen <= REPLY_SECONDS and isinstance(doc.get("quotes"), Mapping):
-                quotes = doc["quotes"]
-        except Exception:  # noqa: BLE001 - no quote this tick: every run waits
-            quotes = {}
         rows = [q for q in quotes.values() if isinstance(q, Mapping)]
         if rows and not any("quoteAt" in q for q in rows):
             # A server from before quote times: nothing says how old these prices are.

@@ -336,23 +336,29 @@ def _names(count):
     return ["A" + chr(65 + i // 26) + chr(65 + i % 26) for i in range(count)]
 
 
-def test_at_most_max_runs(world):
-    # 2026-12-02 ("Why 10 tickers trade? I want more"): 25 tickers buying or holding at once, up from 10.
-    assert ticker_trader.MAX_RUNS == 25
+def test_the_limit_is_1000():
+    # 2026-12-02: 10, then 25 ("I want more"), then 1000 ("Raise the limit to 1000").
+    assert ticker_trader.MAX_RUNS == 1000
+    assert ticker_trader.full_text() == "The Ticker trader runs at most 1,000 tickers at once. Stop one to add another."
+
+
+def test_at_most_max_runs(world, monkeypatch):
+    monkeypatch.setattr(ticker_trader, "MAX_RUNS", 3)        # the rule, at a size a test can fill
     trader = world.trader()
-    names = _names(ticker_trader.MAX_RUNS + 1)
+    names = _names(4)
     for name in names:
         world.chains[name] = chain()
     for name in names[:-1]:
         trader.start(name, "CALL")
     with pytest.raises(TraderError) as full:
         trader.start(names[-1], "CALL")
-    assert full.value.status == 409 and len(trader.snapshot()["runs"]) == 25
+    assert full.value.status == 409 and len(trader.snapshot()["runs"]) == 3 and trader.snapshot()["maxRuns"] == 3
 
 
-def test_finished_tickers_do_not_fill_the_limit(world):
+def test_finished_tickers_do_not_fill_the_limit(world, monkeypatch):
     """2026-12-02 (his chart Entry popup: "The Ticker trader runs at most 10 tickers at once" with all 10 tickers
     finished): only tickers buying or holding count toward the limit; finished and stopped ones keep their history."""
+    monkeypatch.setattr(ticker_trader, "MAX_RUNS", 5)
     top = ticker_trader.MAX_RUNS
     trader = world.trader()
     names = _names(top + 2)
@@ -368,7 +374,7 @@ def test_finished_tickers_do_not_fill_the_limit(world):
     with pytest.raises(TraderError) as full:     # all running: still refused
         trader.start(last, "CALL")
     assert full.value.status == 409
-    assert full.value.message == "The Ticker trader runs at most 25 tickers at once. Stop one to add another."
+    assert full.value.message == "The Ticker trader runs at most 5 tickers at once. Stop one to add another."
     contract = f"{last}    261120C00104000"
     with pytest.raises(TraderError) as chart_full:
         start_on_chart(trader, ticker=last, contract=contract)
@@ -381,6 +387,85 @@ def test_finished_tickers_do_not_fill_the_limit(world):
             tap()
         assert again.value.message == full.value.message
     assert run_of(trader, f"{first}-CALL")["status"] == "stopped"
+
+
+def test_prices_are_read_in_batches_and_a_failed_batch_holds_only_its_own_runs(world, monkeypatch):
+    """With up to 1,000 tickers (2026-12-02) one price call could pass the price server's 400-symbol cap: the
+    symbols go in batches of QUOTE_BATCH, and a batch that fails or comes back old holds only its own runs."""
+    assert ticker_trader.QUOTE_BATCH == 380                    # under the price server's 400 per call
+    monkeypatch.setattr(ticker_trader, "QUOTE_BATCH", 2)
+    trader = world.trader()
+    start_on_chart(trader)                                                       # NVDA Call, limit $1.10
+    start_on_chart(trader, side="PUT", contract=PUT, strike=96, stop_stock=102.5)
+    world.set(100.0, bid=1.0, ask=1.1)
+    world.quotes[PUT] = {"bid": 1.0, "ask": 1.1}
+    real = world.fetch
+
+    def fetch(symbols):
+        if PUT in symbols:
+            raise TimeoutError("slow batch")
+        return real(symbols)
+
+    trader._quotes_fetch = fetch
+    world.step(trader)
+    assert sorted(map(sorted, world.calls)) == [sorted(["NVDA", CALL])]          # the batch with the Put failed
+    assert run_of(trader)["status"] == "open" and run_of(trader, "NVDA-PUT")["status"] == "waiting"
+    trader._quotes_fetch = real
+    world.calls.clear()
+    world.step(trader)
+    # each run's stock and contract stay in one batch, so one never comes without the other
+    assert sorted(map(sorted, world.calls)) == sorted([sorted(["NVDA", CALL]), sorted(["NVDA", PUT])])
+    assert run_of(trader, "NVDA-PUT")["status"] == "open"
+
+
+def test_a_batch_read_late_in_the_tick_still_counts(world, monkeypatch):
+    """Review 2026-12-02: batches read one after another came back seconds after the tick began and were judged
+    against the tick's start, so the same runs never got a price. Each reply is judged by when it came back."""
+    monkeypatch.setattr(ticker_trader, "QUOTE_BATCH", 2)
+    monkeypatch.setattr(ticker_trader, "QUOTE_WORKERS", 1)    # one at a time: the second batch comes back 16 s in
+    trader = world.trader()
+    start_on_chart(trader)
+    start_on_chart(trader, side="PUT", contract=PUT, strike=96, stop_stock=102.5)
+    world.set(100.0, bid=1.0, ask=1.1)
+    world.quotes[PUT] = {"bid": 1.0, "ask": 1.1}
+    world.now += timedelta(seconds=10)
+
+    def slow():
+        world.now += timedelta(seconds=8)
+    world.during = slow
+    trader.tick(world.now)
+    assert len(world.calls) == 2
+    assert run_of(trader)["status"] == "open" and run_of(trader, "NVDA-PUT")["status"] == "open"
+
+
+def test_a_broken_price_reply_holds_only_its_own_batch(world, monkeypatch):
+    monkeypatch.setattr(ticker_trader, "QUOTE_BATCH", 2)
+    trader = world.trader()
+    start_on_chart(trader)
+    start_on_chart(trader, side="PUT", contract=PUT, strike=96, stop_stock=102.5)
+    world.set(100.0, bid=1.0, ask=1.1)
+    world.quotes[PUT] = {"bid": 1.0, "ask": 1.1}
+    real = world.fetch
+    trader._quotes_fetch = lambda symbols: ["an error page"] if PUT in symbols else real(symbols)
+    world.step(trader)                                         # no crash
+    assert run_of(trader)["status"] == "open" and run_of(trader, "NVDA-PUT")["status"] == "waiting"
+    trader._quotes_fetch = lambda symbols: "oops"              # one batch only, still no crash
+    world.step(trader)
+
+
+def test_the_page_read_stays_quick_with_1000_tickers(world):
+    """Review 2026-12-02: the page read worked the account out again for every ticker (16 s at 1,000 tickers, past
+    the page's 15 s wait). It is worked out once per read now."""
+    import time as clock
+    trader = world.trader()
+    closed = [{"id": f"t{i}", "pl": 10.0, "cost": 100.0} for i in range(3)]
+    for i in range(1000):
+        trader._runs[f"R{i}-CALL"] = {"id": f"R{i}-CALL", "ticker": f"R{i}", "side": "CALL", "status": "idle",
+                                      "createdAt": "2026-11-12T10:00:00-05:00", "open": None, "trades": list(closed), "pick": None}
+    started = clock.perf_counter()
+    doc = trader.snapshot()
+    assert clock.perf_counter() - started < 4.0
+    assert len(doc["runs"]) == 1000 and doc["runs"][0]["account"] == doc["account"]
 
 
 def test_the_module_has_no_broker_code():

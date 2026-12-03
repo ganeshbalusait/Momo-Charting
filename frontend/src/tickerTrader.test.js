@@ -371,7 +371,8 @@ test("Your tickers counts only tickers buying or holding toward the limit (2026-
   const waiting = { id: "TSLA-PUT", status: "waiting", open: null };
   assert.equal(runningCount([done, holding, waiting], 25), "2 of 25 running");
   assert.equal(runningCount(Array.from({ length: 10 }, (_, i) => ({ ...done, id: `X${i}` })), 10), "0 of 10 running");
-  assert.equal(runningCount([done], undefined), "0 of 25 running");
+  assert.equal(runningCount([done], undefined), "0 of 1,000 running");
+  assert.equal(runningCount([done, waiting], 1000), "1 of 1,000 running");
   assert.equal(runningCount([], 10), "");
   assert.equal(runningCount(undefined, 10), "");
 });
