@@ -153,7 +153,7 @@ function Calendar({ acct, today, pick, onPick }) {
           <button type="button" className="desk-btn" data-testid="wb-cal-this" onClick={() => goMonth(thisMonth)} disabled={cal.key === thisMonth}>This month</button>
           <button type="button" className="desk-btn" data-testid="wb-cal-next" aria-label="Next month" onClick={() => goMonth(cal.next)} disabled={cal.key >= thisMonth}>›</button>
         </span>
-        <span className="desk-cal-total" data-testid="wb-cal-total">Month: <b className={cal.tone}>{cal.pnl}</b> · {cal.days} {cal.days === 1 ? "day" : "days"} traded</span>
+        <span className="desk-cal-total" data-testid="wb-cal-total">Month: <b className={cal.tone}>{cal.pnl}</b> · {cal.days} {cal.days === 1 ? "day" : "days"} traded{cal.trades ? ` · ${cal.trades} ${cal.trades === 1 ? "trade" : "trades"}` : ""}</span>
       </div>
       <div className="desk-cal" role="table" aria-label={`Daily results for ${cal.label}`}>
         <div className="desk-cal-row is-head" role="row">
@@ -179,7 +179,7 @@ function Calendar({ acct, today, pick, onPick }) {
               className={"desk-cal-cell is-week" + (week.tone ? " " + week.tone : "") + (week.days ? " is-tap" : "")
                 + (mine?.kind === "week" && mine.key === week.key ? " is-picked" : "")}>
               <b className="desk-cal-pnl">{week.pnl}</b>
-              {week.days ? <span className="desk-cal-trades">{week.days} {week.days === 1 ? "day" : "days"}</span> : null}
+              {week.days ? <span className="desk-cal-trades">{week.trades ? `${week.trades} ${week.trades === 1 ? "trade" : "trades"}` : `${week.days} ${week.days === 1 ? "day" : "days"}`}</span> : null}
             </span>
           </div>
         ))}

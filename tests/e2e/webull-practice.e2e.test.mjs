@@ -192,8 +192,8 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       await pnl.locator(tid("wb-cal-prev")).click();
       assert.equal(await text(pnl.locator(tid("wb-cal-month"))), "November 2026");
       // the Ticker trader's calendar (his "Like this", 2026-12-02): month total and days traded, each day's P&L and
-      // trade count, Mon-Fri then the week's total and days
-      assert.equal(await text(pnl.locator(tid("wb-cal-total"))), "Month: +$680 · 2 days traded");
+      // trade count, Mon-Fri then the week's total and trades (12-03: "It shows 8 week of trades why it shows 2?")
+      assert.equal(await text(pnl.locator(tid("wb-cal-total"))), "Month: +$680 · 2 days traded · 3 trades");
       const nov30 = pnl.locator(".desk-cal-cell[data-day='2026-11-30']");
       assert.equal(await text(nov30), "30 +$630 1 trade");
       assert.match(await nov30.getAttribute("class"), /is-up/);
@@ -216,7 +216,7 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.equal(await dayBox.count(), 0);
       assert.deepEqual(await pnl.locator(".desk-cal-row.is-head span").allInnerTexts(), ["Mon", "Tue", "Wed", "Thu", "Fri", "Week"]);
       assert.deepEqual((await pnl.locator(tid("wb-cal-week")).allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim()),
-        ["–", "–", "–", "+$50 1 day", "+$630 1 day"]);
+        ["–", "–", "–", "+$50 2 trades", "+$630 1 trade"]);
       // "This month" brings December back; it is greyed out on this month, and so is the arrow to the month after
       assert.equal(await pnl.locator(tid("wb-cal-next")).isEnabled(), true);
       await pnl.locator(tid("wb-cal-this")).click();

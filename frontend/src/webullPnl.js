@@ -120,7 +120,7 @@ export function pnlDefaultMonth(acct, today) {
 
 /** One month as the Ticker trader's journal calendar (botDesk.deskCalendar; 2026-12-02, his "Like this"):
  *  Monday-to-Friday rows, each day with its P&L in whole dollars and its trade count, the week's total and
- *  days in a last column, the month's total and days. A row with no weekday of the month is left out; a
+ *  trade count (days when no trade list) in a last column, the month's total and days. A row with no weekday of the month is left out; a
  *  weekend day's P&L (never on options, but possible) still counts in its week and the month. */
 export function pnlCalendar(acct, month, today) {
   const [y, m] = month.split("-").map(Number);
@@ -135,11 +135,11 @@ export function pnlCalendar(acct, month, today) {
   let total = 0, tradedDays = 0, tradeCount = 0;
   for (let monday = addDays(first, -((weekday(first) + 6) % 7)); monday <= last; monday = addDays(monday, 7)) {
     const cells = [];
-    let pl = 0, n = 0;
+    let pl = 0, n = 0, wk = 0;
     for (let i = 0; i < 7; i += 1) {
       const key = addDays(monday, i);
       const hit = has(key);
-      if (hit) { pl += byDay.get(key); n += 1; tradeCount += count.get(key) || 0; }
+      if (hit) { pl += byDay.get(key); n += 1; wk += count.get(key) || 0; }
       if (i > 4) continue;
       const dayPl = hit ? round2(byDay.get(key)) : null;
       const k = hit ? count.get(key) || 0 : 0;
@@ -149,8 +149,8 @@ export function pnlCalendar(acct, month, today) {
     }
     if (!cells.some((c) => c.inMonth)) continue;
     pl = round2(pl);
-    total += pl; tradedDays += n;
-    weeks.push({ key: monday, cells, pnl: n ? deskShortMoney(pl) : "–", tone: n ? tone(pl) : "", days: n });
+    total += pl; tradedDays += n; tradeCount += wk;
+    weeks.push({ key: monday, cells, pnl: n ? deskShortMoney(pl) : "–", tone: n ? tone(pl) : "", days: n, trades: wk });
   }
   total = round2(total);
   return { key: month, month, label: `${MONTH_NAMES[m - 1]} ${y}`, prev: shiftMonth(month, -1), next: shiftMonth(month, 1), weeks,

@@ -85,6 +85,9 @@ test("calendar: the Ticker trader's month, Mon-Fri rows plus the week (2026-12-0
   // the week column: its total and how many days had P&L; a week with none shows a dash
   assert.deepEqual(c.weeks.map((w) => [w.pnl, w.tone, w.days]),
     [["–", "", 0], ["–", "", 0], ["–", "", 0], ["−$199", "is-down", 2], ["+$630", "is-up", 1]]);
+  // 2026-12-03 Ganesh: "It shows 8 week of trades why it shows 2?" - the week box counts trades, like the day boxes
+  assert.deepEqual(c.weeks.map((w) => w.trades), [0, 0, 0, 3, 1]);
+  assert.equal(c.trades, 4);
   // a day out of the month is blank even when it has P&L (Dec 1 belongs to December)
   assert.deepEqual([c.weeks[4].cells[1].pnl, c.weeks[4].cells[1].trades], ["", 0]);
   const dec = pnlCalendar(ACCT, "2026-12", TODAY);
