@@ -44,6 +44,10 @@ class WorkerClient(ApiClient):
     def as_admin(self, monkeypatch, email: str = ADMIN_EMAIL) -> dict:
         """Headers for an admin viewer (the role check reads the user table)."""
         monkeypatch.setattr(momx_worker, "viewer_is_admin", lambda who, db_path=None: str(who or "").lower() == email)
+        # The test's admin is also the owner, who alone may use Webull and the chart Trade (feature_access.py, 2026-12-02).
+        import feature_access
+        monkeypatch.setenv("AGX_OWNER_EMAIL", email)
+        feature_access.clear_cache()
         return {"X-AGX-User": email}
 
 

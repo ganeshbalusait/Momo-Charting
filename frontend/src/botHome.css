@@ -213,6 +213,8 @@
 .ba-notes p { margin: 0; }
 .ba-money-form { display: grid; gap: 10px; }
 .ba-error { margin: 0; padding: 10px 12px; border-radius: 12px; background: var(--bh-warn-bg); color: var(--bh-warn); font-size: 13px; line-height: 1.45; }
+/* 2026-12-02: the Webull section for an account without Webull and Trade. */
+.bh-locked { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--bh-line, #2c2c32); border-radius: 12px; color: var(--bh-mute); font-size: 13px; line-height: 1.45; }
 .ba .desk-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .ba-accounts button { padding: 0 2px; font-size: 13px; overflow: visible; }
 .ba-well b, .ba-btn { white-space: nowrap; }

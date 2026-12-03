@@ -72,6 +72,8 @@ import { flushSync } from "react-dom";
 import AgxMark from "./AgxMark";
 import MomxScannerPanel, { activeScannerTicker, subscribeScannerTicker } from "./MomxScannerPanel.jsx";
 import BotPanel, { openBotLink } from "./BotPanel.jsx";
+import FeatureAccessSettings from "./FeatureAccessSettings.jsx";
+import { setAccessUser } from "./featureAccess.js";
 import MyTradingPanel from "./MyTradingPanel.jsx";
 import { OPEN_LINK_EVENT, cleanLink, linkAllowed } from "./appLinks.js";
 import SectorHeatmapPanel from "./SectorHeatmapPanel.jsx";
@@ -26371,6 +26373,8 @@ export default function App() {
     bootstrapRequiresToken: false,
     user: null,
   });
+  // Webull and the chart Trade (2026-12-02): the server says on the signed-in user whether this account may use them.
+  useEffect(() => { setAccessUser(authState.user); }, [authState.user]);
 
   useEffect(() => {
     let active = true;
@@ -32455,6 +32459,7 @@ function TradingWorkspace({ authUser, onLogout }) {
                   {accountMessage ? <div className="schwab-settings-message">{accountMessage}</div> : null}
                 </div>
               </section>
+              <FeatureAccessSettings />
               {/* App health checklist. Admin-only per the trader's request
                   ("add in admin settings not for user") and gated on the SAME
                   authUser.isAdmin flag the user-management and device-access

@@ -31,6 +31,7 @@ import {
 import { failureText } from "./tickerTrader.js";
 import { freshRoiPlan, readRoiCarry, roiCarryFrom, roiCarryFromPlans, roiPlanOnArrival, writeRoiCarry } from "./chartRoiCarry.js";
 import TradeCheck from "./TradeCheck.jsx";
+import { useCanTrade } from "./featureAccess.js";
 
 // One copy of the saved plans for the whole page. Every chart panel showing
 // the same ticker (multi-chart, big screen, the maximized chart) reads and
@@ -107,6 +108,10 @@ export default function ChartProjectRoiCard({
   const [checkOpen, setCheckOpen] = useState(false);
   // The Entry box (null = closed; state ask / busy / done / error; openedAt = when Entry was tapped).
   const [entryAsk, setEntryAsk] = useState(null);
+  const canTrade = useCanTrade();
+  const canTradeRef = useRef(canTrade);
+  canTradeRef.current = canTrade;
+  useEffect(() => { if (!canTrade) setEntryAsk(null); }, [canTrade]);
   // Its Price and Contracts as typed (strings), and whether he typed them (a late live read never overwrites).
   const [entryForm, setEntryForm] = useState({ price: "", qty: "1", priceTyped: false, qtyTyped: false });
   // The entry route's read: null while reading, {ok: false} when it failed, else its reply.
@@ -281,7 +286,8 @@ export default function ChartProjectRoiCard({
       onDrawn: (keys) => { if (markerRef.current) markerRef.current.dataset.drawn = keys; },
       // Tapping the Entry label asks to trade this plan in the Ticker trader (2026-11-30).
       // 2026-12-01: it opens the Entry box (contract, Price, Contracts, where it goes); Trade sends it.
-      onLabelClick: (key) => { if (key === "entry") setEntryAsk({ state: "ask", text: "", openedAt: Date.now() }); },
+      // 2026-12-02: only for an account with Webull and Trade (the owner, or one he switches on in Settings).
+      onLabelClick: (key) => { if (key === "entry" && canTradeRef.current) setEntryAsk({ state: "ask", text: "", openedAt: Date.now() }); },
       onEntryBox: (box) => { if (markerRef.current) markerRef.current.dataset.entryBox = box; },
     });
     primitive.setModel({ lines: linesRef.current, planTimeSec: planTimeRef.current });

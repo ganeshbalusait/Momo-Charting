@@ -233,7 +233,7 @@ export default function BotAccounts({ onTradeTicker }) {
           </div>
           <div className="ba-two">
             <button type="button" className="ba-btn" data-testid="ba-reset" onClick={() => setResetting(true)}>Reset</button>
-            <button type="button" className="ba-btn is-main" data-testid="ba-trade-ticker" onClick={onTradeTicker}>Trade a ticker</button>
+            {onTradeTicker ? <button type="button" className="ba-btn is-main" data-testid="ba-trade-ticker" onClick={onTradeTicker}>Trade a ticker</button> : null}
           </div>
           {head.note ? <span className="ba-dim">{head.note}</span> : null}
         </section>

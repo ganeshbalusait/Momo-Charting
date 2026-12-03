@@ -16,6 +16,7 @@ import BotHome from "./BotHome.jsx";
 import BotAccounts from "./BotAccounts.jsx";
 import { BOT_PANELS, HOME_SEEN_KEY, botLanding, botMoreTarget, botPanelCurrent } from "./botHome.js";
 import { TICKER_TRADER_KEY } from "./tickerTrader.js";
+import { useCanTrade } from "./featureAccess.js";
 import { captureEntryLegLines, captureReasonLines } from "./botCapture.js";
 import { DESK_VIEW_KEY, readDeskView, botTradePlanLine, deskPlan, paperRowPlan } from "./botDesk.js";
 import { BOT_RULE_HELP, BOT_RULE_LABELS, BOT_RULE_ORDER, botRuleLabel, BOT_TEST_RULES, botContractLabel, botDailyLog, botEntryStrikeLabel, isEarlyDayLine, setBotFills, setBotExit, setBotContract, BOT_EXIT_LABELS, BOT_CONTRACT_LABELS, botExitMatrix, botRiskOk, botRiskRoi, botMomentumMatrix, botPeriodMatrix, botReport, formatBotDollars, formatBotPct, nextBotSort, sortBotRows } from "./momxBot.js";
@@ -836,6 +837,7 @@ function statusOf(t) {
 }
 
 function BotResearch({ onTicker }) {
+  const canTrade = useCanTrade();          // 2026-12-02: the Ticker trader and its box for allowed accounts only
   const [days, setDays] = useState(1);
   const [side, setSide] = useState("bull");
   const [levelStrategy, setLevelStrategy] = useState('all');
@@ -1010,7 +1012,7 @@ function BotResearch({ onTicker }) {
   const dailyLog = useMemo(() => botDailyLog(pick(history ? history[side] : []), side), [history, side, pick]);
   const ruleLabel = rule ? (leaderboard.find((r) => r.rule === rule) || {}).label || rule : null;
 
-  if (tickerTrader) {
+  if (tickerTrader && canTrade) {
     return <TickerTrader initialTicker={handoff?.ticker || ""} initialSide={handoff?.side || "CALL"} />;
   }
   return (
@@ -1024,7 +1026,7 @@ function BotResearch({ onTicker }) {
         {/* 2026-11-26 (his "Research page is not good. Revert the changes"): the ticker box and the settings are
             in view again, as before the one-tap sections of the same day. */}
         <div className="bot-controls">
-          <form className="bot-quick-trade" data-testid="bot-quick-trade" aria-label="Trade a ticker" onSubmit={openQuick}>
+          {canTrade ? <form className="bot-quick-trade" data-testid="bot-quick-trade" aria-label="Trade a ticker" onSubmit={openQuick}>
             <span className="bot-quick-title">Trade a ticker</span>
             <input aria-label="Ticker to trade" placeholder="NVDA" maxLength={7} autoCapitalize="characters" autoComplete="off"
               value={quick.ticker} onChange={(e) => setQuick((q) => ({ ...q, ticker: e.target.value.toUpperCase() }))} />
@@ -1035,7 +1037,7 @@ function BotResearch({ onTicker }) {
               ))}
             </div>
             <button type="submit" className="bot-quick-go" disabled={!quick.ticker.trim()}>Open Ticker trader</button>
-          </form>
+          </form> : null}
           {/* News trade and AI pick are gone from this page (2026-11-10, his "Remove filters also
               news trade"): the paper accounts trade only the three Level strategies. */}
           {/* Paper accounts as ONE drop-down (2026-10-17, his "Instead of panel use dropdown for paper 3/paper5"). */}
@@ -1569,6 +1571,7 @@ export default function BotPanel() {
     } catch { return "home"; }
   });
   const fromHome = useRef(false);
+  const canTrade = useCanTrade();
   // Which side of Research is showing (All trades or the Ticker trader), for the panel row at the top.
   const [tickerOn, setTickerOn] = useState(() => {
     try { return window.localStorage.getItem(TICKER_TRADER_KEY) === "1"; } catch { return false; }
@@ -1601,10 +1604,11 @@ export default function BotPanel() {
   // Later the same day ("I see more tab, it should be on top but try to add panel top that would be easy"):
   // the panel row is the first thing on every Bot screen: Bot, Ticker, Scorecard, Research, Ask, with the
   // one showing lit. It replaces the More tab. A panel opened this way is not remembered (as with More).
-  const current = botPanelCurrent(view, tickerOn);
+  // 2026-12-02: no Ticker panel for an account without Webull and Trade (the owner switches them on in Settings).
+  const current = botPanelCurrent(view, tickerOn && canTrade);
   const panels = (
     <nav className="bh-seg bh-panels" role="group" aria-label="Bot pages" data-testid="bh-panels">
-      {BOT_PANELS.map(([key, label]) => (
+      {BOT_PANELS.filter(([key]) => canTrade || key !== "ticker").map(([key, label]) => (
         <button type="button" key={key} data-testid={"bh-panel-" + key} aria-pressed={key === current}
           onClick={() => (key === "bot" ? goHome() : openMore(key))}>{label}</button>
       ))}
@@ -1623,7 +1627,7 @@ export default function BotPanel() {
   // Ticker trader switch and the "BOT workspace" title are gone; each page's title is its own name.
   // 2026-11-27 (his "See Webull paper trade page ... Let's build"): the paper accounts page, one screen for Paper 3,
   // Paper 5, Research and Ticker with money, a reset and each account's own journal.
-  if (view === "accounts") return <div className="bot-page">{backBar}<BotAccounts onTradeTicker={() => openMore("ticker")} /></div>;
+  if (view === "accounts") return <div className="bot-page">{backBar}<BotAccounts onTradeTicker={canTrade ? () => openMore("ticker") : null} /></div>;
   if (view === "research") return <>{backBar}<BotResearch key={researchRun} onTicker={setTickerOn} /></>;
   return (
     <div className="bot-page">

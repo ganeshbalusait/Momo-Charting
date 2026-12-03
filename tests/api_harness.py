@@ -47,6 +47,7 @@ if not os.path.normcase(str(Path(config.DATABASE_PATH).resolve())).startswith(os
 
 import api_server  # noqa: E402 - the env flags above must be set first
 import chart_profile_store  # noqa: E402
+import feature_access  # noqa: E402
 from http_client import ApiClient  # noqa: E402,F401 - re-exported for tests
 from live_guard import network_guard, write_guard  # noqa: E402
 from momx import momo_alert  # noqa: E402
@@ -87,6 +88,7 @@ def _scratch_attributes(scratch: Path):
         (chart_profile_store, "ROOT", scratch / "user_chart_profiles"),
         (momo_alert, "_CONFIG_PATH", scratch / "momx_momo_alert.json"),
         (momo_alert, "_USERS_PATH", scratch / "momx_momo_alert_users.json"),
+        (feature_access, "SETTINGS_PATH", scratch / "feature_access.json"),
     ]
     env = {"MOMX_UNIVERSE_PATH": scratch / "momx_universe.json", "MOMX_INDUSTRY_CACHE_PATH": scratch / "momx_industry_cache.json"}
     (scratch / ".env").touch()
@@ -122,6 +124,7 @@ def running_api(state=None, worker_port: int | None = None):
     with ExitStack() as stack:
         scratch = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="agx-api-")))
         stack.enter_context(_scratch_attributes(scratch))
+        feature_access.clear_cache()            # accounts seeded since the last test are seen
         server = ThreadingHTTPServer(("127.0.0.1", 0), api_server.ApiHandler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()

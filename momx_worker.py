@@ -238,6 +238,16 @@ ADMIN_CACHE_SECONDS = 300
 _ADMIN_CACHE: dict[str, tuple[float, bool]] = {}
 
 
+def viewer_can_trade(email: object) -> bool:
+    """Webull and the chart Trade (2026-12-02, "only allow to me for now"): the owner, and accounts he switches on in
+    Settings. Any error -> False."""
+    try:
+        import feature_access
+        return feature_access.can_trade(email)
+    except Exception:  # noqa: BLE001 - nobody, never everybody
+        return False
+
+
 def viewer_is_admin(email: object, db_path: object = None) -> bool:
     """True only for an active admin account. No email / any error -> False."""
     key = str(email or "").strip().lower()
@@ -498,7 +508,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/momx-scanner/ticker-trader":
                 # Ticker trader (2026-11-13): simulated runs, no broker - admin only.
-                if not viewer_is_admin(self.headers.get("X-AGX-User")):
+                if not viewer_can_trade(self.headers.get("X-AGX-User")):
                     self._json(HTTPStatus.FORBIDDEN, {"error": "admin only"})
                     return
                 from momx import ticker_trader
@@ -511,7 +521,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/momx-scanner/ticker-trader/journal":
                 # Ticker trader journal (2026-11-13): one run (?id=NVDA-CALL) or all (?id=all),
                 # with his notes and today's cached AI review. Read-only; no AI call. Owner only.
-                if not viewer_is_admin(self.headers.get("X-AGX-User")):
+                if not viewer_can_trade(self.headers.get("X-AGX-User")):
                     self._json(HTTPStatus.FORBIDDEN, {"error": "admin only"})
                     return
                 from momx import ticker_trader
@@ -527,7 +537,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/momx-scanner/ticker-trader/entry":
                 # The chart Entry box (2026-12-01): the contract's live bid/ask/mid, the default
                 # contracts, busy/window, and where the trade goes (Webull practice switch). Owner only.
-                if not viewer_is_admin(self.headers.get("X-AGX-User")):
+                if not viewer_can_trade(self.headers.get("X-AGX-User")):
                     self._json(HTTPStatus.FORBIDDEN, {"error": "admin only"})
                     return
                 from momx import ticker_trader, webull_paper
@@ -567,7 +577,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/momx-scanner/ticker-trader/webull":
                 # The Bot page's Webull practice cards and this app's Webull trades (2026-12-01), each next
                 # to the Ticker trader's own numbers. Reads nothing from Webull here. Owner only.
-                if not viewer_is_admin(self.headers.get("X-AGX-User")):
+                if not viewer_can_trade(self.headers.get("X-AGX-User")):
                     self._json(HTTPStatus.FORBIDDEN, {"error": "admin only"})
                     return
                 from momx import ticker_trader, webull_paper
@@ -878,8 +888,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.startswith("/api/momx-scanner/ticker-trader/"):
                 # Ticker trader buttons (2026-11-13): Trade, Stop, Reset, Trade again.
-                # Simulated inside the app: no order goes to any broker. Admin only.
-                if not viewer_is_admin(self.headers.get("X-AGX-User")):
+                # Simulated inside the app: no order goes to any broker. 2026-12-02: the owner, and accounts he
+                # switches on in Settings (feature_access.py).
+                if not viewer_can_trade(self.headers.get("X-AGX-User")):
                     self._json(HTTPStatus.FORBIDDEN, {"error": "admin only"})
                     return
                 from momx import ticker_trader

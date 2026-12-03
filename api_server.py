@@ -37,6 +37,7 @@ from agents.option_llm_supervisor import OptionLLMSupervisor
 from alpaca_stream import AlpacaBarStream
 from auth_service import AuthenticationError, AuthorizationError, AuthService
 from cf_access_auth import ACCESS_EMAIL_HEADER, resolve_access_identity
+import feature_access
 from user_alpaca import (
     UserAlpacaClients,
     last_prices as alpaca_last_prices,
@@ -23615,6 +23616,9 @@ class ApiHandler(BaseHTTPRequestHandler):
                 # for, the login screen must name the address instead of
                 # showing a password box they can never get past.
                 _, access_status = self._access_identity()
+                if user is not None:
+                    # Webull and the chart Trade (2026-12-02): the owner only, plus accounts he switches on in Settings.
+                    user = {**user, "features": feature_access.public(user.get("email"))}
                 _auth_payload = {
                     "bootstrapRequired": bootstrap_required,
                     "bootstrapRequiresToken": bool(os.getenv("ADMIN_BOOTSTRAP_TOKEN", "").strip()),
@@ -23644,6 +23648,16 @@ class ApiHandler(BaseHTTPRequestHandler):
                 if user is None:
                     return
                 self._send_json(HTTPStatus.OK, {"users": auth_service_instance().list_users(user)})
+                return
+            if parsed.path == "/api/settings/feature-access":
+                # Settings, "Webull and Trade" (2026-12-02): which accounts may use them. The owner only.
+                user = self._require_session_user()
+                if user is None:
+                    return
+                if not feature_access.public(user.get("email"))["isOwner"]:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Only the owner can change this."})
+                    return
+                self._send_json(HTTPStatus.OK, {"owner": feature_access.owner_email(), "accounts": feature_access.accounts()})
                 return
             if parsed.path == "/api/admin/devices":
                 user = self._require_session_user()
@@ -23914,11 +23928,16 @@ class ApiHandler(BaseHTTPRequestHandler):
                     _bot_days = 5
                 self._send_momx_bot(_bot_days)
                 return
-            if (parsed.path == "/api/momx-scanner/ticker-trader" or parsed.path.startswith("/api/momx-scanner/ticker-trader/")
-                    or parsed.path == "/api/momx-scanner/bot-accounts"):
-                # Ticker trader (2026-11-13): simulated runs and their journal. Admin only here too;
-                # then proxied to the worker like the rest (falls through).
-                # Bot accounts (2026-11-26): each account's run, money and journal. Same guard.
+            if parsed.path == "/api/momx-scanner/ticker-trader" or parsed.path.startswith("/api/momx-scanner/ticker-trader/"):
+                # Ticker trader (2026-11-13): simulated runs and their journal; with its Webull practice reads.
+                # 2026-12-02 ("Webull features and trade ... only allow to me"): the owner, and accounts he switches on
+                # in Settings (feature_access.py). Then proxied to the worker like the rest (falls through).
+                _tt_user = self._session_user()
+                if not (_tt_user and feature_access.can_trade(_tt_user.get("email"))):
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Webull and Trade are switched off for this account."})
+                    return
+            if parsed.path == "/api/momx-scanner/bot-accounts":
+                # Bot accounts (2026-11-26): each account's run, money and journal. Admin only.
                 _tt_user = self._session_user()
                 if not (_tt_user and _tt_user.get("isAdmin")):
                     self._send_json(HTTPStatus.FORBIDDEN, {"error": "admin only"})
@@ -24824,9 +24843,17 @@ class ApiHandler(BaseHTTPRequestHandler):
                 # momx machinery inside the CPU-saturated chart process. It is
                 # also why POST /rebuild 404'd through the browser while
                 # working against :3010 directly (verify agent, 2026-08-30).
-                if parsed.path in ("/api/momx-scanner/data-source", "/api/momx-scanner/paper-experiment-decision",
-                                   "/api/momx-scanner/paper-control") or parsed.path.startswith(
-                                       ("/api/momx-scanner/ticker-trader/", "/api/momx-scanner/bot-accounts/")):
+                if parsed.path.startswith("/api/momx-scanner/ticker-trader/"):
+                    # Ticker trader buttons, the chart Trade and the Webull switches (2026-12-02): the owner, and
+                    # accounts he switches on in Settings. The worker re-checks the forwarded X-AGX-User too.
+                    _tt_post_user = self._require_session_user()
+                    if _tt_post_user is None:
+                        return
+                    if not feature_access.can_trade(_tt_post_user.get("email")):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Webull and Trade are switched off for this account."})
+                        return
+                elif parsed.path in ("/api/momx-scanner/data-source", "/api/momx-scanner/paper-experiment-decision",
+                                     "/api/momx-scanner/paper-control") or parsed.path.startswith("/api/momx-scanner/bot-accounts/"):
                     # The "TOS" checkbox switches the scanner's data source for
                     # EVERY viewer (2026-09-30) - admin only, like preflight.
                     # Paper 5 rule Approve / Reject (2026-11-05) - admin only.
@@ -24971,6 +24998,25 @@ class ApiHandler(BaseHTTPRequestHandler):
                         "emailReason": invite["reason"],
                     },
                 )
+                return
+            if parsed.path == "/api/settings/feature-access":
+                user = self._require_session_user()
+                if user is None:
+                    return
+                if not feature_access.public(user.get("email"))["isOwner"]:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"error": "Only the owner can change this."})
+                    return
+                if not isinstance(body, dict) or not isinstance(body.get("allowed"), bool):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "Send an account email and allowed: true or false."})
+                    return
+                try:
+                    feature_access.set_allowed(body.get("email"), body["allowed"])
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                # The account's next sign-in check shows the change (its 8 s cached status is dropped).
+                getattr(STATE, "_auth_status_cache", {}).clear()
+                self._send_json(HTTPStatus.OK, {"owner": feature_access.owner_email(), "accounts": feature_access.accounts()})
                 return
             if parsed.path == "/api/admin/users/reset-password":
                 actor = self._require_admin_user()
