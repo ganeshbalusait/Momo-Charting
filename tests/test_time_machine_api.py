@@ -67,6 +67,33 @@ def test_the_route_answers_from_the_chart_tape_and_the_card_can_read_it(schwab):
         assert card["historyTotal"] == 30 and card["averageRoi"] is not None
 
 
+LINES_NODE = """
+const { oddsOnlyLines } = await import(process.argv[1]);
+let body = ""; for await (const chunk of process.stdin) body += chunk;
+const result = { ready: true, side: "CALL", spot: 100, entrySpot: 100, target: 100.8, stopStock: 99.4 };
+process.stdout.write(JSON.stringify(oddsOnlyLines(result, JSON.parse(body)).map((line) => line.title)));
+"""
+
+
+def test_too_few_sessions_reaches_the_chart_lines_as_no_odds_with_the_reason(schwab, monkeypatch):
+    """2026-12-02 ANT: the server said "at least 10 are needed" and the chart's Odds lines said
+    "odds…" forever. The real route's refusal, read by the real chart module, says "no odds" and why."""
+    class Thin(FakeSchwab):
+        def get_chart_bars(self, symbol, timeframe="5Min", days_back=60):
+            return sessions(count=8)
+    monkeypatch.setattr(api_server, "_schwab_market_clients", lambda: [Thin()])
+    with running_api() as api:
+        status, body = api.get("/api/time-machine?symbol=ANT&side=CALL&spot=100&target=100.8&stop=99.4")
+    assert status == 200 and body["ok"] is False and "at least 10" in body["reason"], body
+    view = subprocess.run(["node", "--input-type=module", "-e", LINES_NODE, MODULE], input=json.dumps(body),
+                          capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+    assert view.returncode == 0, view.stderr
+    entry, target, stop = json.loads(view.stdout)
+    assert " · no odds: " in entry and "at least 10" in entry
+    assert target.endswith(" · no odds") and stop.endswith(" · no odds")
+    assert "odds…" not in view.stdout
+
+
 def test_a_bad_plan_or_no_candles_says_why(schwab, monkeypatch):
     with running_api() as api:
         status, body = api.get("/api/time-machine?symbol=NVDA&side=CALL&spot=100&target=99&stop=98")

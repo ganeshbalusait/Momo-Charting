@@ -169,7 +169,13 @@ export function oddsOnlyLines(result = null, payload = null) {
   const same = (a, b) => Math.abs(Number(a) - Number(b)) < 0.006;
   const fresh = payload?.ok && payload.side === result.side && same(payload.target, result.target) && same(payload.stop, result.stopStock);
   const odds = fresh ? payload.odds || {} : null;
-  const tag = (value, word) => (odds ? ` · ${Math.round(value || 0)}% ${word}` : " · odds…");
+  // A real "cannot answer" (payload ok false, e.g. ANT 2026-12-02: "Only 8 full sessions of five-minute
+  // candles; at least 10 are needed.") is said on the lines, never left as "odds…" forever. The hook keys
+  // the payload to this plan, so a refusal here is for this plan. The reason goes on the Entry line.
+  const refused = !odds && payload && payload.ok === false;
+  const why = refused ? String(payload.reason || "").trim().replace(/\.$/, "") : "";
+  const short = why.length > 70 ? `${why.slice(0, 69).trimEnd()}…` : why;
+  const tag = (value, word) => (odds ? ` · ${Math.round(value || 0)}% ${word}` : refused ? " · no odds" : " · odds…");
   const entry = result.entrySpot > 0 ? result.entrySpot : result.spot;
   // The option's price at each line, as the ROI boxes show it (2026-11-15:
   // "I don't see option price in odds"): the contract and its entry on Entry,
@@ -179,7 +185,7 @@ export function oddsOnlyLines(result = null, payload = null) {
   const targetPct = `${result.roiPercent == null ? "" : `  ${formatPercent(result.roiPercent)}`}${money(result.projectedValue)}`;
   const stopPct = result.stopPremium > 0 ? `  −50%${money(result.stopPremium)}` : "";
   return [
-    { key: "entry", price: entry, color: "#e8f4ff", title: `Entry ${Number(entry).toFixed(2)}${contract}${money(result.entry)}${tag(odds?.neither, "neither")}` },
+    { key: "entry", price: entry, color: "#e8f4ff", title: `Entry ${Number(entry).toFixed(2)}${contract}${money(result.entry)}${tag(odds?.neither, "neither")}${short ? `: ${short}` : ""}` },
     { key: "target", price: result.target, color: "#3dff8a", title: `Target ${Number(result.target).toFixed(2)}${targetPct}${tag(odds?.target, "odds")}` },
     { key: "stop", price: result.stopStock, color: "#ff5a6a", title: `Stop ${Number(result.stopStock).toFixed(2)}${stopPct}${tag(odds?.stop, "odds")}` },
   ];

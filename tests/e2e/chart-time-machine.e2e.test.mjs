@@ -220,6 +220,29 @@ e2eTest("phone, ROI already on: Odds sits next to ROI in the toolbar and swaps R
   });
 });
 
+// 2026-12-02 ANT: the server could not answer (too few days of five-minute candles) and the chart's Odds lines
+// said "odds…" forever. They say "no odds" and why.
+for (const phone of [false, true]) {
+  e2eTest(`${phone ? "phone" : "desktop"}: when the server cannot give odds the lines say so, not "odds…"`, async () => {
+    const plan = { AAPL: { side: "CALL", both: false, contracts: 1, entrySpot: 0, createdAt: Date.now() - 60_000, show: "odds" } };
+    const refused = { json: { ok: false, reason: "Only 8 full sessions of five-minute candles; at least 10 are needed." } };
+    await withApp(chartAppOptions({ ...(phone ? { viewport: PHONE } : {}), storage: { "agx.chartProjectRoi.v1": JSON.stringify(plan) },
+      fakeReads: { "GET /api/time-machine": refused } }), async (app) => {
+      const { page } = app;
+      const chart = await chartCard(page, "AAPL");
+      await chart.locator(LINES).waitFor({ state: "attached", timeout: 120_000 });
+      const lines = await waitTitles(page, chart, (all) => all.length === 3 && / · no odds$/.test(all[1].title));
+      assert.deepEqual(lines.map((line) => line.key), ["entry", "target", "stop"]);
+      assert.match(lines[0].title, / · no odds: Only 8 full sessions of five-minute candles; at least 10 are needed$/);
+      assert.match(lines[1].title, / · no odds$/);
+      assert.match(lines[2].title, / · no odds$/);
+      assert.ok(lines.every((line) => !line.title.includes("odds…")), "never stuck on odds…");
+      if (phone) assert.equal(await overflowsSideways(page), false);
+      noPageErrors(app);
+    });
+  });
+}
+
 e2eTest("desktop: Odds on the toolbar, no floating Odds button", async () => {
   const plan = { AAPL: { side: "CALL", both: false, contracts: 1, entrySpot: 0, createdAt: Date.now() - 60_000 } };
   await withApp(options([], { storage: { "agx.chartProjectRoi.v1": JSON.stringify(plan) } }), async (app) => {

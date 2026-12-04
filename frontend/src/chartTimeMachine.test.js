@@ -107,6 +107,17 @@ test("the chart switch: ROI boxes, only the three odds lines, or both", async ()
   assert.equal(oddsOnlyLines({ ...result, roiPercent: null, stopPremium: 0, projectedValue: 0 }, answer)[1].title, "Target 359.55 · 33% odds");
   assert.match(oddsOnlyLines({ ...result, target: 360 }, answer)[1].title, /odds…$/);
   assert.deepEqual(oddsOnlyLines({ ...result, stopStock: null }, answer), []);
+  // 2026-12-02 ANT: the server answered "cannot" and the lines said "odds…" forever. They say so instead,
+  // with the reason on the Entry line.
+  const refused = { ok: false, reason: "Only 8 full sessions of five-minute candles; at least 10 are needed." };
+  assert.deepEqual(oddsOnlyLines(result, refused).map((line) => line.title), [
+    "Entry 355.40  362.5C  $0.22 · no odds: Only 8 full sessions of five-minute candles; at least 10 are needed",
+    "Target 359.55  +327%  $0.94 · no odds",
+    "Stop 353.82  −50%  $0.11 · no odds",
+  ]);
+  const long = oddsOnlyLines(result, { ok: false, reason: "x".repeat(120) })[0].title;
+  assert.ok(long.endsWith("…") && long.length < 140, long);
+  assert.match(oddsOnlyLines(result, { ok: false })[0].title, / · no odds$/);
 });
 
 test("C/P Levels targets: the target odds go on the line at the target's price, whatever its name", async () => {
