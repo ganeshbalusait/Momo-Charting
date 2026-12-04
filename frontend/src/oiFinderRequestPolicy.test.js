@@ -475,3 +475,34 @@ test("a fresh full response is authoritative and may clear analytics", () => {
   const merged = mergeOiFinderFeedResponse(current, freshFull, { compact: false });
   assert.deepEqual(merged.dailyLiquidityHeatmap, {});
 });
+
+test("a first-paint reply never swaps the chart's full C/P Levels for the nearest expiry's", () => {
+  // 2026-12-03 ("It's not fixed issue", IBM at 7:31): the chart's T1-T3 are the C/P Levels strikes, IBM's put levels
+  // live in the 12/18 expiry, and a first paint (nearest expiry only) replaced them, so the chart fell back to the
+  // half / full move targets until the next full poll.
+  const full = {
+    symbol: "IBM", live: true, scannedAt: "2026-12-03T19:00:00-05:00",
+    selectedExpiryChainRows: [{ expiry: "2026-12-04", strike: 275, side: "CALL" }],
+    callRows: [{ expiry: "2026-12-04", strike: 275 }, { expiry: "2026-12-18", strike: 280 }],
+    putRows: [{ expiry: "2026-12-18", strike: 270 }, { expiry: "2026-12-18", strike: 267.5 }],
+  };
+  const slim = {
+    symbol: "IBM", live: true, frontExpiryOnly: true, scannedAt: "2026-12-03T19:30:00-05:00",
+    selectedExpiryChainRows: [{ expiry: "2026-12-04", strike: 275, side: "CALL" }],
+    callRows: [{ expiry: "2026-12-04", strike: 275 }],
+    putRows: [{ expiry: "2026-12-04", strike: 170 }],
+  };
+  const merged = mergeOiFinderFeedResponse(full, slim, { compact: true });
+  assert.deepEqual(merged.callRows, full.callRows);
+  assert.deepEqual(merged.putRows, full.putRows);
+  assert.equal(merged.scannedAt, slim.scannedAt, "the rest of the reply is still taken");
+  // a second first paint (phone tap again) still keeps them
+  assert.deepEqual(mergeOiFinderFeedResponse(merged, { ...slim, scannedAt: "2026-12-03T19:31:00-05:00" }, { compact: true }).putRows, full.putRows);
+  // the next full reply replaces them as before
+  const later = { ...full, putRows: [{ expiry: "2026-12-18", strike: 265 }], scannedAt: "2026-12-03T19:45:00-05:00" };
+  assert.deepEqual(mergeOiFinderFeedResponse(merged, later, { compact: true }).putRows, later.putRows);
+  // another ticker's first paint is taken whole
+  assert.deepEqual(mergeOiFinderFeedResponse(full, { ...slim, symbol: "AAPL" }, { compact: true }).putRows, slim.putRows);
+  // nothing on screen yet: the first paint's levels are used
+  assert.deepEqual(mergeOiFinderFeedResponse(null, slim, { compact: true }).putRows, slim.putRows);
+});

@@ -4983,8 +4983,10 @@ class DashboardState:
         slim = {
             **payload,
             "expiries": [front_expiry],
-            "callRows": matching(payload.get("callRows")),
-            "putRows": matching(payload.get("putRows")),
+            # callRows / putRows are the C/P Levels lists (a few rows) and the chart's T1-T3 targets; they span every
+            # expiry, so the first paint keeps them whole (2026-12-03: IBM's 12/18 put levels vanished from the chart).
+            "callRows": list(payload.get("callRows") or []) if isinstance(payload.get("callRows"), list) else [],
+            "putRows": list(payload.get("putRows") or []) if isinstance(payload.get("putRows"), list) else [],
             "selectedExpiryChainRows": matching(payload.get("selectedExpiryChainRows")),
             "tosScriptLevels": matching(payload.get("tosScriptLevels")),
             "expiryExpectedMoves": (
@@ -5033,8 +5035,6 @@ class DashboardState:
             "selectedExpiryChainRows": [
                 row for row in rows if number(row.get("strike")) in visible_strikes
             ],
-            "callRows": [],
-            "putRows": [],
             "tosScriptLevels": [],
             "mobileFast": True,
         }

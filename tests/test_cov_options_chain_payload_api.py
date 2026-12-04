@@ -87,6 +87,33 @@ def test_a_monthly_only_ticker_still_gets_a_first_paint(chain_env):
     assert body["tosScriptLevels"][0]["callLevels"], "the OI Level Script page has levels to draw"
 
 
+def test_a_first_paint_after_the_full_chain_keeps_every_expirys_cp_levels(chain_env):
+    """2026-12-03 ("It's not fixed issue", IBM 5m at 7:31): the chart's T1-T3 are the C/P Levels strikes, and IBM's
+    put levels (270 / 267.5 / 265) sit in the 12/18 expiry. A first paint (chart reopened, phone tap) kept only the
+    nearest expiry's levels, so the chart fell back to half / full move targets. Both quick replies keep them all."""
+    def later_walls(symbol):
+        chain = schwab_chain(symbol, dtes=(2, 9, 23))
+        for book in (chain["callExpDateMap"], chain["putExpDateMap"]):
+            for key, strikes in book.items():
+                if key.endswith(":23"):                                     # the monthly holds the big walls
+                    for contracts in strikes.values():
+                        contracts[0]["openInterest"] *= 20
+        return chain
+
+    chain_env.schwab = [FakeSchwab(chain=later_walls)]
+    with running_api() as api:
+        status, full = api.get("/api/oi-finder-chain?symbol=AAPL&force=true")
+        assert status == 200, full
+        levels = {side: sorted((row["expiry"], row["strike"]) for row in full[side]) for side in ("callRows", "putRows")}
+        assert {expiry for rows in levels.values() for expiry, _ in rows} - {expiry_in(2)}, "the fixture has later-expiry levels"
+        for query in ("initial=true", "initial=true&fast=true"):
+            status, body = api.get(f"/api/oi-finder-chain?symbol=AAPL&{query}")
+            assert status == 200, body
+            assert body["expiries"] == [expiry_in(2)], query                    # still the nearest expiry's chain
+            for side in ("callRows", "putRows"):
+                assert sorted((row["expiry"], row["strike"]) for row in body[side]) == levels[side], (query, side)
+
+
 # --------------------------------------------------------------------------- High OI board
 
 def test_the_high_oi_board_gets_walls_on_the_right_side_of_spot_and_its_header_stats(chain_env):
@@ -157,7 +184,8 @@ def test_the_phone_first_paint_is_a_small_window_with_no_second_broker_call(chai
     assert status == 200, body
     assert body["mobileFast"] is True
     assert len({row["strike"] for row in body["selectedExpiryChainRows"]}) <= 13
-    assert (body["callRows"], body["putRows"], body["tosScriptLevels"]) == ([], [], [])
+    assert body["tosScriptLevels"] == []
+    assert isinstance(body["callRows"], list) and isinstance(body["putRows"], list)   # C/P Levels kept (2026-12-03)
     assert chain_env.schwab[0].quote_calls == [], "the chain already carries the price"
     assert chain_env.schwab[0].calls[0]["strikeCount"] == 26
 

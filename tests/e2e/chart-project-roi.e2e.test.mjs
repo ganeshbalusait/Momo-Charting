@@ -266,8 +266,11 @@ e2eTest("a plan saved with Both on draws one side, and the toolbar has no Both b
 // 2026-12-03 Ganesh (IBM put chart): "270 is the next target in puts" ... "Use this reference [C/P Levels] for calls
 // and puts for targets". On the live AAPL chain: every C/P Levels call strike past the stock, from a quarter of the
 // expected move to 4 moves out, is a target line, nearest first, and the first target is the nearest of them.
-e2eTest("the chart's targets are the C/P Levels strikes past the stock", async () => {
-  await withApp(chartAppOptions(), async (app) => {
+// phone too (2026-12-03, IBM at 7:31 "It's not fixed issue"): the phone's fast first paint dropped the C/P Levels
+// lists, so its chart fell back to the half / full move targets.
+for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
+e2eTest(`${name}: the chart's targets are the C/P Levels strikes past the stock`, async () => {
+  await withApp(chartAppOptions(viewport ? { viewport } : {}), async (app) => {
     const { page } = app;
     const chart = await chartCard(page, "AAPL");
     await openCard(chart);
@@ -292,6 +295,7 @@ e2eTest("the chart's targets are the C/P Levels strikes past the stock", async (
     noPageErrors(app);
   });
 });
+}
 
 e2eTest("the target switch shows 1 to 6 targets", async () => {
   await withApp(chartAppOptions(), async (app) => {

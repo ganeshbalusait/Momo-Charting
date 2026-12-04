@@ -401,8 +401,10 @@ class OiFinderTests(unittest.TestCase):
         slim = DashboardState._slim_initial_oi_finder_chain_payload(payload)
 
         self.assertEqual(slim["expiries"], ["2026-08-10"])
-        self.assertEqual(len(slim["callRows"]), 1)
-        self.assertEqual(slim["putRows"], [])
+        # 2026-12-03: the C/P Levels lists (callRows / putRows) are the chart's T1-T3 and span every expiry; a first
+        # paint kept only the nearest one, so IBM's 12/18 put levels (270 / 267.5 / 265) vanished from the chart.
+        self.assertEqual([row["strike"] for row in slim["callRows"]], [100, 105])
+        self.assertEqual(slim["putRows"], [{"expiry": "2026-08-14", "strike": 95}])
         self.assertEqual(len(slim["selectedExpiryChainRows"]), 1)
         self.assertEqual(len(slim["tosScriptLevels"]), 1)
         self.assertEqual(slim["expiryExpectedMoves"], {"2026-08-10": 2.0})
@@ -432,8 +434,8 @@ class OiFinderTests(unittest.TestCase):
         payload = state.oi_finder_payload("NVDA", compact=True, initial_paint=True)
 
         self.assertEqual(payload["expiries"], ["2026-08-10"])
-        self.assertEqual(len(payload["callRows"]), 1)
-        self.assertEqual(payload["putRows"], [])
+        self.assertEqual(len(payload["callRows"]), 2)              # every expiry's C/P Levels (2026-12-03)
+        self.assertEqual(len(payload["putRows"]), 1)
         self.assertTrue(payload["frontExpiryOnly"])
 
     def test_mobile_fast_chain_keeps_only_nearby_strikes_and_drops_research_payloads(self) -> None:
@@ -462,8 +464,9 @@ class OiFinderTests(unittest.TestCase):
             [97, 98, 99, 100, 101, 102, 103],
         )
         self.assertEqual(len(fast["selectedExpiryChainRows"]), 14)
-        self.assertEqual(fast["callRows"], [])
-        self.assertEqual(fast["putRows"], [])
+        # the C/P Levels lists are a few rows and are the chart's targets: kept on the phone too (2026-12-03)
+        self.assertEqual(fast["callRows"], [{"expiry": "2026-08-14", "strike": 105}])
+        self.assertEqual(fast["putRows"], [{"expiry": "2026-08-14", "strike": 95}])
         self.assertEqual(fast["tosScriptLevels"], [])
         self.assertEqual(fast["dailyLiquidityHeatmap"], {})
         self.assertTrue(fast["mobileFast"])

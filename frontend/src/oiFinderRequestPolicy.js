@@ -239,7 +239,17 @@ export function mergeOiFinderFeedResponse(current, incoming, { compact = false, 
       preservedKeys.forEach((key) => delete compactNext[key]);
     }
   }
-  const merged = preserveAnalytics ? { ...current, ...compactNext } : next;
+  let merged = preserveAnalytics ? { ...current, ...compactNext } : next;
+  // 2026-12-03 (IBM at 7:31, "It's not fixed issue"): callRows / putRows are the C/P Levels lists and the chart's
+  // T1-T3. A first paint (nearest expiry only) must not swap a full reply's lists for its own shorter ones: IBM's
+  // put levels sit in the 12/18 expiry and the chart fell back to the half / full move targets.
+  if (sameSymbol && next.frontExpiryOnly && current && (!current.frontExpiryOnly || current.cpLevelsFromFullChain)) {
+    const keep = ["callRows", "putRows"].filter((key) => Array.isArray(current[key]) && current[key].length);
+    if (keep.length) {
+      merged = { ...merged, cpLevelsFromFullChain: true };      // a second first paint keeps them too
+      keep.forEach((key) => { merged[key] = current[key]; });
+    }
+  }
   // A closed session (or a server cache hit) returns a byte-identical ~1.5MB
   // chain on every 15s poll. Keep the current reference in that case so the
   // poll cannot re-render the whole workspace and recompute every OI wall
