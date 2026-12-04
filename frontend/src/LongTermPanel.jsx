@@ -1390,7 +1390,7 @@ export default function LongTermPanel({ isAdmin = false, onChart = () => {} }) {
                 className={s === "Best" ? "is-both" : undefined}
                 title={s === "Best" ? "Every check passes and the price is at or under his fair price for the growth"
                   : s === "Quality" ? "Every quality company (earns $20 or more a year on every $100 put in)"
-                  : s === "Mag7" ? "Every Mag7 company, quality or not" : "The quality companies on your Watchlist"}
+                  : s === "Mag7" ? "Every Mag7 company, quality or not" : "Every company on your Watchlist, quality or not"}
                 onClick={() => {
                   setOpenSym(null);
                   setPeterScope(s);

@@ -113,7 +113,7 @@ test("inventory turning over 10% slower than last year is flagged; the stars do 
 });
 
 // 2026-11-19 "add mag7 tickers and watchlist tickers separate also".
-test("Mag7 lists every Mag7 company, quality or not; Watchlist keeps to quality names", () => {
+test("Mag7 and Watchlist list every member company, quality or not", () => {
   const lists = { Mag7: ["AAPL", "TSLA", "AMZN", "SPY", "NVDA"], Watchlist: ["ADBE", "TSLA", "HD"] };
   const rows = [
     row({ symbol: "AAPL", pe: 39, epsGrowth: 0.15 }),
@@ -136,8 +136,13 @@ test("Mag7 lists every Mag7 company, quality or not; Watchlist keeps to quality 
   assert.deepEqual([mag7[3].sheet, mag7[3].reason], [null, "its profit did not grow over the ten years"]);
   assert.deepEqual(lynchCounts(mag7), { CHEAP: 1, FAIR: 0, PRICEY: 1, CYCLICAL: 1 });
   assert.deepEqual(lynchRows(rows, { scope: "Mag7", lists, tile: "CHEAP" }).map((x) => x.row.symbol), ["TSLA"], "a tile drops the cards with no sheet");
-  // Watchlist: members only, quality only (TSLA and HD are on it but not quality)
-  assert.deepEqual(lynchRows(rows, { scope: "Watchlist", lists }).map((x) => x.row.symbol), ["ADBE"]);
+  // Watchlist (2026-12-03 "it should be all watch lists"): every member, quality or not.
+  // TSLA and HD are on it but not quality: they show, marked off the list, never a YES.
+  const watch = lynchRows(rows, { scope: "Watchlist", lists });
+  assert.deepEqual(watch.map((x) => x.row.symbol).sort(), ["ADBE", "HD", "TSLA"]);
+  assert.equal(watch.find((x) => x.row.symbol === "ADBE").sheet.lowQuality, false);
+  for (const sym of ["TSLA", "HD"]) assert.equal(watch.find((x) => x.row.symbol === sym).sheet.buy.answer, "OFFLIST");
+  assert.deepEqual(lynchRows(rows, { scope: "Watchlist", lists: {} }), [], "a list the server did not send is empty");
   // no scope: the quality list, as before
   assert.deepEqual(lynchRows(rows).map((x) => x.row.symbol), ["ADBE", "NVDA", "AAPL"]);
   // a list the server did not send is empty, never everything

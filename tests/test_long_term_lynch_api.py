@@ -136,7 +136,7 @@ process.stdout.write(JSON.stringify({ Mag7: pick("Mag7"), Watchlist: pick("Watch
 def test_the_route_says_who_is_on_mag7_and_the_watchlist_and_the_groups_follow(monkeypatch, store_dir):
     """2026-11-19 "add mag7 tickers and watchlist tickers separate also": meta.lists comes from the
     MomX lists file (faked here), in list order, canonical, without repeats. The Mag7 group shows
-    every member company, quality or not; the Watchlist group keeps to quality companies."""
+    every member company, quality or not; so does the Watchlist group (2026-12-03)."""
     from long_term import symbols as lt_symbols
     import momx.board as board
 
@@ -159,8 +159,14 @@ def test_the_route_says_who_is_on_mag7_and_the_watchlist_and_the_groups_follow(m
             assert low == (rows[symbol]["quality"] != "HIGH"), symbol
         else:
             assert low is None and isinstance(reason, str) and reason
-    watch = [symbol for symbol, _, _ in groups["Watchlist"]]
-    assert set(watch) <= {"MCD", "JPM", "AAPL"} and all(rows[s]["quality"] == "HIGH" for s in watch)
+    # 2026-12-03 "it should be all watch lists": the Watchlist group shows every member too.
+    watch = {symbol: (low, reason) for symbol, low, reason in groups["Watchlist"]}
+    assert set(watch) == {"MCD", "JPM", "AAPL"}, "every Watchlist company, quality or not"
+    for symbol, (low, reason) in watch.items():
+        if reason is None:
+            assert low == (rows[symbol]["quality"] != "HIGH"), symbol
+        else:
+            assert low is None and isinstance(reason, str) and reason
 
 
 SIMPLE_MODULE = (Path(__file__).resolve().parents[1] / "frontend" / "src" / "longTermSimple.js").as_uri()

@@ -185,7 +185,7 @@ e2eTest("a tap on a Peter card opens its details, and Mag7 / Watchlist are their
     // the three groups, with how many cards each holds
     assert.deepEqual(
       await p.locator(".long-term-lynch-scope button").evaluateAll((els) => els.map((el) => el.innerText.replace(/\s+/g, " ").trim())),
-      ["Peter would buy 1", "Quality 4", "Mag7 4", "Watchlist 1"],
+      ["Peter would buy 1", "Quality 4", "Mag7 4", "Watchlist 3"],
     );
     assert.equal(await pressed(p, "long-term-lynch-scope-Best"), "true", "opens on Peter would buy");
     await p.getByTestId("long-term-lynch-scope-Quality").click();
@@ -268,9 +268,15 @@ e2eTest("a tap on a Peter card opens its details, and Mag7 / Watchlist are their
     assert.equal((await p.getByTestId("long-term-lynch-nosheet-AMZN").innerText()).replace(/\s+/g, " ").trim(),
       "Would Peter buy it? CANNOT TELL Its profit did not grow over the ten years. You pay $30.00 for every $1 it earns in a year.");
     assert.equal(await p.getByTestId("long-term-lynch-SPY").count(), 0);
-    // Watchlist: its quality companies only (HD and TSLA are on it, but not quality)
+    // Watchlist (2026-12-03 "it should be all watch lists"): every member. HD and TSLA are not
+    // quality companies, so they show marked NOT ON THE LIST, never a YES.
     await p.getByTestId("long-term-lynch-scope-Watchlist").click();
-    assert.deepEqual(await listed(p), ["COST 3/5"]);
+    assert.deepEqual(await listed(p), ["HD 5/5", "TSLA 5/5", "COST 3/5"]);
+    for (const sym of ["HD", "TSLA"]) {
+      assert.equal(await p.getByTestId(`long-term-lynch-lowq-${sym}`).count(), 1, sym);
+      assert.equal(await p.getByTestId(`long-term-lynch-buy-${sym}`).getAttribute("data-answer"), "OFFLIST", sym);
+    }
+    assert.equal(await p.getByTestId("long-term-lynch-lowq-COST").count(), 0);
     await p.getByTestId("long-term-lynch-scope-Quality").click();
     assert.deepEqual(await listed(p), ALL);
     assert.deepEqual(app.writes, []);

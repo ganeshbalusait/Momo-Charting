@@ -64,8 +64,9 @@ const beside = (v, ...limits) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${nearLimit
 // Groups (same day, "add mag7 tickers and watchlist tickers separate also"):
 // Quality = every quality company (the list as first built); Mag7 = every Mag7
 // company, quality or not, so none of them is missing (a non-quality one is
-// marked, one that cannot be scored says why); Watchlist = the quality
-// companies on his Watchlist. The server sends who is on each list.
+// marked, one that cannot be scored says why); Watchlist = every company on
+// his Watchlist, the same way (2026-12-03; it was quality-only). Funds are left
+// out of both. The server sends who is on each list.
 // Best (2026-11-20, "Confused here which one buy?" then "Peter one don't mixed with Warren") =
 // Peter's own top marks: every judged star earned and the price CHEAP. Nothing in the Peter view
 // reads Warren's (Rule #1) verdict. The view opens on Best when it has a company.
@@ -394,7 +395,9 @@ export function lynchRows(rows, { tile = null, query = "", scope = null, lists =
   const best = scope === "Best";
   const listed = scope && scope !== "Quality" && !best;
   const members = listed ? new Set(Array.isArray(lists?.[scope]) ? lists[scope].map((s) => String(s).toUpperCase()) : []) : null;
-  const everyMember = scope === "Mag7";
+  // 2026-12-03 Ganesh: "Why Peter watchlist show 42 it should be [our] all watch lists?" -
+  // the Watchlist group now lists every Watchlist company too, like Mag7.
+  const everyMember = scope === "Mag7" || scope === "Watchlist";
   const list = [];
   const bare = [];
   for (const row of Array.isArray(rows) ? rows : []) {
