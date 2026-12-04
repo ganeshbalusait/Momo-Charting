@@ -1205,7 +1205,7 @@ def _build_claimed(name: str) -> bool:
             else:
                 delay = _next_delay(elapsed, bool(state.error))
                 if heavy and name in FAST_IDLE_LISTS and not state.error:
-                    delay = min(delay, PRIORITY_HEAVY_IDLE_SECONDS)
+                    delay = WATCHLIST_REST_SECONDS if name == "Watchlist" else min(delay, PRIORITY_HEAVY_IDLE_SECONDS)
                 if not _is_viewed(name):
                     delay = max(delay, UNVIEWED_MIN_DELAY_SECONDS)
             state.due_at = time.monotonic() + delay
@@ -1226,6 +1226,10 @@ FAST_IDLE_LISTS = ("Mag7", "Watchlist")
 #: of the target. The scanner runs at IDLE priority, so the chart engine still
 #: wins every core it wants; Liquid Movers borrows this scan, it adds no build.
 PRIORITY_HEAVY_IDLE_SECONDS = 3.0
+#: The Watchlist rests this long between builds (2026-12-04, his "Do it now" after "why app is very slow like
+#: chatting"): with 37-64 s market-hours passes the 3 s idle kept six scan helpers busy ~95% of the time on a laptop
+#: at 96% CPU, and every chart, chain and chat request ran 2-3x slower. Mag7 keeps the short idle.
+WATCHLIST_REST_SECONDS = 30.0
 PRIORITY_YIELD_MAX_SECONDS = 90.0
 
 

@@ -145,8 +145,10 @@ def test_chart_arrows_fetch_only_what_no_build_has(monkeypatch):
     assert asked == [("5m", ["ZZZ"]), ("D", ["ZZZ"])]
 
 
-def test_the_watchlist_idles_only_briefly_between_builds(monkeypatch):
-    """2026-10-16: the 15 s+ idle was a quarter of his 1-minute target."""
+def test_the_watchlist_rests_30_seconds_between_builds(monkeypatch):
+    """2026-10-16: the 15 s+ idle was a quarter of his 1-minute target, so it idled 3 s. 2026-12-04 ("why app is
+    very slow like chatting"): with 37-64 s market-hours passes that kept six scan helpers busy ~95% of the time on
+    a laptop at 96% CPU; he chose to give the Watchlist a 30 s rest. Mag7 and the others are unchanged."""
     import time
     from momx import service
     monkeypatch.setattr(service, "_STATES", {})
@@ -154,10 +156,12 @@ def test_the_watchlist_idles_only_briefly_between_builds(monkeypatch):
     monkeypatch.setattr(service, "_yield_to_higher_priority", lambda name: None)
     monkeypatch.setattr(service, "_is_viewed", lambda name: True)
     monkeypatch.setattr(service, "_build_once", lambda name: 100.0)
-    for name, most in (("Watchlist", service.PRIORITY_HEAVY_IDLE_SECONDS), ("Liquid Movers", 20.0), ("Mag7", 20.0)):
+    assert service.WATCHLIST_REST_SECONDS == 30.0
+    for name, most in (("Watchlist", service.WATCHLIST_REST_SECONDS), ("Liquid Movers", 20.0), ("Mag7", 20.0)):
         service._build_claimed(name)
         idle = service._state(name).due_at - time.monotonic()
         assert idle <= most + 0.5, name
+    assert service._state("Watchlist").due_at - time.monotonic() > 29, "the Watchlist rests 30 s, not 3 s"
     assert service._state("Liquid Movers").due_at - time.monotonic() > 10     # others keep the old idle
 
 
