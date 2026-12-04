@@ -4,6 +4,7 @@ Every market tool here is a stand-in, so this file does not depend on the other 
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 import pytest
@@ -493,6 +494,36 @@ def test_a_dropped_connection_is_not_tried_again(wire, monkeypatch):
     wire.answers += [ConnectionResetError("reset")]
     out = chat_provider.complete("s", "u", {"type": "object"})
     assert not out["ok"] and len(wire.urls) == 1
+
+
+def test_a_refused_call_is_not_sent_again_by_the_backup_model(wire, monkeypatch):
+    """Full run 2026-12-04: the shared provider's backup model (11-29) re-sent a quota-refused chat call
+    through the same transport. A refusal ends the call, backup included."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    monkeypatch.setenv("AGX_AI_BACKUP_MODEL", "backup-model")
+    wire.answers += [(429, '{"error":{"message":"quota"}}'), OPENAI_OK]
+    out = chat_provider.complete("s", "u", {"type": "object"})
+    assert not out["ok"] and len(wire.urls) == 1 and chat_provider.cause_of(out["error"]) == "quota"
+
+
+def test_a_timeout_still_gets_the_backup_models_one_try(wire, monkeypatch):
+    """The backup model exists for a model that stops answering (11-29): after a timeout, with time
+    left, the backup is asked once and its answer is used."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
+    monkeypatch.setenv("AGX_AI_BACKUP_MODEL", "backup-model")
+    bodies = []
+    from agents import ai_provider
+
+    def send(url, *, headers, body, timeout):
+        bodies.append(json.loads(body))
+        if len(bodies) == 1:
+            raise TimeoutError("slow")
+        return OPENAI_OK
+
+    monkeypatch.setattr(ai_provider, "_urllib_transport", send)
+    out = chat_provider.complete("s", "u", {"type": "object"}, seconds=10.0)
+    assert out["ok"] and len(bodies) == 2
+    assert bodies[1]["model"] == "backup-model" and bodies[0]["model"] != "backup-model"
 
 
 def test_the_budget_reaches_the_request(monkeypatch):

@@ -70,8 +70,25 @@ CAP_REACHED = "the chat's AI quota for today is used up"
 def _one_shot(deadline: float, send, take=None):
     """A transport for the shared provider: never past `deadline`, and a refusal or a dropped
     connection ends the call rather than being tried again. `take()` is asked before every request
-    that really goes out; when it says no, nothing is sent."""
+    that really goes out; when it says no, nothing is sent.
+
+    Once it has ended a call, it stays ended: the shared provider's backup model (2026-11-29, added for
+    a model that stops answering) asks again through this same transport, and that second request was
+    sending a quota-refused, bad or dropped call a second time and spending a second call of the day's
+    cap (full test run 2026-12-04). A timeout does not end the call here, so the backup still gets its
+    one try when the usual model just ran out of time."""
+    ended: list[str] = []
+
     def transport(url: str, *, headers: dict, body: bytes, timeout: float) -> tuple[int, str]:
+        if ended:
+            raise _Stop(ended[0])
+        try:
+            return _send_once(url, headers=headers, body=body, timeout=timeout)
+        except _Stop as stop:
+            ended.append(str(stop))
+            raise
+
+    def _send_once(url: str, *, headers: dict, body: bytes, timeout: float) -> tuple[int, str]:
         left = deadline - time.monotonic()
         if left <= 0.2:
             raise _Stop("no time left")

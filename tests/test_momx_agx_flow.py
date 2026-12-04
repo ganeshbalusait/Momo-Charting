@@ -15,8 +15,14 @@ NOW = datetime(2026, 11, 17, 10, 0, tzinfo=ET)
 TODAY = NOW.date()
 
 
-def _key(days: int) -> str:
-    return f"{(TODAY + timedelta(days=days)).isoformat()}:{days}"
+def _key(days: int, today=None) -> str:
+    return f"{((today or TODAY) + timedelta(days=days)).isoformat()}:{days}"
+
+
+def real_today():
+    """The tests that run on the real clock need expiries after the real day: dated from Nov 17 they all expired
+    by Dec 4 and those tests failed with "no options" (full run 2026-12-04, a test-data bug, not the app)."""
+    return datetime.now(ET).date()
 
 
 def _contract(strike, volume, oi, *, last=2.0, bid=1.9, ask=2.1, mark=2.0, delta=0.4, vol=35.0):
@@ -24,20 +30,20 @@ def _contract(strike, volume, oi, *, last=2.0, bid=1.9, ask=2.1, mark=2.0, delta
             "mark": mark, "delta": delta, "volatility": vol}
 
 
-def chain(volume_185=6000, spot=180.0):
+def chain(volume_185=6000, spot=180.0, today=None):
     """NVDA-like: a 185 call bought at the ask with volume over OI, a 170 put sold at the bid, a quiet 190 call,
     a 160 put below MIN_VOLUME, and an expiry 400 days out that is outside the 12-month window (was 60 days when
     the window was 45 days; 2026-11-19 "add up to 12 months")."""
     return {
         "underlyingPrice": spot,
         "callExpDateMap": {
-            _key(3): {"185.0": [_contract(185, volume_185, 1200, last=2.15, mark=2.0, delta=0.35)],
-                      "190.0": [_contract(190, 900, 5000, delta=0.2)]},
-            _key(400): {"185.0": [_contract(185, 99999, 1, mark=5.0)]},
+            _key(3, today): {"185.0": [_contract(185, volume_185, 1200, last=2.15, mark=2.0, delta=0.35)],
+                             "190.0": [_contract(190, 900, 5000, delta=0.2)]},
+            _key(400, today): {"185.0": [_contract(185, 99999, 1, mark=5.0)]},
         },
         "putExpDateMap": {
-            _key(10): {"170.0": [_contract(170, 3000, 400, last=1.0, bid=1.0, ask=1.2, mark=None, delta=-0.3, vol=-999)],
-                       "160.0": [_contract(160, 450, 10, delta=-0.1)]},
+            _key(10, today): {"170.0": [_contract(170, 3000, 400, last=1.0, bid=1.0, ask=1.2, mark=None, delta=-0.3, vol=-999)],
+                              "160.0": [_contract(160, 450, 10, delta=-0.1)]},
         },
     }
 
@@ -160,7 +166,9 @@ def test_no_valid_ticker_raises(schwab, tmp_path):
 
 
 def test_board_never_waits_and_refreshes_in_the_background(schwab, tmp_path):
-    asked, _ = schwab
+    asked, replies = schwab
+    for ticker in ("AAPL", "NVDA"):
+        replies[ticker] = lambda: chain(today=real_today())
     first = agx_flow.board("AAPL,NVDA", tmp_path)                  # real clock, background thread
     assert first["rows"] == [] or all(t["pending"] or t["cached"] for t in first["tickers"])
     assert agx_flow.wait_idle(5)
@@ -195,9 +203,11 @@ def test_whole_watchlist_is_read_in_the_background_paced_and_untraded_contracts_
     # time.sleep is the whole program's: count only the readers' own pauses, let every other thread sleep as usual.
     monkeypatch.setattr(agx_flow.time, "sleep", lambda seconds: naps.append(seconds)
                         if threading.current_thread().name.startswith("agx-flow-reader") else real_sleep(seconds))
-    quiet = chain()
-    quiet["callExpDateMap"][_key(3)]["190.0"][0]["totalVolume"] = 0
+    quiet = chain(today=real_today())
+    quiet["callExpDateMap"][_key(3, real_today())]["190.0"][0]["totalVolume"] = 0
     replies["SOFI"] = quiet
+    for ticker in ("NVDA", "PLTR"):
+        replies[ticker] = lambda: chain(today=real_today())
     tickers = ["NVDA", "PLTR", "SOFI"]
     agx_flow.board(tickers, tmp_path)
     assert agx_flow.wait_idle(5)
