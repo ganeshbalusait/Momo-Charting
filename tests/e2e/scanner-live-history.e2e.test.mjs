@@ -196,7 +196,9 @@ for (const phone of [false, true]) {
       await openHistory(page);
       const search = page.locator("input.momx-history-search[aria-label='Search history for a ticker']");
       await search.fill("aapl");
-      await page.locator(ROWS).nth(1).waitFor({ timeout: 10_000 });
+      // The search's own answer, not the day's 3 rows still on screen: leaving before it lands
+      // leaves nothing to bring back (the first run of this test did exactly that).
+      await page.waitForFunction((sel) => document.querySelectorAll(sel).length === 2, ROWS, { timeout: 10_000 });
       const readsBefore = historyReads(app).length;
       slow = true;
       await leaveAndComeBack(page, phone);
@@ -245,14 +247,20 @@ e2eTest("the chosen day and page survive a trip to another page and back", async
     await page.locator(".momx-history-pager button.momx-btn", { hasText: "Older" }).first().click();
     for (let i = 0; i < 40 && !historyReads(app).some((p) => p.get("offset") === "3"); i += 1) await page.waitForTimeout(250);
     assert.ok(historyReads(app).some((p) => p.get("date") === YESTERDAY && p.get("offset") === "3"));
+    const pager = page.locator(".momx-history-pager").first();
+    await page.waitForFunction((sel) => /showing/i.test(document.querySelector(sel)?.innerText || ""), ".momx-history-pager", { timeout: 10_000 });
+    const pageText = (await pager.innerText()).replace(/\s+/g, " ").trim();
     const before = historyReads(app).length;
     await leaveAndComeBack(page, false);
     await page.waitForFunction(([sel, day]) => document.querySelector(sel)?.value === day, [DAY, YESTERDAY], { timeout: 15_000 });
-    for (let i = 0; i < 40 && historyReads(app).length <= before; i += 1) await page.waitForTimeout(250);
+    // 2026-12-04: a past day cannot change, so its rows now come back from memory and the
+    // archive need not be read again. What must hold is the SCREEN: the same day, the same page.
+    await page.locator(ROWS).first().waitFor({ timeout: 15_000 });
+    assert.equal((await pager.innerText()).replace(/\s+/g, " ").trim(), pageText, "back on the same page of that day");
+    await page.waitForTimeout(1_000);
     const back = historyReads(app).slice(before);
-    assert.ok(back.length >= 1, "the page read the archive again on return");
     assert.ok(back.every((p) => p.get("date") === YESTERDAY && p.get("offset") === "3"),
-      `back on the same day and page, never page one of the newest day: ${back.map(String).join(" | ")}`);
+      `any read on return is that same day and page, never page one of the newest day: ${back.map(String).join(" | ")}`);
     assert.deepEqual(app.pageErrors, []);
   });
 });
