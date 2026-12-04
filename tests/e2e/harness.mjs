@@ -219,7 +219,11 @@ export async function openApp({
       try { window.localStorage.setItem(key, value); } catch { /* blocked storage */ }
     }
   }, seeded);
-  await page.goto(new URL(path, BASE_URL).href, { waitUntil: "domcontentloaded", timeout: 60_000 });
+  // 120 s for the first load (2026-12-04): domcontentloaded waits for the whole dev-server module graph (App.jsx
+  // alone is ~7 MB transformed), and while the watchdog's `vite build --watch` rebuild runs (225 s measured) a
+  // fresh browser's first load took over 60 s once, failing the Sector panel spec before it began. Assertions
+  // about the app are unchanged; each spec still has its own 180 s limit.
+  await page.goto(new URL(path, BASE_URL).href, { waitUntil: "domcontentloaded", timeout: 120_000 });
   return {
     context, page, writes, reads, pageErrors, consoleErrors,
     async close() {
