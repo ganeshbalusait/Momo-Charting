@@ -145,7 +145,19 @@ export function withOddsOnLines(lines = [], payload = null, result = null) {
     [`${prefix}target`]: ` · ${Math.round(odds.target || 0)}%`,
     [`${prefix}stop`]: ` · ${Math.round(odds.stop || 0)}%`,
   };
-  return lines.map((line) => (add[line.key] ? { ...line, title: `${line.title}${add[line.key]}` } : line));
+  // Since 2026-12-03 the targets are the C/P Levels strikes ("lvl-<strike>"), so the line the odds were worked out
+  // for may not be called "target": it is the planned side's target line at the target's price.
+  const targetKey = (line) => line.key === `${prefix}target`
+    || (line.key.startsWith(`${prefix}lvl-`) && same(line.price, result.target));
+  const out = lines.map((line) => {
+    const extra = add[line.key] || (targetKey(line) ? add[`${prefix}target`] : "");
+    return extra ? { ...line, title: `${line.title}${extra}` } : line;
+  });
+  if (out.some(targetKey)) return out;
+  // No box at the target's price (the odds are for the full move, the boxes are C/P Levels strikes): draw the Odds
+  // view's own Target line, so the odds of reaching the target still show and never sit on another strike.
+  const target = oddsOnlyLines(result, payload).find((line) => line.key === "target");
+  return target ? [...out, { ...target, key: `${prefix}target` }] : out;
 }
 
 // "Odds" on the chart (2026-11-15, "I want only odds or ROI in chart or

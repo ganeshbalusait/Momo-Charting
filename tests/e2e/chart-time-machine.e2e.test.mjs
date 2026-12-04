@@ -114,9 +114,15 @@ e2eTest("desktop: Odds on the toolbar swaps ROI for the odds; the card switch pi
     await pick(roi, "Both").click();
     assert.equal(await chart.locator("button.oi-finder-chart-roi").getAttribute("aria-pressed"), "true", "Both lights ROI and Odds");
     // Both: the ROI boxes, with the odds on Entry / Target / Stop only.
-    let lines = await waitTitles(page, chart, (all) => all.some((line) => / · 41%$/.test(line.title)));
-    assert.ok(lines.some((line) => line.key === "t1"), "ROI targets still drawn");
-    assert.match(lines.find((line) => line.key === "target").title, /^T\d .* · 41%$/);
+    let lines = await waitTitles(page, chart, (all) => all.some((line) => / · 41%( odds)?$/.test(line.title)));
+    // targets are the C/P Levels strikes ("lvl-<strike>") since 2026-12-03; "t1" when the chain has no levels
+    assert.ok(lines.some((line) => line.key === "t1" || line.key.startsWith("lvl-")), "ROI targets still drawn");
+    // the target's odds sit on ONE line: the C/P Levels box at the target's price, or (no box there, since the odds
+    // are for the full move) the Odds view's own Target line (2026-12-03)
+    const withTargetOdds = lines.filter((line) => / · 41%( odds)?$/.test(line.title));
+    assert.equal(withTargetOdds.length, 1, "the target's odds are on one line");
+    assert.ok(withTargetOdds[0].key === "target" || withTargetOdds[0].key.startsWith("lvl-"), withTargetOdds[0].key);
+    assert.match(withTargetOdds[0].title, /^(T\d .* · 41%|Target .* · 41% odds)$/);
     assert.match(lines.find((line) => line.key === "stop").title, /−50% .* · 28%$/);
     assert.match(lines.find((line) => line.key === "entry").title, / · 31% neither$/);
     // Odds: just three lines, each only its price and odds.

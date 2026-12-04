@@ -108,3 +108,37 @@ test("the chart switch: ROI boxes, only the three odds lines, or both", async ()
   assert.match(oddsOnlyLines({ ...result, target: 360 }, answer)[1].title, /odds…$/);
   assert.deepEqual(oddsOnlyLines({ ...result, stopStock: null }, answer), []);
 });
+
+test("C/P Levels targets: the target odds go on the line at the target's price, whatever its name", async () => {
+  // 2026-12-03: the chart's T1..T3 became the C/P Levels strikes ("lvl-<strike>"), so no line is called "target"
+  // any more and Both lost the odds of reaching the target (chart-time-machine e2e: no "· 41%" line).
+  const { withOddsOnLines } = await import("./chartTimeMachine.js");
+  const lines = [
+    { key: "entry", price: 346.4, title: "Entry 346.40" },
+    { key: "lvl-347.5", price: 347.5, title: "T1 347.50  +63%" },
+    { key: "lvl-350", price: 350, title: "T2 350.00  +275%" },
+    { key: "lvl-352.5", price: 352.5, title: "T3 352.50  +596%" },
+    { key: "stop", price: 344.88, title: "Stop 344.88  −50%" },
+  ];
+  const result = { side: "CALL", target: 352.5, stopStock: 344.88 };
+  const answer = { ok: true, side: "CALL", target: 352.5, stop: 344.88, odds: { target: 41, stop: 28, neither: 31 } };
+  assert.deepEqual(withOddsOnLines(lines, answer, result).map((line) => line.title), [
+    "Entry 346.40 · 31% neither", "T1 347.50  +63%", "T2 350.00  +275%", "T3 352.50  +596% · 41%", "Stop 344.88  −50% · 28%",
+  ]);
+  // calls and puts drawn together: only the planned side's line at that price
+  const both = [{ key: "entry", price: 346.4, title: "Entry" }, { key: "c-lvl-352.5", price: 352.5, title: "C" },
+    { key: "p-lvl-340", price: 340, title: "P" }, { key: "c-stop", price: 344.88, title: "CS" }];
+  assert.deepEqual(withOddsOnLines(both, answer, result).map((line) => line.title), ["Entry · 31% neither", "C · 41%", "P", "CS · 28%"]);
+  // no box at the target's price (the odds are for the full move, the boxes are C/P Levels strikes): the odds are
+  // not put on some other strike; the Odds view's own Target line is added, so the target's odds still show
+  const elsewhere = lines.filter((line) => line.key !== "lvl-352.5");
+  const full = { ...result, ready: true, target: 352.38, roiPercent: 590, projectedValue: 1.66 };
+  const out = withOddsOnLines(elsewhere, { ...answer, target: 352.38 }, full);
+  assert.deepEqual(out.map((line) => line.key), ["entry", "lvl-347.5", "lvl-350", "stop", "target"]);
+  assert.deepEqual(out.filter((line) => / · 41%/.test(line.title)).map((line) => [line.key, line.price, line.title]),
+    [["target", 352.38, "Target 352.38  +590%  $1.66 · 41% odds"]]);
+  // calls and puts together: the added line carries the side's prefix
+  const sides = withOddsOnLines([{ key: "entry", price: 346.4, title: "Entry" }, { key: "c-lvl-350", price: 350, title: "C" }],
+    { ...answer, target: 352.38 }, full);
+  assert.deepEqual(sides.map((line) => line.key), ["entry", "c-lvl-350", "c-target"]);
+});
