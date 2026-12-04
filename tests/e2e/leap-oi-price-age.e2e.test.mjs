@@ -41,7 +41,14 @@ function readAt(board, iso) {
   };
 }
 
-const etTime = (date) => date.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+// The read time as the card says it. Between midnight and 5 AM ET "5 hours ago" is yesterday, and the card then names
+// the day ("Thu 10:25 PM ET"): the full run at 03:20 ET on 2026-12-04 failed for expecting the time alone.
+const ET = { timeZone: "America/New_York" };
+const etTime = (date, now = new Date()) => {
+  const time = date.toLocaleTimeString("en-US", { ...ET, hour: "numeric", minute: "2-digit" });
+  const sameDay = date.toLocaleDateString("en-US", ET) === now.toLocaleDateString("en-US", ET);
+  return sameDay ? time : `${date.toLocaleDateString("en-US", { ...ET, weekday: "short" })} ${time}`;
+};
 
 for (const [label, viewport] of WIDTHS) {
   const size = viewport ? { viewport } : {};
