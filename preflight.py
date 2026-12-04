@@ -1036,6 +1036,18 @@ def check_chart_prewarm(ctx: Context) -> dict:
             "The chart pre-warmer has not completed a cycle for %s. Charts will open "
             "cold and slow. This needs a backend restart, which nothing here will do "
             "automatically." % _minutes(cycle_age))
+    elif prewarm.get("state") in ("closed", "paused"):
+        # 2026-12-04 00:26 ET: "running but NOTHING queued" was printed while the backend said
+        # state "closed" - the pre-warmer stops on purpose overnight (20:00-03:30 ET) and on
+        # weekends, when no new bars exist. That is not a fault; say what it is.
+        if prewarm.get("state") == "closed":
+            status, detail = "unknown", (
+                "Not measured - the pre-warmer is closed for the night or the weekend by design "
+                "(it runs 03:30-20:00 ET on weekdays). Re-run after 03:30 ET for a real answer.")
+        else:
+            status, detail = "warn", (
+                "The pre-warmer is paused, so charts you open now are built from cold. It "
+                "resumes by itself when the pause ends.")
     elif candidates == 0:
         status, detail = "warn", (
             "The pre-warmer is running but has NOTHING queued, so no chart is being kept "

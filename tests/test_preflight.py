@@ -1053,6 +1053,26 @@ def test_chart_prewarm_warns_when_it_has_nothing_queued(tmp_path):
     assert "NOTHING queued" in outcome["detail"]
 
 
+def test_chart_prewarm_closed_overnight_is_not_measured_not_a_warning(tmp_path):
+    """2026-12-04 00:26 ET: health said state "closed" (overnight, by design) and the check
+    printed "running but NOTHING queued". Closed is not measured; paused is still a warning;
+    a running pre-warmer with nothing queued is still the warning above."""
+    def health(state):
+        def fake_get(url, timeout=20.0, headers=None):
+            return {"ok": True, "status": 200, "seconds": 0.0, "body": "", "error": "",
+                    "json": {"chartPrewarm": {"state": state, "candidates": 0, "warm": 0, "behind": 0,
+                                              "cold": 0, "skipped": 0, "enabled": True,
+                                              "lastCycleAt": at().isoformat()}}}
+        return fake_get
+
+    closed = preflight.check_chart_prewarm(ctx_for(tmp_path, http_get=health("closed")))
+    assert closed["status"] == "unknown" and "by design" in closed["detail"]
+    assert "NOTHING queued" not in closed["detail"]
+    assert preflight.check_chart_prewarm(ctx_for(tmp_path, http_get=health("paused")))["status"] == "warn"
+    running = preflight.check_chart_prewarm(ctx_for(tmp_path, http_get=health("running")))
+    assert running["status"] == "warn" and "NOTHING queued" in running["detail"]
+
+
 def test_scanner_history_says_so_when_no_momx_board_archive_exists(tmp_path):
     artifacts = tmp_path / "artifacts"
     day = at(hour=8).date().isoformat()
