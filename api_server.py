@@ -5090,6 +5090,12 @@ class DashboardState:
     #: effectively uncapped.
     OI_FINDER_REFRESH_MAX_COOLDOWN_SECONDS = 300.0
 
+    #: A chain-panel (compact) rebuild of one symbol waits at least this long after the last one (2026-12-04,
+    #: "check why app is very slow like chatting"): with a 15 s fresh window and a hold equal to the 6-14 s build,
+    #: every 15 s chain poll rebuilt SPY and QQQ about twice a minute on a laptop at 96% CPU. The panel keeps
+    #: showing the last chain meanwhile; a manual Refresh (force=1) still builds at once.
+    OI_FINDER_COMPACT_MIN_REBUILD_SECONDS = 30.0
+
     @classmethod
     def _oi_finder_refresh_backoff(cls, elapsed_seconds: float) -> float:
         """How long to wait before this symbol may rebuild again.
@@ -5192,11 +5198,13 @@ class DashboardState:
                     research_section=normalized_research_section,
                 )
             finally:
+                hold = self._oi_finder_refresh_backoff(time.monotonic() - started_at)
+                # Only once a chain is held: a ticker whose build failed has nothing to show, so it retries as before.
+                if compact and normalized_symbol in (getattr(self, "oi_finder_chain_cache", None) or {}):
+                    hold = max(hold, self.OI_FINDER_COMPACT_MIN_REBUILD_SECONDS)
                 with self.oi_finder_lock:
                     self.oi_finder_background_refreshes.discard(refresh_key)
-                    self.oi_finder_refresh_cooldown[refresh_key] = (
-                        time.monotonic() + self._oi_finder_refresh_backoff(time.monotonic() - started_at)
-                    )
+                    self.oi_finder_refresh_cooldown[refresh_key] = time.monotonic() + hold
 
         self.oi_finder_refresh_pool.submit(refresh)
 
@@ -11504,6 +11512,8 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
                         with lock:
                             self._news_feed_last_refresh = result
                             self._news_feed_last_refresh_at = time.monotonic()
+                        # New headlines landed: the next read rebuilds the kept rows behind the reader.
+                        self._news_feed_rows_mark_new_headlines()
                     except Exception:
                         pass
                     finally:
@@ -11515,6 +11525,84 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             return last
         return {"message": "Loading the latest headlines in the background."}
 
+    #: How long the news feed's rows are reused (2026-12-04, "check why app is very slow like chatting"): every
+    #: GET re-read, re-labelled and re-packed hundreds of headlines and took 27-31 s on the busy laptop. An older
+    #: copy is served at once while ONE rebuild runs behind it; the refresh button still reads fresh rows.
+    NEWS_FEED_ROWS_FRESH_SECONDS = 30.0
+
+    _NEWS_FEED_ROWS_LOCK_GUARD = threading.Lock()
+
+    def _news_feed_rows_lock_get(self) -> threading.Lock:
+        lock = getattr(self, "_news_feed_rows_lock", None)
+        if lock is None:
+            with DashboardState._NEWS_FEED_ROWS_LOCK_GUARD:
+                lock = getattr(self, "_news_feed_rows_lock", None)
+                if lock is None:
+                    lock = threading.Lock()
+                    self._news_feed_rows_lock = lock
+        return lock
+
+    def _news_feed_rows_mark_new_headlines(self) -> None:
+        """A background scrape landed: the kept rows are old, and the next rebuild reads the store fresh."""
+        with self._news_feed_rows_lock_get():
+            self._news_feed_rows_gen = int(getattr(self, "_news_feed_rows_gen", 0) or 0) + 1
+            self._news_feed_rows_dirty = True
+            self._news_feed_rows_at = 0.0
+
+    def _news_feed_rows_kept(self) -> tuple[list, list]:
+        """The kept (catalysts, index) rows; rebuilt behind the reader once older than the fresh window."""
+        lock = self._news_feed_rows_lock_get()
+        with lock:
+            kept = getattr(self, "_news_feed_rows", None)
+            age = time.monotonic() - float(getattr(self, "_news_feed_rows_at", 0.0) or 0.0)
+            if kept is not None:
+                if age >= self.NEWS_FEED_ROWS_FRESH_SECONDS and not getattr(self, "_news_feed_rows_building", False):
+                    self._news_feed_rows_building = True
+                    gen = int(getattr(self, "_news_feed_rows_gen", 0) or 0)
+                    fresh_read = bool(getattr(self, "_news_feed_rows_dirty", False))
+
+                    def rebuild() -> None:
+                        try:
+                            self._news_feed_rows_build(fresh_read, only_if_gen=gen)
+                        except Exception:  # noqa: BLE001 - the old rows keep serving
+                            pass
+                        finally:
+                            with lock:
+                                self._news_feed_rows_building = False
+
+                    try:
+                        threading.Thread(target=rebuild, name="news-feed-rows", daemon=True).start()
+                    except Exception:  # noqa: BLE001 - no thread: try again on the next read, never freeze
+                        self._news_feed_rows_building = False
+                return kept
+        return self._news_feed_rows_build(False)
+
+    def _news_feed_rows_build(self, force: bool, only_if_gen: int | None = None) -> tuple[list, list]:
+        """Read and keep the rows. A background rebuild (only_if_gen) does not store if newer rows or new
+        headlines arrived while it read - the refresh button's rows are never put back to older ones."""
+        lock = self._news_feed_rows_lock_get()
+        if only_if_gen is None:
+            with lock:
+                self._news_feed_rows_gen = int(getattr(self, "_news_feed_rows_gen", 0) or 0) + 1
+                gen = self._news_feed_rows_gen
+        else:
+            gen = only_if_gen
+        catalysts, index = self._news_feed_rows_read(force)
+        with lock:
+            if int(getattr(self, "_news_feed_rows_gen", 0) or 0) == gen:
+                self._news_feed_rows = (catalysts, index)
+                self._news_feed_rows_at = time.monotonic()
+                if force:
+                    self._news_feed_rows_dirty = False
+                if only_if_gen is None:
+                    # A rebuild that started while this read ran holds older rows: it must not store over these.
+                    self._news_feed_rows_gen = gen + 1
+            elif getattr(self, "_news_feed_rows", None) is None:
+                # Nothing kept yet: keep these, marked old, so the next read serves them and rebuilds behind.
+                self._news_feed_rows = (catalysts, index)
+                self._news_feed_rows_at = 0.0
+        return catalysts, index
+
     def load_news(self, symbols: list[str] | None = None, scrape_now: bool = True) -> dict:
         refresh = (self._refresh_catalyst_information(symbols) if scrape_now
                    else self._news_feed_refresh_in_background())
@@ -11522,8 +11610,20 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             self._news_feed_last_refresh = refresh
             self._news_feed_last_refresh_at = time.monotonic()
         self.action_message = refresh.get("message", "")
-        catalysts = _frame_records(self._recent_catalysts_or_empty(limit=settings.news.feed_rows, force=scrape_now))
-        index = _frame_records(self._latest_catalysts_or_empty(force=scrape_now))
+        if scrape_now:
+            catalysts, index = self._news_feed_rows_build(True)
+        else:
+            catalysts, index = self._news_feed_rows_kept()
+        return {
+            "actionMessage": self.action_message,
+            "catalysts": catalysts,
+            "catalystIndex": index,
+            "newsFeedMeta": {key: value for key, value in refresh.items() if key != "message"},
+        }
+
+    def _news_feed_rows_read(self, force: bool) -> tuple[list, list]:
+        catalysts = _frame_records(self._recent_catalysts_or_empty(limit=settings.news.feed_rows, force=force))
+        index = _frame_records(self._latest_catalysts_or_empty(force=force))
         # Jev's saved label on each headline (his ask 2026-10-03: "NEWS in chart right
         # side also with Jev bullish/bearish"). Same rows as the MomX store, same keys
         # (news_jev.item_key: url, else symbol + headline) - a lookup, no new Jev calls.
@@ -11536,12 +11636,7 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             judge.annotate({"feed": [row for row in catalysts + index if isinstance(row, dict)]})
         except Exception:  # noqa: BLE001 - Jev never breaks the news feed
             pass
-        return {
-            "actionMessage": self.action_message,
-            "catalysts": catalysts,
-            "catalystIndex": index,
-            "newsFeedMeta": {key: value for key, value in refresh.items() if key != "message"},
-        }
+        return catalysts, index
 
     def time_machine_payload(self, symbol: str, side: str = "CALL", spot: float = 0.0,
                              target: float = 0.0, stop: float = 0.0, paths: int = 0) -> dict:

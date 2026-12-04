@@ -73,6 +73,9 @@ def news(monkeypatch):
     monkeypatch.setattr(state, "_news_feed_last_refresh", None, raising=False)
     monkeypatch.setattr(state, "_news_feed_last_refresh_at", 0.0, raising=False)
     monkeypatch.setattr(state, "_news_feed_bg_running", False, raising=False)
+    monkeypatch.setattr(state, "_news_feed_rows", None, raising=False)
+    monkeypatch.setattr(state, "_news_feed_rows_at", 0.0, raising=False)
+    monkeypatch.setattr(state, "_news_feed_rows_building", False, raising=False)
     return SimpleNamespace(state=state, engine=engine, headline=engine.rows[0]["headline"])
 
 
@@ -129,3 +132,24 @@ def test_no_symbols_scrapes_the_first_40_watchlist_names(news, monkeypatch):
     assert status == 200, body
     assert news.engine.calls == [watchlist[:40]]
     assert body["newsFeedMeta"]["symbolsScanned"] == 40
+
+
+# 2026-12-04, "check why app is very slow like chatting" / "Do it now": a second GET inside the fresh window is
+# answered from the kept rows, with no new database read or Jev labelling; the refresh button still reads fresh.
+def test_a_second_news_feed_get_reuses_the_kept_rows(news, monkeypatch):
+    reads = []
+    real = news.state._recent_catalysts_or_empty
+
+    def counted(*args, **kwargs):
+        reads.append(kwargs.get("force"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(news.state, "_recent_catalysts_or_empty", counted)
+    with running_api() as api:
+        status, first = api.post("/api/news-feed", {"symbols": ["AAPL"]})
+        assert status == 200, first
+        _wait_background_scrape(news.state)
+        status, second = api.get("/api/news-feed")
+        assert status == 200, second
+    assert reads == [True], "the GET after a refresh reuses the rows the refresh just read"
+    assert any(row.get("headline") == news.headline for row in second["catalysts"])

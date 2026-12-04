@@ -308,7 +308,8 @@ def test_a_signed_out_tunnel_visitor_is_refused(chain_env):
 @pytest.mark.xfail(strict=True, reason=(
     "Invalid-symbol rebuild loop (memory: OPEN): a well-formed ticker with no options "
     "is never remembered as missing - its failure is not cached and the cooldown equals "
-    "the (instant) build time, so every 15 s poll asks Schwab and Tradier again."))
+    "the (instant) build time, so every 15 s poll asks Schwab and Tradier again. "
+    "The 2026-12-04 30 s chain floor deliberately skips failed builds so a new ticker is not left on the spinner."))
 def test_a_ticker_with_no_options_is_not_rebuilt_on_every_poll(monkeypatch, tmp_path):
     # Not chain_env: this test needs the REAL background rebuild, run inline on
     # scratch state so nothing outlives the test.
