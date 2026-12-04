@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { readHistoryMemory, resetHistoryMemoryForTests, writeHistoryMemory } from "./momxHistoryMemory.js";
+import { heldHistoryPayload, holdHistoryPayload, readHistoryMemory, resetHistoryMemoryForTests, writeHistoryMemory } from "./momxHistoryMemory.js";
 
 const KEY = "momx-history-memory.v2";
 const NOW = Date.UTC(2026, 11, 4, 5, 0); // Fri 4 Dec 2026, 00:00 ET
@@ -115,4 +115,33 @@ test("a browser that refuses storage still remembers in memory", () => {
   globalThis.window = { get localStorage() { throw new Error("blocked"); } };
   writeHistoryMemory("Watchlist", { search: "ENPH" }, NOW);
   assert.equal(readHistoryMemory("Watchlist", NOW).search, "ENPH");
+});
+
+// 2026-12-04, again "my search history is gone": the search box came back but its rows were
+// fetched from nothing (37 s for a 30-day ticker search). The rows of a request are held.
+test("the rows a search showed are held for that same request and nothing else", () => {
+  const nvda = { list: "Mag7", symbol: "NVDA", rows: [{ symbol: "NVDA" }] };
+  holdHistoryPayload("Mag7|sym:NVDA", nvda);
+  assert.equal(heldHistoryPayload("Mag7|sym:NVDA"), nvda);
+  assert.equal(heldHistoryPayload("Mag7|sym:AAPL"), null, "another ticker is not shown these rows");
+  assert.equal(heldHistoryPayload("Watchlist|sym:NVDA"), null, "another list is not shown these rows");
+  assert.equal(heldHistoryPayload(""), null);
+  holdHistoryPayload("Mag7|sym:NVDA", null);
+  assert.equal(heldHistoryPayload("Mag7|sym:NVDA"), nvda, "an empty answer never replaces real rows");
+});
+
+test("a newer answer replaces the held rows, and only the last eight requests are kept", () => {
+  holdHistoryPayload("Mag7|sym:NVDA", { rows: [1] });
+  holdHistoryPayload("Mag7|sym:NVDA", { rows: [1, 2] });
+  assert.deepEqual(heldHistoryPayload("Mag7|sym:NVDA").rows, [1, 2]);
+  for (let i = 0; i < 8; i += 1) holdHistoryPayload(`Mag7|day:${i}`, { rows: [i] });
+  assert.equal(heldHistoryPayload("Mag7|sym:NVDA"), null, "the oldest request goes first");
+  assert.deepEqual(heldHistoryPayload("Mag7|day:7").rows, [7]);
+  assert.deepEqual(heldHistoryPayload("Mag7|day:0").rows, [0]);
+});
+
+test("held rows stay in memory only, never in the browser's saved copy", () => {
+  const held = fakeLocal();
+  holdHistoryPayload("Mag7|sym:NVDA", { rows: ["x".repeat(1000)] });
+  assert.equal(held.size, 0);
 });

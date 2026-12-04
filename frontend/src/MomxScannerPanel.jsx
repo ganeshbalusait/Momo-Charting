@@ -7,7 +7,7 @@ import { readScannerBoard } from "./scannerBoardRead.js";
 import { directionCounts, otherDirectionUrl, otherSideRows, showsDirectionCounts } from "./momxDirectionCounts.js";
 import { createLiveRowProjector, liveQuote } from "./scannerLiveRows.js";
 import { PHONE_SKITTLES_TFS, phoneRowSummary } from "./momxPhoneCard.js";
-import { readHistoryMemory, writeHistoryMemory } from "./momxHistoryMemory.js";
+import { heldHistoryPayload, holdHistoryPayload, readHistoryMemory, writeHistoryMemory } from "./momxHistoryMemory.js";
 import { subscribePendingScannerLink, takePendingScannerLink } from "./appLinks.js";
 
 function useScannerReadFetch() {
@@ -5021,7 +5021,6 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
   const [findBusy, setFindBusy] = useState(false);
   const [findError, setFindError] = useState("");
 
-  const historyCacheRef = useRef(new Map());
   const historySeqRef = useRef(0);
   // Which request the payload on screen answered: a chat link's time waits for
   // the payload of the day it named, not whatever was already here.
@@ -5148,14 +5147,14 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
       // Only a PAST day is immutable; today / newest / search keep growing.
       const immutable =
         request.mode === "day" && Boolean(historyDate) && historyDate !== etDayIso();
-      if (!force && immutable) {
-        const held = historyCacheRef.current.get(request.key);
-        if (held) {
-          historyPayloadKeyRef.current = request.key;
-          setHistoryPayload(held);
-          setHistoryError("");
-          return;
-        }
+      // The rows this same request showed last time, even from before he went to another tab
+      // (2026-12-04): shown at once, then refreshed behind them unless the day can't change.
+      const held = force ? null : heldHistoryPayload(request.key);
+      if (held) {
+        historyPayloadKeyRef.current = request.key;
+        setHistoryPayload(held);
+        setHistoryError("");
+        if (immutable) return;
       }
       const seq = ++historySeqRef.current;
       setHistoryLoading(true);
@@ -5173,7 +5172,7 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
         if (!payload || typeof payload !== "object") {
           throw new Error("History sent a reply this page could not read.");
         }
-        historyCacheRef.current.set(request.key, payload);
+        holdHistoryPayload(request.key, payload);
         historyPayloadKeyRef.current = request.key;
         setHistoryPayload(payload);
         setHistoryError("");

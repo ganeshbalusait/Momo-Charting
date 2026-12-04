@@ -179,6 +179,37 @@ for (const phone of [false, true]) {
   });
 }
 
+// 2026-12-04, Ganesh again: "if I come back my search history is gone". The box came back, but
+// its rows were read again from nothing, and the real 30-day ticker search took 37 seconds: the
+// table said "Loading..." long enough to look lost. Here every read after the trip answers only
+// after 20 seconds, like the real server; the rows must be back long before that, and a quiet
+// refresh still goes out behind them.
+for (const phone of [false, true]) {
+  e2eTest(`coming back shows the search's rows at once, not after a slow re-read (${phone ? "phone" : "desktop"})`, async () => {
+    let slow = false;
+    const slowArchive = async (read) => {
+      if (slow) await new Promise((resolve) => setTimeout(resolve, 20_000));
+      return archive(read);
+    };
+    await withApp({ view: "MomX Scanner", ...(phone ? { viewport: PHONE } : {}), storage: BASE, fakeReads: { "GET /api/momx-scanner/history": slowArchive } }, async (app) => {
+      const { page } = app;
+      await openHistory(page);
+      const search = page.locator("input.momx-history-search[aria-label='Search history for a ticker']");
+      await search.fill("aapl");
+      await page.locator(ROWS).nth(1).waitFor({ timeout: 10_000 });
+      const readsBefore = historyReads(app).length;
+      slow = true;
+      await leaveAndComeBack(page, phone);
+      await page.locator(ROWS).nth(1).waitFor({ timeout: 3_000 });
+      assert.equal(await page.locator(ROWS).count(), 2, "the AAPL rows from both days are on screen at once");
+      assert.equal(await search.inputValue(), "aapl");
+      const later = historyReads(app).slice(readsBefore);
+      assert.ok(later.some((params) => params.get("symbol") === "AAPL"), "the rows are still refreshed behind the scenes");
+      assert.deepEqual(app.pageErrors, []);
+    });
+  });
+}
+
 // "Until I clear the search history it should stay": a reload (the app closed and opened
 // again) still has the search; Clear is what empties it, and then it stays empty.
 e2eTest("a ticker search stays after a reload until Clear is pressed", async () => {

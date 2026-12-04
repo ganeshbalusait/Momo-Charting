@@ -89,9 +89,30 @@ export function writeHistoryMemory(list, patch, nowMs = Date.now()) {
   }
 }
 
+// The rows History last showed, by request (list, day, ticker, page), held while the app stays
+// open (2026-12-04, Ganesh again: "if I come back my search history is gone"). The search box
+// came back, but its rows were fetched from nothing, and a ticker search over 30 days took
+// 37 seconds (2.8 MB): the table read "Loading..." long enough to look lost. Now the rows he
+// left come back at once and are refreshed quietly behind them. Memory only: one search can be
+// megabytes, too big for the browser's storage. The last few requests, newest kept.
+const PAYLOAD_LIMIT = 8;
+const payloads = new Map();
+
+export function holdHistoryPayload(key, payload) {
+  if (!key || !payload || typeof payload !== "object") return;
+  payloads.delete(key);
+  payloads.set(key, payload);
+  while (payloads.size > PAYLOAD_LIMIT) payloads.delete(payloads.keys().next().value);
+}
+
+export function heldHistoryPayload(key) {
+  return (key && payloads.get(key)) || null;
+}
+
 // Tests only.
 export function resetHistoryMemoryForTests() {
   memory.clear();
+  payloads.clear();
   try {
     storage()?.removeItem(STORAGE_KEY);
   } catch {
