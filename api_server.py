@@ -11621,6 +11621,25 @@ $words = @($result.Lines | ForEach-Object { $_.Words } | ForEach-Object {
             "newsFeedMeta": {key: value for key, value in refresh.items() if key != "message"},
         }
 
+    def news_feed_packed_body(self, payload: dict, gzip_ok: bool, pack) -> tuple[bytes, str]:
+        """GET /api/news-feed's packed reply, kept while the rows and the scrape status are unchanged (2026-12-04
+        "do it now": turning ~4 MB of headlines into JSON and zipping it took seconds on every open). The kept
+        rows are the same list objects until they are rebuilt, so the check is an identity test, not a compare."""
+        meta = json.dumps(payload.get("newsFeedMeta"), sort_keys=True, default=str)
+        catalysts, index, message = payload.get("catalysts"), payload.get("catalystIndex"), payload.get("actionMessage")
+        store = getattr(self, "_news_feed_packed", None)
+        if not isinstance(store, dict):
+            store = {}
+            self._news_feed_packed = store
+        held = store.get(bool(gzip_ok))
+        if held and held[0] is catalysts and held[1] is index and held[2] == message and held[3] == meta:
+            return held[4]
+        packed = pack(payload)
+        for key in [key for key, kept in store.items() if kept[0] is not catalysts]:
+            store.pop(key, None)  # a copy of older rows: never re-sent, so do not keep its ~4 MB
+        store[bool(gzip_ok)] = (catalysts, index, message, meta, packed)
+        return packed
+
     def _news_feed_rows_read(self, force: bool) -> tuple[list, list]:
         catalysts = _frame_records(self._recent_catalysts_or_empty(limit=settings.news.feed_rows, force=force))
         index = _frame_records(self._latest_catalysts_or_empty(force=force))
@@ -23614,14 +23633,17 @@ class ApiHandler(BaseHTTPRequestHandler):
             body = encode(_serialize_value(payload), allow_nan=True)
         if len(body) < self.GZIP_MIN_BYTES:
             return body, ""
-        accepted = str(self.headers.get("Accept-Encoding", "") or "").lower()
-        # "gzip;q=0" is an explicit refusal, not an offer.
-        if not any(
-            part.strip().startswith("gzip") and not part.strip().endswith("q=0")
-            for part in accepted.split(",")
-        ):
+        if not self._accepts_gzip():
             return body, ""
         return gzip.compress(body, self.GZIP_LEVEL), "gzip"
+
+    def _accepts_gzip(self) -> bool:
+        accepted = str(self.headers.get("Accept-Encoding", "") or "").lower()
+        # "gzip;q=0" is an explicit refusal, not an offer.
+        return any(
+            part.strip().startswith("gzip") and not part.strip().endswith("q=0")
+            for part in accepted.split(",")
+        )
 
     def _send_json_with_cookies(self, status: HTTPStatus, payload: dict, cookie_headers: list) -> None:
         response, encoding = self._json_response_body(payload)
@@ -24726,8 +24748,11 @@ class ApiHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, STATE.momx_news_latest(symbols))
                 return
             if parsed.path == "/api/news-feed":
-                # Stored rows at once; any scrape runs in the background (see load_news).
-                self._send_json(HTTPStatus.OK, STATE.load_news(scrape_now=False))
+                # Stored rows at once; any scrape runs in the background (see load_news). The packed reply is
+                # kept while nothing changed (news_feed_packed_body).
+                body, encoding = STATE.news_feed_packed_body(
+                    STATE.load_news(scrape_now=False), self._accepts_gzip(), self._json_response_body)
+                self._send_json_body(HTTPStatus.OK, body, encoding)
                 return
             if parsed.path == "/api/forex-factory-us-news":
                 query = parse_qs(parsed.query)
@@ -26094,6 +26119,9 @@ class ApiHandler(BaseHTTPRequestHandler):
 
     def _send_json(self, status: HTTPStatus, payload: dict) -> None:
         response, encoding = self._json_response_body(payload)
+        self._send_json_body(status, response, encoding)
+
+    def _send_json_body(self, status: HTTPStatus, response: bytes, encoding: str) -> None:
         try:
             self.send_response(status.value)
             self.send_header("Content-Type", "application/json")

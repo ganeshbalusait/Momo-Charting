@@ -153,3 +153,28 @@ def test_a_second_news_feed_get_reuses_the_kept_rows(news, monkeypatch):
         assert status == 200, second
     assert reads == [True], "the GET after a refresh reuses the rows the refresh just read"
     assert any(row.get("headline") == news.headline for row in second["catalysts"])
+
+
+# 2026-12-04 "do it now": the second GET re-sends the kept packed reply, byte for byte, without packing again.
+def test_a_second_news_feed_get_resends_the_kept_packed_reply(news, monkeypatch):
+    packs = []
+    real = api_server.ApiHandler._json_response_body
+
+    def counted(self, payload):
+        if isinstance(payload, dict) and "catalystIndex" in payload:
+            packs.append(1)
+        return real(self, payload)
+
+    monkeypatch.setattr(api_server.ApiHandler, "_json_response_body", counted)
+    monkeypatch.setattr(news.state, "_news_feed_packed", {}, raising=False)
+    with running_api() as api:
+        status, _ = api.post("/api/news-feed", {"symbols": ["AAPL"]})
+        assert status == 200
+        _wait_background_scrape(news.state)
+        status, first = api.get("/api/news-feed")
+        assert status == 200, first
+        status, second = api.get("/api/news-feed")
+    assert status == 200
+    assert first == second
+    assert any(row.get("headline") == news.headline for row in second["catalysts"])
+    assert len(packs) == 2, f"POST packed once, the two GETs packed once together: {len(packs)}"

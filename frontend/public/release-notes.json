@@ -2,6 +2,13 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-04T12:25:55-05:00",
+      "heading": "News Feed opens almost at once",
+      "items": [
+        "The News Feed's headline list is now kept ready to send, so opening it again no longer re-packs thousands of headlines each time. It is packed again only when new headlines or a new source status arrive."
+      ]
+    },
+    {
       "at": "2026-12-04T12:05:00-05:00",
       "heading": "Scanner: your list order, and how old each list is",
       "items": [

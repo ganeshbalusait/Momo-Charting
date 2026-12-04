@@ -223,3 +223,55 @@ def test_a_rebuild_thread_that_cannot_start_does_not_freeze_the_feed(monkeypatch
     monkeypatch.setattr(api_server.threading, "Thread", NoThread)
     state.load_news(scrape_now=False)
     assert state._news_feed_rows_building is False
+
+
+# 2026-12-04 "do it now": after the kept rows, each News Feed open still spent seconds turning ~4 MB of headlines
+# into JSON and zipping it. The packed reply is now kept and re-sent until the rows or the scrape status change.
+def _packer():
+    packs = []
+
+    def pack(payload):
+        packs.append(payload)
+        return f"packed {len(packs)}".encode(), "gzip"
+
+    return packs, pack
+
+
+def test_the_packed_news_reply_is_reused_while_nothing_changed():
+    state, reads = _counting_state()
+    packs, pack = _packer()
+    first = state.news_feed_packed_body(state.load_news(scrape_now=False), True, pack)
+    second = state.news_feed_packed_body(state.load_news(scrape_now=False), True, pack)
+    assert first == second == (b"packed 1", "gzip")
+    assert len(packs) == 1
+
+
+def test_new_rows_or_a_new_scrape_status_are_packed_again():
+    state, reads = _counting_state()
+    packs, pack = _packer()
+    state.news_feed_packed_body(state.load_news(scrape_now=False), True, pack)
+    state.load_news(None, scrape_now=True)  # the refresh button: new rows
+    assert state.news_feed_packed_body(state.load_news(scrape_now=False), True, pack)[0] == b"packed 2"
+    state._news_feed_last_refresh = {"message": "refreshed", "sources": [{"label": "Y", "status": "ok"}]}
+    assert state.news_feed_packed_body(state.load_news(scrape_now=False), True, pack)[0] == b"packed 3"
+
+
+def test_a_plain_reader_and_a_gzip_reader_each_get_their_own_packing():
+    state, reads = _counting_state()
+    packs, pack = _packer()
+    payload = state.load_news(scrape_now=False)
+    state.news_feed_packed_body(payload, True, pack)
+    state.news_feed_packed_body(payload, False, pack)
+    state.news_feed_packed_body(payload, True, pack)
+    state.news_feed_packed_body(payload, False, pack)
+    assert len(packs) == 2
+
+
+def test_a_packed_copy_for_old_rows_is_dropped_when_new_rows_are_packed():
+    # Review nit 2026-12-04: a reader that asked once without gzip kept ~4 MB of old headlines pinned.
+    state, reads = _counting_state()
+    packs, pack = _packer()
+    state.news_feed_packed_body(state.load_news(scrape_now=False), False, pack)
+    state.load_news(None, scrape_now=True)
+    state.news_feed_packed_body(state.load_news(scrape_now=False), True, pack)
+    assert list(state._news_feed_packed) == [True]
