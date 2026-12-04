@@ -1241,7 +1241,7 @@ function MomxListPicker({
                         return asOf ? (
                           <span
                             className={"momx-picker-asof" + (asOf.stale ? " is-stale" : "")}
-                            title={asOf.stale ? "Data is more than 5 minutes old" : "Data as of this time (ET)"}
+                            title={asOf.stale ? "Data is more than 15 minutes old: this list has missed about two refreshes" : "Data as of this time (ET)"}
                           >
                             · {asOf.text}
                           </span>

@@ -6,7 +6,7 @@
       "heading": "Scanner: your list order, and how old each list is",
       "items": [
         "When the scanner has to choose which big list to refresh first, it now goes Mag7, Watchlist, Liquid Movers, Bull Breakout, Bear Breakout, then the 21 and 50 EMA lists. Liquid Movers used to wait behind the EMA lists unless it was the list on screen.",
-        "The WATCHLISTS dropdown now shows when each list's data is from, e.g. \"· 11:22 AM\" (ET). During market hours the time turns amber when it is more than 5 minutes old, so a stale list stands out.",
+        "The WATCHLISTS dropdown now shows when each list's data is from, e.g. \"· 11:22 AM\" (ET). During market hours the time turns amber when it is more than 15 minutes old (about two missed refreshes), so a stuck list stands out. A list with no data shows no time.",
         "The new refresh order starts once the scanner restarts; the time in the dropdown shows now."
       ]
     },

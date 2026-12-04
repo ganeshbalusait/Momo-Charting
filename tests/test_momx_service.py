@@ -986,7 +986,8 @@ def test_lists_give_each_list_its_as_of_time(monkeypatch):
     """2026-12-04: the WATCHLISTS picker shows how old each list is. asOf is
     the newest BAR's time (tapeAsOf) - Liquid Movers borrows the Watchlist's
     scan, so its build time alone would call stale data fresh - else the build
-    time, else None while the list is still building."""
+    time. No bar time (a dead feed, or still building) sends None: the build
+    time would label a dead feed fresh."""
     from momx import service
     monkeypatch.setattr(service, "_STATES", {})
     monkeypatch.setattr(service.board, "load_universes",
@@ -997,5 +998,5 @@ def test_lists_give_each_list_its_as_of_time(monkeypatch):
     service._state("Mag7").payload = {"generatedAt": "2026-12-04T16:29:00+00:00"}
     by_name = {item["name"]: item for item in service.lists()["lists"]}
     assert by_name["Liquid Movers"]["asOf"] == "2026-12-04T16:22:00+00:00"
-    assert by_name["Mag7"]["asOf"] == "2026-12-04T16:29:00+00:00"
+    assert by_name["Mag7"]["asOf"] is None
     assert by_name["Swing"]["asOf"] is None and by_name["Swing"]["warming"] is True

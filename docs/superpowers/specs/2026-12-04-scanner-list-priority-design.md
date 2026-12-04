@@ -44,9 +44,13 @@ Ganesh: scanner lists "look stale". He set the order he cares about:
 - EMA lists drop to after the breakouts (they were #3 and #4).
 - Time shown as an ET clock time in the same style as the header (`11:22 AM`),
   not "3m ago", so it matches the clock he already reads.
-- The time turns amber when it is more than 5 minutes old during market
+- The time turns amber when it is more than 15 minutes old during market
   hours (09:30-16:00 ET), so a stale list stands out without reading every
-  time. Plain grey otherwise.
+  time. Plain grey otherwise. (Was 5 minutes; changed after review: the time
+  is the newest 5m bar's start and off-screen lists refresh about every 5 min,
+  so 5 would have painted healthy lists amber all day.)
+- No bar time means no time shown - never the build time, which would label
+  a dead feed fresh.
 
 ## For the builder
 

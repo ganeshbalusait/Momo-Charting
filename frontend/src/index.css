@@ -16650,7 +16650,7 @@ button.avatar {
 }
 
 /* When the list's data is from (2026-12-04). Grey when fresh; amber when it
-   is more than 5 minutes old in market hours, the same amber as "building". */
+   is more than 15 minutes old in market hours, the same amber as "building". */
 .momx-picker-asof {
   flex: 0 0 auto;
   font-family: var(--momx-num-font);

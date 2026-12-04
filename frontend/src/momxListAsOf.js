@@ -1,11 +1,14 @@
 // The WATCHLISTS picker's "as of" time (2026-12-04, Ganesh: "lists look
 // stale"). The server sends each list's newest bar time as `asOf`; this turns
 // it into the ET clock time he reads in the header ("11:22 AM") and flags it
-// amber when it is more than five minutes old while the market is open, so a
-// stale list stands out without reading every time. Holidays count as open
+// amber when it is more than 15 minutes old while the market is open, so a
+// stale list stands out without reading every time. Why 15, not 5: the time is
+// the newest 5m bar's START, and a list off screen refreshes about every 5
+// minutes, so a healthy list routinely reads 6-11 minutes old. 15 minutes is
+// about two missed refreshes - a list that is really stuck. Holidays count as open
 // days here: the only effect is an amber time on a day nobody is trading.
 
-const STALE_AFTER_MS = 5 * 60 * 1000;
+const STALE_AFTER_MS = 15 * 60 * 1000;
 const OPEN_MINUTE = 9 * 60 + 30;
 const CLOSE_MINUTE = 16 * 60;
 

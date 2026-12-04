@@ -1624,10 +1624,11 @@ def lists() -> dict:
                 "count": len(symbols),
                 "builtAt": (payload or {}).get("generatedAt"),
                 # The picker's "as of" time (2026-12-04, "lists look stale"):
-                # the newest BAR's time, not the build time - a list that
+                # the newest BAR's time, never the build time - a list that
                 # borrowed another's scan is rebuilt with a fresh stamp on
-                # the same old bars. Build time only when no bar time is known.
-                "asOf": (payload or {}).get("tapeAsOf") or (payload or {}).get("generatedAt"),
+                # the same old bars, and a build with no bars at all (a dead
+                # feed) would read as fresh. No bar time -> None, no time shown.
+                "asOf": (payload or {}).get("tapeAsOf"),
                 "warming": payload is None,
                 # The panel must not offer Delete on a built-in list or
                 # Restore on a user one -- they are different actions with
