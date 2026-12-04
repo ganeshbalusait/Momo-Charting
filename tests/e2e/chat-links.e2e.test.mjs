@@ -277,8 +277,9 @@ e2eTest("a live-board link picks out the ticker; the chat then knows the ticker 
     await ask(page, "go");
     await follow(page, "NVDA live");
     await page.locator(LOOKING, { hasText: "NVDA" }).waitFor({ timeout: 15_000 });
+    // The main board only: Mag7 also lists its BEAR matches in a table underneath (2026-11-16).
     await page.waitForFunction(() => {
-      const rows = [...document.querySelectorAll("table.momx-table:not(.momx-history-table) tbody tr.momx-row td.momx-col-symbol")];
+      const rows = [...document.querySelectorAll("table.momx-table:not(.momx-history-table):not(.momx-other-side-table) tbody tr.momx-row td.momx-col-symbol")];
       return rows.length === 1 && rows[0].textContent.includes("NVDA");
     }, null, { timeout: 15_000 });
     assert.deepEqual(app.pageErrors, []);

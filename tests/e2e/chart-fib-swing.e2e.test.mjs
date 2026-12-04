@@ -7,13 +7,35 @@
 
 import assert from "node:assert/strict";
 
-import { PHONE, e2eTest } from "./harness.mjs";
+import { BASE_URL, PHONE, e2eTest } from "./harness.mjs";
 import {
   card, openIndicators, profilePosts, studyCheckbox, studyRow, waitForTape, withCharts,
 } from "./charts-core.helpers.mjs";
 
 const BIG_SWING = "Big swing Fib";
 const AUTOFIB = "AutoFib — Single TF";
+
+// 2026-12-03: the D / W / M levels come from the daily candles, so whether their
+// tags sat inside a 5-minute chart's prices depended on the market (that night
+// AAPL D 50% / 61.8% were 349.56 / 352.22 on a 344-347 chart, and NVDA M 50%
+// 127.09 on a 146-151 one), and the 5m tests failed by the price. They now read
+// the REAL chart, with every daily candle's high and low set to the last two
+// hours' range, so each D, W and M level lands on screen whatever the market does.
+const RECENT_MINUTES = 120;
+async function chartWithFibInView(read) {
+  const response = await fetch(`${BASE_URL}${read.path}${read.search}`);
+  const payload = await response.json();
+  const bars = Array.isArray(payload?.bars) ? payload.bars.slice(-RECENT_MINUTES) : [];
+  if (/historyStatus=true/.test(read.search) || !bars.length || !Array.isArray(payload.dailyBars)) {
+    return { status: response.status, json: payload };
+  }
+  const low = Math.min(...bars.map((bar) => Number(bar.low)));
+  const high = Math.max(...bars.map((bar) => Number(bar.high)));
+  const mid = (low + high) / 2;
+  payload.dailyBars = payload.dailyBars.map((bar) => ({ ...bar, open: mid, high, low, close: mid }));
+  return { json: payload };
+}
+const FIB_IN_VIEW = { "GET /api/oi-finder-chart": chartWithFibInView };
 
 async function fibTags(page) {
   return page.evaluate(() => [...document.querySelectorAll("section.oi-finder-chart-card *")]
@@ -105,7 +127,7 @@ e2eTest("AutoFib settings list Weekly and Monthly, on by default; Big swing has 
 // is off and its "D AutoFib" tags are gone). AAPL: its D / W levels sit inside
 // the day's range (NVDA's are far above).
 e2eTest("a 5-minute chart: D, W and M Fib at 50% and 61.8%; own candles and the intraday switch work", async () => {
-  await withCharts({ workspace: { symbols: ["AAPL"], timeframes: ["5m"] } }, async (app) => {
+  await withCharts({ fakeReads: FIB_IN_VIEW, workspace: { symbols: ["AAPL"], timeframes: ["5m"] } }, async (app) => {
     const { page } = app;
     await waitForTape(page, { symbol: "AAPL", timeframe: "5m" });
     const allTags = () => page.evaluate(() => [...document.querySelectorAll("section.oi-finder-chart-card *")]
@@ -176,7 +198,7 @@ for (const timeframe of ["1h", "D", "W", "M"]) {
 for (const [label, extra] of [["desktop", {}], ["phone", { viewport: PHONE }]]) {
   e2eTest(`${label}: old saved settings with the 5-day swing ticked open the 5m chart without it`, async () => {
     const saved = JSON.stringify({ fibSwingShowOwn: true, fibSwingIntraday: true, fibSwingShowM: true });
-    await withCharts({ ...extra, storage: { oiFinderChartIndicatorOptions: saved }, workspace: { symbols: ["NVDA"], timeframes: ["5m"] } }, async (app) => {
+    await withCharts({ ...extra, fakeReads: FIB_IN_VIEW, storage: { oiFinderChartIndicatorOptions: saved }, workspace: { symbols: ["NVDA"], timeframes: ["5m"] } }, async (app) => {
       const { page } = app;
       await waitForTape(page, { symbol: "NVDA", timeframe: "5m" });
       const tags = () => page.evaluate(() => [...document.querySelectorAll("section.oi-finder-chart-card *")]

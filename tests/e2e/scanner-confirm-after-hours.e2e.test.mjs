@@ -44,7 +44,10 @@ function afterHoursBoard() {
 }
 
 const reads = () => ({ ...boardReads(), "GET /api/momx-scanner": () => ({ json: afterHoursBoard() }) });
-const rowOf = (page, symbol) => page.locator(`tr.momx-row:has([data-testid='momx-symbol-link']:text-is('${symbol}'))`);
+// The main board only: on Mag7 the BEAR matches sit in their own table under
+// the BULL board (2026-11-16), and those rows are not this board's.
+const MAIN = "table.momx-table:not(.momx-other-side-table)";
+const rowOf = (page, symbol) => page.locator(`${MAIN} tr.momx-row:has([data-testid='momx-symbol-link']:text-is('${symbol}'))`);
 const levelOf = (page, symbol) => rowOf(page, symbol).locator("[data-testid='momx-confirmation-level']");
 
 async function assertLevels(page) {
@@ -100,7 +103,7 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       await boardReady(app.page);
       await assertLevels(app.page);
       await chooseRule(app.page, "Confirm L1+");
-      await app.page.waitForFunction(() => document.querySelectorAll("tr.momx-row").length === 2);
+      await app.page.waitForFunction(() => document.querySelectorAll("table.momx-table:not(.momx-other-side-table) tr.momx-row").length === 2);
       assert.deepEqual((await rowSymbols(app.page)).sort(), ["AAPL", "NVDA"]);
       if (viewport) assert.equal(await overflowsSideways(app.page), false);
       assert.deepEqual(app.pageErrors, []);

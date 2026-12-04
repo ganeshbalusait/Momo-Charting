@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 
 import { PHONE, e2eTest, overflowsSideways, withApp } from "./harness.mjs";
-import { CHAIN_READS, chartStorage, expiryIn } from "./options-fixtures.mjs";
+import { CHAIN_READS, DTES, chartStorage, expiryIn } from "./options-fixtures.mjs";
 
 const CHAIN = "#charts-oi-option-chain";
 const BOARD = `${CHAIN} .high-oi-panel[aria-label="Highest open interest walls"]`;
@@ -72,7 +72,7 @@ e2eTest("the scope button flips 'to monthly' and 'front expiry'; front shows onl
     const short = (iso) => `${Number(iso.slice(5, 7))}/${Number(iso.slice(8, 10))}`;
     const exp = async () => new Set(await app.page.locator(`${BOARD} td.high-oi-exp`).allInnerTexts());
     // To monthly: the 110 call wall lives in the last (monthly) expiry.
-    assert.equal((await app.page.locator(`${BOARD} tr.high-oi-row.is-call.is-high-oi .high-oi-exp`).innerText()), short(expiryIn(16)));
+    assert.equal((await app.page.locator(`${BOARD} tr.high-oi-row.is-call.is-high-oi .high-oi-exp`).innerText()), short(expiryIn(DTES[DTES.length - 1])));
     assert.ok((await exp()).size >= 2);
     await scope.click();
     await app.page.locator(`${BOARD} .high-oi-controls button`, { hasText: "front expiry" }).waitFor();

@@ -15,7 +15,9 @@ const SCANNER = {
   "momx.scanner.activeView": "live",
   "momx-auto-cards-on": "0",
 };
-const ROWS = "section[data-testid='momx-scanner-view'] .momx-table-scroll tr.momx-row";
+// The Mag7 board also shows the BEAR matches in their own table underneath
+// (2026-11-16); these tests are about the main board only.
+const ROWS = "section[data-testid='momx-scanner-view'] .momx-table-scroll table:not(.momx-other-side-table) tr.momx-row";
 const BOLT = "[data-testid='momx-bolt-view']";
 
 async function wholeBoard(page) {

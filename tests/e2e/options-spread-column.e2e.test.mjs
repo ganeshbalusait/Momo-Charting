@@ -11,7 +11,12 @@ import { PHONE, e2eTest, overflowsSideways, withApp } from "./harness.mjs";
 import { sleep } from "./options-fixtures.mjs";
 
 const VIEW = '[data-testid="momx-scanner-view"]';
-const ROW = `${VIEW} tr.momx-row`;
+// Mag7 (10 tickers): a fresh browser otherwise opens the server's active list,
+// which some nights holds a single ticker (2026-12-03: only ARQQ), and the
+// 4-ticker test waited forever. The main board only: Mag7 also lists its BEAR
+// matches in their own table underneath (2026-11-16).
+const STORAGE = { "momx.scanner.activeList": "Mag7", "momx-auto-cards-on": "0" };
+const ROW = `${VIEW} table.momx-table:not(.momx-other-side-table) tr.momx-row`;
 const CLASSES = ["Avoid", "Wide", "OK", "Tight"];
 const PCT = { Avoid: 21.4, Wide: 11.2, OK: 5.1, Tight: 1.8 };
 
@@ -44,9 +49,9 @@ const spreadOf = (page, symbol) => page.locator(ROW, { has: page.locator(`td[dat
   .locator("td.momx-spreadcol").first();
 
 e2eTest("every board row has a Spread cell reading Tight / OK / Wide / Avoid or -", async () => {
-  await withApp({ view: "MomX Scanner" }, async (app) => {
+  await withApp({ view: "MomX Scanner", storage: STORAGE }, async (app) => {
     await boardRows(app.page);
-    assert.equal((await app.page.locator(`${VIEW} .momx-head-row th[data-col="spread"]`).innerText()).trim(), "Spread");
+    assert.equal((await app.page.locator(`${VIEW} table.momx-table:not(.momx-other-side-table) .momx-head-row th[data-col="spread"]`).innerText()).trim(), "Spread");
     const texts = await app.page.locator(`${ROW} td.momx-spreadcol`).allInnerTexts();
     assert.ok(texts.length > 0);
     for (const text of texts) assert.ok([...CLASSES, "-"].includes(text.trim()), `unexpected Spread cell "${text}"`);
@@ -57,7 +62,7 @@ e2eTest("every board row has a Spread cell reading Tight / OK / Wide / Avoid or 
 
 e2eTest("each class lands on its ticker, sorting puts Avoid above Wide above OK above Tight", async () => {
   const service = spreadService();
-  await withApp({ view: "MomX Scanner", fakeReads: service.fakeReads }, async (app) => {
+  await withApp({ view: "MomX Scanner", storage: STORAGE, fakeReads: service.fakeReads }, async (app) => {
     const symbols = (await boardRows(app.page, 4)).slice(0, 4);
     symbols.forEach((symbol, index) => {
       const cls = CLASSES[(index + 1) % 4];                                  // not already in sorted order
@@ -72,7 +77,7 @@ e2eTest("each class lands on its ticker, sorting puts Avoid above Wide above OK 
       const cell = spreadOf(app.page, symbol);
       assert.match(await cell.getAttribute("class"), new RegExp(`\\bis-${service.spreads[symbol].cls.toLowerCase()}\\b`));
     }
-    const header = app.page.locator(`${VIEW} .momx-head-row th[data-col="spread"]`);
+    const header = app.page.locator(`${VIEW} table.momx-table:not(.momx-other-side-table) .momx-head-row th[data-col="spread"]`);
     for (let click = 0; click < 3 && (await header.getAttribute("aria-sort")) !== "descending"; click += 1) {
       await header.click();
       await sleep(300);
@@ -86,7 +91,7 @@ e2eTest("each class lands on its ticker, sorting puts Avoid above Wide above OK 
 
 e2eTest("tapping a Spread cell opens its explanation and does not open the ticker", async () => {
   const service = spreadService();
-  await withApp({ view: "MomX Scanner", fakeReads: service.fakeReads }, async (app) => {
+  await withApp({ view: "MomX Scanner", storage: STORAGE, fakeReads: service.fakeReads }, async (app) => {
     const [symbol] = await boardRows(app.page);
     service.spreads[symbol] = { cls: "Avoid", medPct: 21.4, medUsd: 0.45, atmRule: true, contracts: 18, chainTs: Date.now() / 1000, reads: 3,
       note: "Mid orders rarely fill (16% in paper trading) and crossing the spread is costly - skip." };
@@ -111,7 +116,7 @@ e2eTest("tapping a Spread cell opens its explanation and does not open the ticke
 });
 
 e2eTest("on a phone the board scrolls inside its own box with the Spread column, never the page", async () => {
-  await withApp({ view: "MomX Scanner", viewport: PHONE }, async (app) => {
+  await withApp({ view: "MomX Scanner", storage: STORAGE, viewport: PHONE }, async (app) => {
     await boardRows(app.page);
     assert.ok(await app.page.locator(`${ROW} td.momx-spreadcol`).count() > 0);
     assert.equal(await overflowsSideways(app.page), false);

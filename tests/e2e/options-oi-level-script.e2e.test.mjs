@@ -1,11 +1,11 @@
 // OI Level Scripts page - ThinkScript + TradingView Pine v6 (2026-11-04
 // coverage), end to end in the real app on the options fixture chain (front
-// ATM 100, call walls 110/105/108, put walls 90/95/92, expiries 2/9/16 DTE).
+// ATM 100, call walls 110/105/108, put walls 90/95/92, expiries 2 / 9 / the monthly OPEX DTE - see DTES).
 
 import assert from "node:assert/strict";
 
 import { PHONE, e2eTest, overflowsSideways, withApp } from "./harness.mjs";
-import { CHAIN_READS, sleep } from "./options-fixtures.mjs";
+import { CHAIN_READS, DTES, sleep } from "./options-fixtures.mjs";
 
 const PAGE = '[data-testid="oi-level-script-tos-view"]';
 const PRE = `${PAGE} .oi-level-script-output pre`;
@@ -26,7 +26,7 @@ e2eTest("the ThinkScript is built for the current ticker with every plot guarded
     const symbol = symbolOfScript(script);
     assert.ok(symbol, script.slice(0, 400));
     assert.ok(script.startsWith(`# ${symbol} OI + Volume Levels | `), script.slice(0, 120));
-    assert.match(script, /3 expiries <= 16 DTE combined/);
+    assert.match(script, new RegExp(`3 expiries <= ${DTES.at(-1)} DTE combined`));
     assert.equal((await app.page.locator(`${PAGE} .oi-level-script-atm strong`).innerText()), "$100.00");
     assert.ok(await app.page.locator(`${PAGE} .oi-level-script-levels article.is-call li`).count() >= 1);
     assert.ok(await app.page.locator(`${PAGE} .oi-level-script-levels article.is-put li`).count() >= 1);

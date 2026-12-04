@@ -40,7 +40,10 @@ function reads() {
   return { ...boardReads(), "GET /api/momx-scanner": () => ({ json: confirmBoard(calls++) }) };
 }
 
-const levelOf = (page, symbol) => page.locator(`tr.momx-row:has([data-testid='momx-symbol-link']:text-is('${symbol}')) [data-testid='momx-confirmation-level']`);
+// The main board only: on Mag7 the BEAR matches sit in their own table under
+// the BULL board (2026-11-16), and those rows are not this board's.
+const MAIN = "table.momx-table:not(.momx-other-side-table)";
+const levelOf = (page, symbol) => page.locator(`${MAIN} tr.momx-row:has([data-testid='momx-symbol-link']:text-is('${symbol}')) [data-testid='momx-confirmation-level']`);
 
 async function waitForLevels(page) {
   await levelOf(page, "NVDA").waitFor({ timeout: 45_000 });
@@ -64,14 +67,14 @@ e2eTest("Setup column shows Confirm L3 / L1 by his 2h-D SQZ rule, and the Setup 
     assert.equal((await levelOf(app.page, "AAPL").innerText()).trim(), "Confirm L1");
     let picker = await pickRule(app.page, "Confirm L3");
     await picker.getByRole("button", { name: "Done" }).click();
-    await app.page.waitForFunction(() => document.querySelectorAll("tr.momx-row").length === 1);
+    await app.page.waitForFunction(() => document.querySelectorAll("table.momx-table:not(.momx-other-side-table) tr.momx-row").length === 1);
     assert.deepEqual(await rowSymbols(app.page), ["NVDA"]);
     // Swap to Confirm L1+: both L1 and L3 tickers show.
     picker = await pickRule(app.page, "Confirm L3");
     await picker.locator(".momx-setup-rule-grid label", { hasText: "Confirm L3" }).locator("input[type='checkbox']").uncheck();
     await picker.locator(".momx-setup-rule-grid label", { hasText: "Confirm L1+" }).locator("input[type='checkbox']").check();
     await picker.getByRole("button", { name: "Done" }).click();
-    await app.page.waitForFunction(() => document.querySelectorAll("tr.momx-row").length === 2);
+    await app.page.waitForFunction(() => document.querySelectorAll("table.momx-table:not(.momx-other-side-table) tr.momx-row").length === 2);
     assert.deepEqual((await rowSymbols(app.page)).sort(), ["AAPL", "NVDA"]);
     assert.deepEqual(app.pageErrors, []);
   });
@@ -123,7 +126,7 @@ e2eTest("the BEAR board shows Confirm L3 with mirrored colors, and Confirm L3 fi
     assert.equal((await levelOf(app.page, "SPY").innerText()).trim(), "Confirm L3");
     const picker = await pickRule(app.page, "Confirm L3");
     await picker.getByRole("button", { name: "Done" }).click();
-    await app.page.waitForFunction(() => document.querySelectorAll("tr.momx-row").length === 1);
+    await app.page.waitForFunction(() => document.querySelectorAll("table.momx-table:not(.momx-other-side-table) tr.momx-row").length === 1);
     assert.deepEqual(await rowSymbols(app.page), ["SPY"]);
     assert.deepEqual(app.pageErrors, []);
   });

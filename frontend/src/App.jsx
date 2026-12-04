@@ -11547,7 +11547,10 @@ const DEFAULT_OI_CHART_INDICATORS = Object.freeze({
   // named and switchable since 2026-10-08 ("give me the indicator name").
   momxGradeMarkers: true,
   cloudMaxMtf: true,
-  autoFibSingleTf: true,
+  // Off since 2026-11-21: the Big swing Fib draws the same D / W levels, so
+  // AutoFib would repeat them (migrateFibDwmKeyLevelSettings turned it off on
+  // saved settings; a fresh browser or a reset starts the same way).
+  autoFibSingleTf: false,
   // 2026-11-20: TradingView-style retracement of the big swing, D/W/M charts.
   fibSwing: true,
   // 2026-11-20: the Breakout / Breakdown pattern (lines + tag) on D/W/M charts.
@@ -32486,7 +32489,6 @@ function TradingWorkspace({ authUser, onLogout }) {
                   {accountMessage ? <div className="schwab-settings-message">{accountMessage}</div> : null}
                 </div>
               </section>
-              <FeatureAccessSettings />
               {/* App health checklist. Admin-only per the trader's request
                   ("add in admin settings not for user") and gated on the SAME
                   authUser.isAdmin flag the user-management and device-access
@@ -32641,6 +32643,7 @@ function TradingWorkspace({ authUser, onLogout }) {
                   </div>
                 </section>
               ) : null}
+              <FeatureAccessSettings />
               {authUser.isAdmin ? (
                 <section className="data-card admin-users-card">
                   <div className="table-toolbar">

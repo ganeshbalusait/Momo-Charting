@@ -251,7 +251,8 @@ e2eTest("a plan saved with Both on draws one side, and the toolbar has no Both b
     const chart = await chartCard(page, "AAPL");
     await chart.locator(LINES).waitFor({ state: "attached", timeout: 60_000 });
     const tag = `section.oi-finder-chart-card[data-chart-symbol="AAPL"] ${LINES}`;
-    await page.waitForFunction((sel) => String(document.querySelector(sel)?.dataset.lines || "").includes("target:"), tag, { timeout: 60_000 });
+    // A target line is keyed "target" or, since the C/P Levels targets (2026-12-03), "lvl-<strike>".
+    await page.waitForFunction((sel) => /(?:^|\|)(?:target|lvl-[^:]+):/.test(String(document.querySelector(sel)?.dataset.lines || "")), tag, { timeout: 60_000 });
     const lines = await drawnLines(chart);
     assert.ok(lines.every((line) => !line.key.startsWith("c-") && !line.key.startsWith("p-")), `one side only: ${JSON.stringify(lines.map((l) => l.key))}`);
     assert.match(lines[0].title, /^Entry \d+\.\d\d {2}\d+(\.\d+)?P \$/, "the put it was saved with");

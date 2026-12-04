@@ -14,11 +14,22 @@
 //    a spec must never trigger that on the trader's running app.
 
 import { OI_CHART_APPLIED_GRID_STORAGE_KEY, chartGridStamp, readChartGridMeta } from "../../frontend/src/chartWorkspaceState.js";
+import { highOiWindowEndDate } from "../../frontend/src/highOiContractList.js";
 import { BASE_URL } from "./harness.mjs";
 
 export const SPOT = 100;
 export const STRIKES = Array.from({ length: 41 }, (_, index) => 80 + index);   // 80..120
-export const DTES = [2, 9, 16];
+// The last expiry is the High OI board's window end (the next monthly OPEX, rolled
+// to the following one when it is under a week away), so "to monthly" always
+// includes it. A fixed 16 days fell past the OPEX on some dates (12-03: 12/19
+// vs the 12/18 OPEX), and the scope test failed by the calendar.
+function monthlyDte(now = new Date()) {
+  const today = expiryIn(0, now);
+  const end = highOiWindowEndDate(new Date(`${today}T12:00:00Z`)).toISOString().slice(0, 10);
+  return Math.round((Date.parse(end) - Date.parse(today)) / 86_400_000);
+}
+const MONTHLY_DTE = monthlyDte();
+export const DTES = [2, Math.min(9, MONTHLY_DTE - 1), MONTHLY_DTE];
 const CALL_WALLS = { 110: 25_000, 105: 18_000, 108: 9_000 };
 const PUT_WALLS = { 90: 24_000, 95: 17_000, 92: 8_000 };
 // The last (monthly) expiry holds the biggest 110 call wall, so "to monthly"
