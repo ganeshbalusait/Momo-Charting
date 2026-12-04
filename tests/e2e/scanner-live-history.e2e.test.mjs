@@ -147,6 +147,60 @@ e2eTest("typing a ticker searches every day ('All days'); Clear returns to the d
   });
 });
 
+// 2026-12-03 Ganesh: "when I search and if I go another tab like chart if I come back my search
+// history is gone again I have to search fix it".
+async function leaveAndComeBack(page, phone) {
+  const nav = (label) => (phone
+    ? page.locator("nav.mobile-chart-bottom-nav button", { hasText: label }).first()
+    : page.getByRole("button", { name: label, exact: true }).first());
+  await nav("Sectors").click();
+  await page.locator(".momx-history-bar").waitFor({ state: "detached", timeout: 30_000 });
+  await nav(phone ? "MomX" : "MomX Scanner").click();
+  await page.locator(".momx-history-bar").waitFor({ timeout: 60_000 });
+}
+
+for (const phone of [false, true]) {
+  e2eTest(`a ticker search survives a trip to another page and back (${phone ? "phone" : "desktop"})`, async () => {
+    await withApp({ view: "MomX Scanner", ...(phone ? { viewport: PHONE } : {}), storage: BASE, fakeReads: { "GET /api/momx-scanner/history": archive } }, async (app) => {
+      const { page } = app;
+      await openHistory(page);
+      const search = page.locator("input.momx-history-search[aria-label='Search history for a ticker']");
+      await search.fill("aapl");
+      await page.locator(ROWS).nth(1).waitFor({ timeout: 10_000 });
+      await leaveAndComeBack(page, phone);
+      assert.equal(await search.inputValue(), "aapl", "the search box still holds the ticker");
+      await page.locator(ROWS).nth(1).waitFor({ timeout: 15_000 });
+      assert.equal(await page.locator(ROWS).count(), 2, "the AAPL rows from both days are back");
+      assert.equal((await page.locator(`${DAY} option`).first().innerText()).trim(), "All days");
+      const last = historyReads(app).at(-1);
+      assert.equal(last.get("symbol"), "AAPL", "the read on return is the search, not the plain newest day");
+      assert.deepEqual(app.pageErrors, []);
+    });
+  });
+}
+
+e2eTest("the chosen day and page survive a trip to another page and back", async () => {
+  await withApp({ view: "MomX Scanner", storage: BASE, fakeReads: { "GET /api/momx-scanner/history": archive } }, async (app) => {
+    const { page } = app;
+    await openHistory(page);
+    await page.locator("button.scanner-day-navbtn[aria-label='Older day']").click();
+    await page.waitForFunction(([sel, day]) => document.querySelector(sel)?.value === day, [DAY, YESTERDAY], { timeout: 10_000 });
+    // Older steps back by the rows on this page (the fixture page holds 3).
+    await page.locator(".momx-history-pager button.momx-btn", { hasText: "Older" }).first().click();
+    for (let i = 0; i < 40 && !historyReads(app).some((p) => p.get("offset") === "3"); i += 1) await page.waitForTimeout(250);
+    assert.ok(historyReads(app).some((p) => p.get("date") === YESTERDAY && p.get("offset") === "3"));
+    const before = historyReads(app).length;
+    await leaveAndComeBack(page, false);
+    await page.waitForFunction(([sel, day]) => document.querySelector(sel)?.value === day, [DAY, YESTERDAY], { timeout: 15_000 });
+    for (let i = 0; i < 40 && historyReads(app).length <= before; i += 1) await page.waitForTimeout(250);
+    const back = historyReads(app).slice(before);
+    assert.ok(back.length >= 1, "the page read the archive again on return");
+    assert.ok(back.every((p) => p.get("date") === YESTERDAY && p.get("offset") === "3"),
+      `back on the same day and page, never page one of the newest day: ${back.map(String).join(" | ")}`);
+    assert.deepEqual(app.pageErrors, []);
+  });
+});
+
 e2eTest("History stays the open tab after a reload", async () => {
   await withApp({ view: "MomX Scanner", storage: BASE, fakeReads: { "GET /api/momx-scanner/history": archive } }, async (app) => {
     const { page } = app;

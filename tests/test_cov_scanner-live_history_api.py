@@ -87,6 +87,20 @@ def test_a_ticker_search_with_no_date_spans_every_archived_day(tmp_path, monkeyp
     assert one_status == 200 and [r["date"] for r in one_day["rows"]] == [D1] and one_day["date"] == D1
 
 
+def test_the_read_a_remembered_view_makes_on_return_is_answered_through_the_proxy(tmp_path, monkeypatch):
+    """2026-12-03 "if I go another tab like chart if I come back my search history is gone": on
+    return the page asks again for the day, ticker and page it remembered, all at once, through
+    api_server. The answer must be that exact view, as the first time."""
+    with running_worker(tmp_path, monkeypatch) as worker, running_api(worker_port=worker.port) as api:
+        _archive_two_days()
+        first_status, first = api.get(f"/api/momx-scanner/history?list=Watchlist&date={D2}&symbol=bbb&offset=1")
+        again_status, again = api.get(f"/api/momx-scanner/history?list=Watchlist&date={D2}&symbol=BBB&offset=1")
+    assert first_status == again_status == 200, first
+    assert first["rows"] == again["rows"]
+    assert first["symbol"] == "BBB" and first["date"] == D2
+    assert all(r["symbol"] == "BBB" for r in first["rows"])
+
+
 def test_an_absent_day_an_unknown_ticker_and_a_crafted_date_are_empty_200s(tmp_path, monkeypatch):
     with running_worker(tmp_path, monkeypatch) as worker:
         _archive_two_days()

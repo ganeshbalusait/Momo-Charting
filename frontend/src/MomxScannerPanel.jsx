@@ -7,6 +7,7 @@ import { readScannerBoard } from "./scannerBoardRead.js";
 import { directionCounts, otherDirectionUrl, otherSideRows, showsDirectionCounts } from "./momxDirectionCounts.js";
 import { createLiveRowProjector, liveQuote } from "./scannerLiveRows.js";
 import { PHONE_SKITTLES_TFS, phoneRowSummary } from "./momxPhoneCard.js";
+import { readHistoryMemory, writeHistoryMemory } from "./momxHistoryMemory.js";
 import { subscribePendingScannerLink, takePendingScannerLink } from "./appLinks.js";
 
 function useScannerReadFetch() {
@@ -3828,7 +3829,9 @@ const MomxHistorySection = memo(function MomxHistorySection({ onOpenSnapshot, on
   // day-grouping, so it composes with the ticker search (server-side) and with
   // whatever column he sorts by. It narrows the PAGE he is on; Newer/Older
   // still walk the whole archive.
-  const [newsOnly, setNewsOnly] = useState(false);
+  // Kept with the day and search for when he comes back from another tab (2026-12-03).
+  const [newsOnly, setNewsOnly] = useState(() => readHistoryMemory(list).newsOnly);
+  useEffect(() => { writeHistoryMemory(list, { newsOnly }); }, [list, newsOnly]);
   const newsTimeline = useMemo(
     () => fullTimeline.filter((entry) => newsOf(entry.row, entry.atMs || undefined) !== null),
     [fullTimeline],
@@ -4994,24 +4997,27 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
   // grow while the scan runs (today, newest day, a ticker search) refetch on
   // each entry instead of silently serving the morning's snapshot of today.
   const [historyView, setHistoryView] = useState(() => readStoredView() === "history");
-  const [historyDate, setHistoryDate] = useState(null); // null = newest archived day
+  // 2026-12-03 "if I go another tab like chart if I come back my search history is gone":
+  // the day, search, page and FIND result come back from momxHistoryMemory for this list.
+  const [historyStart] = useState(() => readHistoryMemory(activeList));
+  const [historyDate, setHistoryDate] = useState(historyStart.date); // null = newest archived day
   // Rows back from the NEWEST snapshot; 0 is page one. Rows, not pages, so the
   // server never has to agree with this component about a page size.
-  const [historyOffset, setHistoryOffset] = useState(0);
-  const [historySearch, setHistorySearch] = useState(""); // the raw input box
-  const [historyQuery, setHistoryQuery] = useState(""); // debounced, committed
+  const [historyOffset, setHistoryOffset] = useState(historyStart.offset);
+  const [historySearch, setHistorySearch] = useState(historyStart.search); // the raw input box
+  const [historyQuery, setHistoryQuery] = useState(() => historyStart.search.trim().toUpperCase()); // debounced, committed
   const [historyPayload, setHistoryPayload] = useState(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
   // ---- FIND: "which tickers ever hit this" over the 30-day archive --------
-  // Deliberately NOT persisted. A saved search is a filter he forgot he left
-  // on, and the History tab already has three of those; FIND opens clean and
-  // its result is dismissed with one button.
+  // Its result is dismissed with one button. Saved with the day and search until he
+  // clears it (2026-12-03 "Until I clear the search history it should stay"; it used
+  // to open clean every time).
   const [findOpen, setFindOpen] = useState(false);
   const [findState, setFindState] = useState(() =>
-    JSON.parse(JSON.stringify(DEFAULT_HISTORY_QUERY)),
+    historyStart.findState || JSON.parse(JSON.stringify(DEFAULT_HISTORY_QUERY)),
   );
-  const [findResult, setFindResult] = useState(null);
+  const [findResult, setFindResult] = useState(historyStart.findResult);
   const [findBusy, setFindBusy] = useState(false);
   const [findError, setFindError] = useState("");
 
@@ -5025,6 +5031,13 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
     writeStoredView(historyView ? "history" : "live");
   }, [historyView]);
 
+  // Keep this list's History place for when he comes back from another tab. Written under
+  // the list the values belong to: onChooseList loads the new list's own memory in the same
+  // render it switches, so one list's search is never filed under another.
+  useEffect(() => {
+    writeHistoryMemory(activeList, { date: historyDate, offset: historyOffset, search: historySearch, findState, findResult });
+  }, [activeList, historyDate, historyOffset, historySearch, findState, findResult]);
+
   // Debounce the search box into the committed query so each keystroke does
   // not fire its own fetch; clearing the box returns to the selected day.
   useEffect(() => {
@@ -5037,7 +5050,16 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
   // Without this, stepping to page 3 and then choosing a two-page day leaves an
   // empty table under a pager reading "no rows on this page of N" - honest and
   // useless.
+  // Not on the first render: that one is the day / search / page / FIND result brought back
+  // from momxHistoryMemory, and resetting them is exactly the bug of 2026-12-03.
+  // Compared with the last values seen, not a "first run" flag: dev mode runs every effect
+  // twice on mount, and a flag would let the second run wipe them anyway.
+  const historyResetSeenRef = useRef(null);
   useEffect(() => {
+    const seen = historyResetSeenRef.current;
+    const now = [historyDate, historyQuery, activeList];
+    historyResetSeenRef.current = now;
+    if (!seen || seen.every((value, index) => value === now[index])) return;
     setHistoryOffset(0);
     // ...and drop any FIND result. The list picker and the Live/History tabs
     // sit ABOVE the view branch and stay clickable while results are up, so
@@ -6569,9 +6591,12 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
       // A different list is also a different ARCHIVE: reset the history view
       // to its newest day with no search, and drop the old list's payload so
       // it cannot flash under the new tab while the fetch is in flight.
-      setHistoryDate(null);
-      setHistorySearch("");
-      setHistoryQuery("");
+      // (2026-12-03: "its newest day with no search" unless he already searched on that list
+      // this session - then its own day and search come back.)
+      const held = readHistoryMemory(name);
+      setHistoryDate(held.date);
+      setHistorySearch(held.search);
+      setHistoryQuery(held.search.trim().toUpperCase());
       setHistoryPayload(null);
       setBoard(null);
       setBoardList(boardCacheKey(name, direction));
