@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ChartProjectRoiPrimitive, PROJECT_ROI_LABEL as BOX, layoutProjectRoiLabels, projectRoiStartTime } from "./chartProjectRoiPrimitive.js";
+import { ChartProjectRoiPrimitive, PROJECT_ROI_LABEL as BOX, layoutProjectRoiLabels, projectRoiLineStyle, projectRoiStartTime } from "./chartProjectRoiPrimitive.js";
 
 const BARS = [{ time: 100 }, { time: 400 }, { time: 700 }, { time: 1000 }];
 
@@ -190,4 +190,37 @@ test("both sides: seven boxes, no background zone, prefixed keys keep their colo
   assert.equal(calls.texts.length, 7);
   const stopText = calls.texts.find((item) => item.text.startsWith("Stop 104"));
   assert.equal(stopText.fill, "#ff8a95", "a prefixed stop keeps the stop color");
+});
+
+// 2026-12-03 his IBM phone screenshot, "Why I see targets are white?": the C/P Levels targets are keyed
+// "lvl-<strike>", which had no style and fell back to the white Entry style.
+test("a C/P Levels target is drawn in the target colors of its slot, never Entry white", () => {
+  const style = (key, title) => projectRoiLineStyle({ key, title });
+  assert.deepEqual(style("lvl-270", "T1 270.00  +61%"), style("t1", "T1 270.00"));
+  assert.deepEqual(style("lvl-267.5", "T2 267.50  +165%"), style("target", "T2 267.50"));
+  assert.deepEqual(style("lvl-265", "T3 265.00  +303%"), style("t3", "T3 265.00"));
+  assert.deepEqual(style("lvl-262.5", "T4 262.50"), style("t4", "T4 262.50"));
+  assert.deepEqual(style("p-lvl-265", "T3 265.00"), style("t3", "T3 265.00"));
+  for (const key of ["lvl-270", "lvl-267.5", "lvl-265", "lvl-262.5"]) {
+    assert.notEqual(style(key, "T1 x").line, style("entry", "Entry").line, key);
+  }
+  assert.notEqual(style("lvl-270", "no label").line, style("entry", "Entry").line, "an unlabelled level is still a target");
+  assert.equal(style("entry", "Entry 272.01").line, "#e8f4ff");
+  assert.equal(style("stop", "Stop").line, "#ff5a6a");
+});
+
+test("reports the color of every label box it drew, so a test can see C/P Levels targets are not white", () => {
+  const reports = [];
+  const primitive = new ChartProjectRoiPrimitive({ onColors: (colors) => reports.push(colors) });
+  const series = { priceToCoordinate: (price) => 300 - price, coordinateToPrice: (y) => 300 - y };
+  const chart = { timeScale: () => ({ timeToCoordinate: () => 10 }), subscribeClick() {}, unsubscribeClick() {} };
+  primitive.attached({ series, chart, requestUpdate() {} });
+  primitive.setModel({ planTimeSec: 1, lines: [
+    { key: "entry", price: 200, title: "Entry 200.00" },
+    { key: "lvl-210", price: 210, title: "T1 210.00  +61%" },
+    { key: "stop", price: 190, title: "Stop 190.00" },
+  ] });
+  const ctx = new Proxy({ measureText: (text) => ({ width: String(text).length * 6 }) }, { get: (t, k) => (k in t ? t[k] : () => {}), set: () => true });
+  primitive.paneViews()[0].renderer().draw({ useMediaCoordinateSpace: (fn) => fn({ context: ctx, mediaSize: { width: 400, height: 300 } }) });
+  assert.equal(reports.at(-1).split("|").sort().join("|"), "entry=#e8f4ff|lvl-210=#9dffc4|stop=#ff5a6a");
 });

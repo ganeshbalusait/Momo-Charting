@@ -293,6 +293,15 @@ e2eTest(`${name}: the chart's targets are the C/P Levels strikes past the stock`
     }
     const prices = targets.map((line) => line.price);
     assert.deepEqual(prices, [...prices].sort((a, b) => a - b), "nearest first");
+    // His IBM screenshot 2026-12-03 "Why I see targets are white?": every target box is drawn in a target
+    // color, never the Entry white (the canvas reports the colors it drew on the hidden tag).
+    await page.waitForFunction((sel) => String(document.querySelector(sel)?.dataset.colors || "").includes("entry="),
+      `section.oi-finder-chart-card[data-chart-symbol="AAPL"] ${LINES}`, { timeout: 30_000 });
+    const colors = Object.fromEntries(String(await chart.locator(LINES).getAttribute("data-colors")).split("|").map((item) => item.split("=")));
+    assert.equal(colors.entry, "#e8f4ff");
+    const drawnTargets = targets.filter((line) => colors[line.key]);
+    assert.ok(drawnTargets.length > 0, `no target box drawn: ${JSON.stringify(colors)}`);
+    for (const line of drawnTargets) assert.notEqual(colors[line.key], "#e8f4ff", `${line.title} is drawn white`);
     noPageErrors(app);
   });
 });

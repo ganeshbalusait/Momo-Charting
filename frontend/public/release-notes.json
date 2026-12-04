@@ -2,6 +2,14 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-03T23:52:00-05:00",
+      "heading": "Chart targets are green again, not white",
+      "items": [
+        "Since the targets moved to the C/P Levels strikes this afternoon, the T1 / T2 / T3 lines and boxes on the chart were drawn white, like the Entry line (only the price tags on the right stayed green).",
+        "They are back in the target colors: T1 light green, T2 green, T3 deeper green, T4-T6 teal - the same as before."
+      ]
+    },
+    {
       "at": "2026-12-03T23:10:00-05:00",
       "heading": "Settings checklist back on top; fresh charts no longer double the D/W Fib lines",
       "items": [

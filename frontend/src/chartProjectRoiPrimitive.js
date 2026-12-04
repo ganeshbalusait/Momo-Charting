@@ -27,7 +27,21 @@ const STYLE = {
 // Both-sides plans prefix keys "c-" (call) and "p-" (put); the colors follow
 // the base key.
 const baseKey = (key) => String(key || "").replace(/^[cp]-/, "");
-const styleOf = (key) => STYLE[baseKey(key)] || STYLE.entry;
+// C/P Levels targets (2026-12-03) are keyed "lvl-<strike>"; they take the
+// colors of their slot (T1 / T2 / T3..., from the label) like any other target.
+// Without this they fell back to the white Entry style (his IBM screenshot,
+// "Why I see targets are white?").
+const SLOT_STYLE = { 1: "t1", 2: "target", 3: "t3", 4: "t4", 5: "t5", 6: "t6" };
+export function projectRoiLineStyle(line) {
+  const key = baseKey(line?.key);
+  if (STYLE[key]) return STYLE[key];
+  if (key.startsWith("lvl-")) {
+    const slot = /^T(\d)\b/.exec(String(line?.title || ""));
+    return STYLE[SLOT_STYLE[slot ? Number(slot[1]) : 0]] || STYLE.target;
+  }
+  return STYLE.entry;
+}
+const styleOf = (key, title) => projectRoiLineStyle({ key, title });
 
 // Bar the plan starts on: the last bar at or before the plan time; the first
 // bar when the plan is older than the loaded tape.
@@ -64,8 +78,10 @@ export class ChartProjectRoiPrimitive {
   // onDrawn(keys): called with "target|entry|stop" (the label boxes actually
   // drawn inside the pane) whenever that set changes - read by tests.
   // onLabelClick(key): a click / tap on a label box (2026-11-30: tapping Entry trades it in the Ticker trader).
-  constructor({ onDrawn = null, onLabelClick = null, onEntryBox = null } = {}) {
+  // onColors("key=#color|..."): the color each drawn label box got, for tests (the chart is a canvas).
+  constructor({ onDrawn = null, onLabelClick = null, onEntryBox = null, onColors = null } = {}) {
     this.onDrawn = onDrawn;
+    this.onColors = onColors;
     this.onLabelClick = onLabelClick;
     // onEntryBox("x,y,w,h"): where the Entry box is in the pane, for tests (the chart is a canvas).
     this.onEntryBox = onEntryBox;
@@ -144,7 +160,7 @@ export class ChartProjectRoiPrimitive {
       // Lines.
       for (const line of Object.values(byKey)) {
         if (line.y == null || line.y < -2 || line.y > height + 2) continue;
-        const style = styleOf(line.key);
+        const style = styleOf(line.key, line.title);
         ctx.strokeStyle = style.line;
         ctx.lineWidth = line.key === "entry" ? 1 : 1.5;
         ctx.setLineDash(style.dash);
@@ -178,9 +194,14 @@ export class ChartProjectRoiPrimitive {
         this.drawnKeys = drawnKeys;
         this.onDrawn?.(drawnKeys);
       }
+      const colors = placed.map((item) => `${item.key}=${styleOf(item.key, item.title).line}`).join("|");
+      if (colors !== this.drawnColors) {
+        this.drawnColors = colors;
+        this.onColors?.(colors);
+      }
       const boxes = {};
       for (const item of placed) {
-        const style = styleOf(item.key);
+        const style = styleOf(item.key, item.title);
         const text = String(item.title || "");
         const boxWidth = Math.ceil(ctx.measureText(text).width) + padX * 2;
         boxes[item.key] = { x: boxX, y: item.boxY, w: boxWidth, h: boxHeight };

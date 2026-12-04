@@ -286,6 +286,7 @@ export default function ChartProjectRoiCard({
     if (!series || !lineSet) return undefined;
     const primitive = new ChartProjectRoiPrimitive({
       onDrawn: (keys) => { if (markerRef.current) markerRef.current.dataset.drawn = keys; },
+      onColors: (colors) => { if (markerRef.current) markerRef.current.dataset.colors = colors; },
       // Tapping the Entry label asks to trade this plan in the Ticker trader (2026-11-30).
       // 2026-12-01: it opens the Entry box (contract, Price, Contracts, where it goes); Trade sends it.
       // 2026-12-02: only for an account with Webull and Trade (the owner, or one he switches on in Settings).
