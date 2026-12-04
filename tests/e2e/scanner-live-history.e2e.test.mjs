@@ -179,6 +179,31 @@ for (const phone of [false, true]) {
   });
 }
 
+// "Until I clear the search history it should stay": a reload (the app closed and opened
+// again) still has the search; Clear is what empties it, and then it stays empty.
+e2eTest("a ticker search stays after a reload until Clear is pressed", async () => {
+  await withApp({ view: "MomX Scanner", storage: BASE, fakeReads: { "GET /api/momx-scanner/history": archive } }, async (app) => {
+    const { page } = app;
+    await openHistory(page);
+    const search = page.locator("input.momx-history-search[aria-label='Search history for a ticker']");
+    await search.fill("aapl");
+    await page.locator(ROWS).nth(1).waitFor({ timeout: 10_000 });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await openHistory(page);
+    assert.equal(await search.inputValue(), "aapl", "the search is still there after the reload");
+    await page.locator(ROWS).nth(1).waitFor({ timeout: 15_000 });
+    assert.equal(await page.locator(ROWS).count(), 2);
+    await page.locator(".momx-history-bar button.momx-btn", { hasText: "Clear" }).click();
+    await page.waitForFunction(([sel, day]) => document.querySelector(sel)?.value === day, [DAY, TODAY], { timeout: 10_000 });
+    await page.waitForTimeout(500);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await openHistory(page);
+    assert.equal(await search.inputValue(), "", "after Clear a reload starts with no search");
+    assert.equal(await page.locator(DAY).inputValue(), TODAY);
+    assert.deepEqual(app.pageErrors, []);
+  });
+});
+
 e2eTest("the chosen day and page survive a trip to another page and back", async () => {
   await withApp({ view: "MomX Scanner", storage: BASE, fakeReads: { "GET /api/momx-scanner/history": archive } }, async (app) => {
     const { page } = app;
