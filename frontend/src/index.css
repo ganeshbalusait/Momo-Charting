@@ -16649,6 +16649,23 @@ button.avatar {
   text-align: left;
 }
 
+/* When the list's data is from (2026-12-04). Grey when fresh; amber when it
+   is more than 5 minutes old in market hours, the same amber as "building". */
+.momx-picker-asof {
+  flex: 0 0 auto;
+  font-family: var(--momx-num-font);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: #7e8291;
+  white-space: nowrap;
+}
+
+.momx-picker-asof.is-stale {
+  color: #f0b429;
+}
+
 .momx-picker-list li.is-active .momx-picker-pick {
   border-color: rgba(0, 210, 225, 0.65);
   color: #9beef5;

@@ -80,6 +80,14 @@
   color: var(--momx-ink);
 }
 
+:root:not([data-theme="light"])[data-agx-skin~="scanner"] .momx-picker-asof {
+  color: #a1a1a6;
+}
+
+:root:not([data-theme="light"])[data-agx-skin~="scanner"] .momx-picker-asof.is-stale {
+  color: #f0b429;
+}
+
 :root:not([data-theme="light"])[data-agx-skin~="scanner"] .momx-picker-list li.is-active .momx-picker-pick {
   color: #9beef5;
 }

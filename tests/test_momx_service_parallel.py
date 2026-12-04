@@ -382,6 +382,6 @@ def test_an_unreadable_list_file_does_not_retire_lists(monkeypatch):
 
 def test_ema_lists_keep_their_priority_on_any_timeframe():
     rank = service._priority_rank
-    assert rank("21 EMA Touch Daily") == rank("21 EMA Touch Monthly") == rank("21 EMA Touch Weekly") == 2
-    assert rank("50 EMA Touch Monthly") == rank("50 EMA Touch Daily") == 3
+    assert rank("21 EMA Touch Daily") == rank("21 EMA Touch Monthly") == rank("21 EMA Touch Weekly") == 5
+    assert rank("50 EMA Touch Monthly") == rank("50 EMA Touch Daily") == 6
     assert rank("Watchlist") == 1

@@ -224,6 +224,7 @@ import {
   spreadSortValue,
 } from "./momxSpread.js";
 import { breakoutChips, breakoutEmpty, breakoutNote, chartTimeframeKey, pickerFull, timeframeRequest } from "./monthlyBreakout.js";
+import { listAsOfLabel } from "./momxListAsOf.js";
 
 // MomX Scanner board - the trader's MomoX/MomoScan window, replayed.
 //
@@ -1234,6 +1235,18 @@ function MomxListPicker({
                       {Number.isFinite(item.count) ? (
                         <span className="momx-tab-count">{item.count}</span>
                       ) : null}
+                      {(() => {
+                        // When this list's data is from (2026-12-04, "lists look stale").
+                        const asOf = listAsOfLabel(item.asOf, Date.now());
+                        return asOf ? (
+                          <span
+                            className={"momx-picker-asof" + (asOf.stale ? " is-stale" : "")}
+                            title={asOf.stale ? "Data is more than 5 minutes old" : "Data as of this time (ET)"}
+                          >
+                            · {asOf.text}
+                          </span>
+                        ) : null;
+                      })()}
                       {item.warming ? <span className="momx-tab-state">building</span> : null}
                     </button>
                     {/* Built-in lists cannot be renamed or deleted. The server

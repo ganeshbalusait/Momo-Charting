@@ -246,3 +246,39 @@ e2eTest("the Movers list opens like any other list", async () => {
     assert.deepEqual(app.pageErrors, []);
   });
 });
+
+// 2026-12-04 ("lists look stale"): each picker row shows when its data is
+// from, as an ET clock time after the count. A list with no time (still
+// building) shows none. At phone width the time must not push Rename / Delete
+// out of the picker.
+for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
+  e2eTest(`the picker shows each list's as-of time (${label})`, async () => {
+    const asOf = new Date(Date.now() - 60_000).toISOString();
+    const clock = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit", hour12: true })
+      .format(new Date(asOf));
+    const lists = () => {
+      const fixture = listsFixture({ extra: [{ ...moversList(), name: "Liquid Movers", count: 230, asOf }] });
+      fixture.lists[0] = { ...fixture.lists[0], asOf };
+      return fixture;
+    };
+    await withApp({ view: VIEW, viewport, storage: BOARD_STORAGE, fakeReads: boardReads({ lists }) }, async (app) => {
+      await boardReady(app.page);
+      const picker = await openPicker(app.page);
+      for (const name of ["Mag7", "Liquid Movers"]) {
+        const time = item(picker, name).locator(".momx-picker-asof");
+        assert.equal((await time.innerText()).trim(), `· ${clock}`);
+        assert.equal(await time.evaluate((el) => el.classList.contains("is-stale")), false);
+      }
+      assert.equal(await item(picker, "Swing").locator(".momx-picker-asof").count(), 0);
+      if (viewport) {
+        const frame = await picker.boundingBox();
+        for (const button of await item(picker, "Liquid Movers").getByRole("button", { name: /^(Rename|Delete)$/ }).all()) {
+          const box = await button.boundingBox();
+          assert.ok(box && box.x >= frame.x && box.x + box.width <= frame.x + frame.width + 0.5,
+            `${await button.innerText()} at ${JSON.stringify(box)} is outside the picker ${JSON.stringify(frame)}`);
+        }
+      }
+      assert.deepEqual(app.pageErrors, []);
+    });
+  });
+}

@@ -130,3 +130,16 @@ def test_a_refusal_through_api_server_keeps_the_workers_words(tmp_path, monkeypa
     assert body["error"].startswith("Mag7 is a built-in list and cannot be deleted.")
     assert created[1]["ok"] is True
     assert "Via Proxy" in [item["name"] for item in listed["lists"]]
+
+
+def test_every_list_carries_its_as_of_time(tmp_path, monkeypatch):
+    """2026-12-04: the picker's "as of" time. A built list sends its newest
+    bar's time; a list still building sends null (the picker shows no time)."""
+    from momx import service
+    with running_worker(tmp_path, monkeypatch) as worker:
+        service._state("Mag7").payload = {
+            "generatedAt": "2026-12-04T16:30:00+00:00", "tapeAsOf": "2026-12-04T16:22:00+00:00"}
+        by_name, _ = names(worker)
+    assert all("asOf" in item for item in by_name.values())
+    assert by_name["Mag7"]["asOf"] == "2026-12-04T16:22:00+00:00"
+    assert by_name["Watchlist"]["asOf"] is None

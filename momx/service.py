@@ -1217,7 +1217,15 @@ def _build_claimed(name: str) -> bool:
 #: one-at-a-time heavy gate first. The active list comes right after these;
 #: everything else after that. Mag7 is small and never waits on the gate.
 #: 2026-11-02 he re-ordered it: "1. Mag7 2. Watchlist 3. 21 ema 4. 50 ema".
-LIST_PRIORITY = ("Mag7", "Watchlist", "21 EMA Touch Monthly", "50 EMA Touch Daily")
+#: 2026-12-04 ("lists look stale") he re-ordered it again: "Mag7, watchlist,
+#: Liquid movers, bull breakout/bear breakout"; the EMA lists follow those.
+#: Only big lists (HEAVY_LIST_MIN_SYMBOLS+) ever wait on this order - a small
+#: Breakout list never queues behind the gate, so its slot here only matters
+#: if it grows past that size.
+LIST_PRIORITY = (
+    "Mag7", "Watchlist", "Liquid Movers", "Bull Breakout", "Bear Breakout",
+    "21 EMA Touch Monthly", "50 EMA Touch Daily",
+)
 #: Only these get the short idle below; the EMA lists rank ahead of the rest
 #: but do not rebuild back-to-back, so they never crowd out the Watchlist.
 FAST_IDLE_LISTS = ("Mag7", "Watchlist")
@@ -1240,6 +1248,10 @@ def _priority_rank(name: str) -> int:
     parsed = ema_touch.parse_name(name)
     if parsed is not None:
         name = ema_touch.list_name(parsed[0], "Monthly" if parsed[0] == 21 else "Daily")
+    # The Breakout lists carry theirs too ("Daily Bull Breakout"); same idea.
+    breakout = monthly_breakout.parse_name(name)
+    if breakout is not None:
+        name = monthly_breakout.WORDS[breakout[0]]
     if name in LIST_PRIORITY:
         return LIST_PRIORITY.index(name)
     return len(LIST_PRIORITY) if _is_active(name) else len(LIST_PRIORITY) + 1
@@ -1611,6 +1623,11 @@ def lists() -> dict:
                 "name": name,
                 "count": len(symbols),
                 "builtAt": (payload or {}).get("generatedAt"),
+                # The picker's "as of" time (2026-12-04, "lists look stale"):
+                # the newest BAR's time, not the build time - a list that
+                # borrowed another's scan is rebuilt with a fresh stamp on
+                # the same old bars. Build time only when no bar time is known.
+                "asOf": (payload or {}).get("tapeAsOf") or (payload or {}).get("generatedAt"),
                 "warming": payload is None,
                 # The panel must not offer Delete on a built-in list or
                 # Restore on a user one -- they are different actions with

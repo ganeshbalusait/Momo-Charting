@@ -959,14 +959,43 @@ def test_repeated_warmer_start_returns_before_list_files_or_refresher_work(monke
     _REAL_START_WARMER()
 
 
-def test_his_list_order_mag7_watchlist_21ema_50ema(monkeypatch):
-    """2026-11-02 his order: 1 Mag7, 2 Watchlist, 3 21 EMA, 4 50 EMA, then the rest."""
+def test_his_list_order_2026_12_04(monkeypatch):
+    """2026-12-04 his order ("lists look stale"): 1 Mag7, 2 Watchlist,
+    3 Liquid Movers, 4 Bull/Bear Breakout, then the EMA lists, then the rest.
+    Replaces the 2026-11-02 order (Mag7, Watchlist, 21 EMA, 50 EMA)."""
     from momx import service
     monkeypatch.setattr(service, "_STATES", {})
     monkeypatch.setattr(service.board, "active_list", lambda path=None: "Movers")
     monkeypatch.setattr(service, "_is_viewed", lambda name: False)
-    ranks =[service._priority_rank(n) for n in
-             ("Mag7", "Watchlist", "21 EMA Touch Monthly", "50 EMA Touch Daily", "Movers", "Liquid Movers")]
+    names = ("Mag7", "Watchlist", "Liquid Movers", "Daily Bull Breakout", "Daily Bear Breakout",
+             "21 EMA Touch Monthly", "50 EMA Touch Daily", "Movers")
+    ranks = [service._priority_rank(n) for n in names]
     assert ranks == sorted(ranks) and len(set(ranks)) == len(ranks)
-    # Only Mag7 / Watchlist rebuild back-to-back; the EMA lists keep the normal idle.
-    assert "21 EMA Touch Monthly" not in service.FAST_IDLE_LISTS
+    # Only Mag7 / Watchlist rebuild back-to-back; no refresh speed changed.
+    assert service.FAST_IDLE_LISTS == ("Mag7", "Watchlist")
+
+
+def test_breakout_lists_keep_their_rank_on_any_timeframe():
+    from momx import service
+    r = service._priority_rank
+    assert r("Daily Bull Breakout") == r("Weekly Bull Breakout") == r("Monthly Bull Breakout") == 3
+    assert r("Daily Bear Breakout") == r("Weekly Bear Breakout") == r("Monthly Bear Breakout") == 4
+
+
+def test_lists_give_each_list_its_as_of_time(monkeypatch):
+    """2026-12-04: the WATCHLISTS picker shows how old each list is. asOf is
+    the newest BAR's time (tapeAsOf) - Liquid Movers borrows the Watchlist's
+    scan, so its build time alone would call stale data fresh - else the build
+    time, else None while the list is still building."""
+    from momx import service
+    monkeypatch.setattr(service, "_STATES", {})
+    monkeypatch.setattr(service.board, "load_universes",
+                        lambda path=None: {"Mag7": ["AAPL"], "Liquid Movers": ["AMD"], "Swing": ["TSLA"]})
+    monkeypatch.setattr(service.board, "active_list", lambda path=None: "Mag7")
+    service._state("Liquid Movers").payload = {
+        "generatedAt": "2026-12-04T16:30:00+00:00", "tapeAsOf": "2026-12-04T16:22:00+00:00"}
+    service._state("Mag7").payload = {"generatedAt": "2026-12-04T16:29:00+00:00"}
+    by_name = {item["name"]: item for item in service.lists()["lists"]}
+    assert by_name["Liquid Movers"]["asOf"] == "2026-12-04T16:22:00+00:00"
+    assert by_name["Mag7"]["asOf"] == "2026-12-04T16:29:00+00:00"
+    assert by_name["Swing"]["asOf"] is None and by_name["Swing"]["warming"] is True
