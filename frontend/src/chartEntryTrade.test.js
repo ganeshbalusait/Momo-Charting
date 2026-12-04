@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  chainCellSide, chainEntryResult,
   ENTRY_URL, chainMid, chainPriceNote, entryBlock, entryContractLabel, entryDestination, entryDoneText,
   entryTradeQuestion, entryTradeRequest, labelAt, tradeWindowOpen,
 } from "./chartEntryTrade.js";
@@ -141,4 +142,38 @@ test("when Webull did not take it, the sent line names only the Ticker trader", 
 test("the question names the ticker and side", () => {
   assert.equal(entryTradeQuestion({ ticker: "AAPL", side: "PUT" }), "Trade AAPL Put in the Ticker trader?");
   assert.equal(entryTradeQuestion(null), "");
+});
+
+// 2026-12-04 "from any strike like Webull option chain": a tap on a chain row's call or put side opens the
+// Entry box for that contract.
+const CALL_ROW = { symbol: "SPY   261205C00795000", side: "CALL", strike: 795, expiry: "2026-12-05T00:00:00", bid: 3.4, ask: 3.5, mark: 3.45, delta: 0.18 };
+test("a chain contract becomes the Entry box's contract, priced at its bid/ask middle, 1 contract", () => {
+  const result = chainEntryResult(CALL_ROW, "call");
+  assert.deepEqual(result, { side: "CALL", strike: 795, expiry: "2026-12-05", contracts: 1, askEntry: 3.45,
+    contract: { symbol: "SPY   261205C00795000", bid: 3.4, ask: 3.5 } });
+  assert.equal(chainMid(result), 3.45);
+  assert.equal(entryContractLabel("spy", result), "SPY 795 Call Dec 5");
+  const request = entryTradeRequest("SPY", { side: result.side }, result, { price: "3.45", qty: "1" });
+  assert.deepEqual(request, { ticker: "SPY", side: "CALL", contract: "SPY   261205C00795000", strike: 795,
+    expiry: "2026-12-05", price: 3.45, qty: 1, stopStock: null }, "no chart plan: no stock stop");
+});
+test("a put row is a put; the side comes from the half of the row he tapped", () => {
+  const put = { ...CALL_ROW, symbol: "SPY   261205P00730000", side: "PUT", strike: 730, bid: 0, ask: 0.6, mark: 0.55 };
+  const result = chainEntryResult(put, "put");
+  assert.equal(result.side, "PUT");
+  assert.equal(chainMid(result), 0.55, "no bid: the chain Mark");
+  assert.equal(entryContractLabel("SPY", result), "SPY 730 Put Dec 5");
+});
+test("a strike with no contract (no symbol) or no row opens nothing", () => {
+  assert.equal(chainEntryResult(null, "call"), null);
+  assert.equal(chainEntryResult({ ...CALL_ROW, symbol: "" }, "call"), null);
+  assert.equal(chainEntryResult({ ...CALL_ROW, strike: 0 }, "call"), null);
+});
+test("which half of the row a tapped cell is on: call cells, put cells, the strike is neither", () => {
+  assert.equal(chainCellSide("call-value option-mark"), "CALL");
+  assert.equal(chainCellSide("call-value option-roi option-gamma-roi call-gamma-roi is-entry"), "CALL");
+  assert.equal(chainCellSide("put-value is-delta is-itm"), "PUT");
+  assert.equal(chainCellSide("tos-strike"), null);
+  assert.equal(chainCellSide(""), null);
+  assert.equal(chainCellSide(undefined), null);
 });

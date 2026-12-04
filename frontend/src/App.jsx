@@ -74,7 +74,9 @@ import AgxMark from "./AgxMark";
 import MomxScannerPanel, { activeScannerTicker, subscribeScannerTicker } from "./MomxScannerPanel.jsx";
 import BotPanel, { openBotLink } from "./BotPanel.jsx";
 import FeatureAccessSettings from "./FeatureAccessSettings.jsx";
-import { setAccessUser } from "./featureAccess.js";
+import { setAccessUser, useCanTrade } from "./featureAccess.js";
+import EntryTradeBox from "./EntryTradeBox.jsx";
+import { chainCellSide, chainEntryResult } from "./chartEntryTrade.js";
 import MyTradingPanel from "./MyTradingPanel.jsx";
 import { OPEN_LINK_EVENT, cleanLink, linkAllowed } from "./appLinks.js";
 import SectorHeatmapPanel from "./SectorHeatmapPanel.jsx";
@@ -6597,6 +6599,18 @@ function TosExpiryAccordion({
   const expiryKey = expiryRows.map((item) => item.expiry).join("|");
   const [openExpiries, setOpenExpiries] = useState([]);
   const [strikeDepth, setStrikeDepth] = useState(10);
+  // Tap a call or put (2026-12-04, his "from any strike like Webull option chain"): the chart's Entry box for
+  // that contract (EntryTradeBox.jsx). Only for an account that can trade; the strike keeps its price alert.
+  const canTrade = useCanTrade();
+  const [chainEntry, setChainEntry] = useState(null);
+  useEffect(() => { setChainEntry(null); }, [symbol]);
+  useEffect(() => { if (!canTrade) setChainEntry(null); }, [canTrade]);
+  const pickContract = (row) => (event) => {
+    if (!canTrade || event.target.closest?.("button, a, input, select")) return;
+    const side = chainCellSide(event.target.closest?.("td")?.className);
+    const result = side ? chainEntryResult(side === "PUT" ? row.put : row.call, side) : null;
+    if (result) setChainEntry({ result, openedAt: Date.now() });
+  };
 
   useEffect(() => {
     setOpenExpiries((current) => {
@@ -6700,7 +6714,7 @@ function TosExpiryAccordion({
               const isAtm = Number(row.strike) === Number(chain.atmStrike);
               const isEmHigh = Number(row.strike) === Number(callEmStrike);
               const isEmLow = Number(row.strike) === Number(putEmStrike);
-              return <tr key={`${item.expiry}-${row.strike}`} className={`${isAtm ? "is-atm" : ""} ${isEmHigh ? "is-em-high" : ""} ${isEmLow ? "is-em-low" : ""}`.trim()}>
+              return <tr key={`${item.expiry}-${row.strike}`} onClick={pickContract(row)} className={`${isAtm ? "is-atm" : ""} ${isEmHigh ? "is-em-high" : ""} ${isEmLow ? "is-em-low" : ""} ${canTrade ? "is-tradable" : ""}`.trim()}>
               <OptionRoiCell estimate={roiMaps.call.get(Number(row.strike))} highlighted={highlight(row.call)} side="call" />
               <OptionGammaRoiCell estimate={roiMaps.callGamma.get(Number(row.strike))} highlighted={highlight(row.call)} side="call" />
               <OptionMarkCell row={row.call} highlighted={highlight(row.call)} side="call" />
@@ -6729,6 +6743,8 @@ function TosExpiryAccordion({
         </div> : null}
       </section>;
     })}
+    <EntryTradeBox ticker={String(symbol || "").trim().toUpperCase()} result={chainEntry?.result} plan={chainEntry ? { side: chainEntry.result.side } : null}
+      openedAt={chainEntry?.openedAt || 0} onClose={() => setChainEntry(null)} className="chain-entry-trade" testId="chain-entry-trade" />
   </div>;
 }
 

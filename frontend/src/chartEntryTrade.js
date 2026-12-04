@@ -123,3 +123,29 @@ export function entryDoneText(label, qty, price, webull) {
   const where = !failed && WEBULL[webull.mode] ? WEBULL[webull.mode] : "";
   return `${label}: limit buy ${qty} at $${Number(price).toFixed(2)} sent. Ticker trader${where}.`;
 }
+
+// The option chain (2026-12-04, "from any strike like Webull option chain"): a tap on a row's call or put side
+// opens the same Entry box for that contract. A chain contract in the shape the box reads (buildProjectRoi's
+// result): 1 contract to start (the entry route may suggest its default), priced at the bid/ask middle, no stock
+// stop (there is no chart plan; the option stop and the trail sell). null when the row has no contract.
+export function chainEntryResult(row, side) {
+  const symbol = String(row?.symbol || "").trim();
+  const strike = positive(row?.strike);
+  if (!row || !symbol || !strike) return null;
+  return {
+    side: sideOf(side || row.side),
+    strike,
+    expiry: String(row.expiry || "").slice(0, 10),
+    contracts: 1,
+    askEntry: positive(row.mark) || null,
+    contract: { symbol, bid: positive(row.bid), ask: positive(row.ask) },
+  };
+}
+
+/** Which half of a chain row a tapped cell is on, from its class: "CALL", "PUT", or null (the strike). */
+export function chainCellSide(className) {
+  const classes = String(className || "").split(/\s+/);
+  if (classes.includes("call-value")) return "CALL";
+  if (classes.includes("put-value")) return "PUT";
+  return null;
+}

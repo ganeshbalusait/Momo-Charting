@@ -23,11 +23,7 @@ import ChartTimeMachine, { CHART_SHOW_OPTIONS, chartShowOf, useTimeMachine } fro
 import { chartPlanLines } from "./chartTimeMachine.js";
 import { AUTO_RULE_TEXT, roiAutoNote, roiAutoSide, roiNextView, roiViewOf } from "./chartRoiAutoSide.js";
 import { oddsButtonTap, roiButtonTap, roiToolbarState } from "./chartRoiToolbar.js";
-import {
-  ENTRY_URL, MAX_QTY, chainMid, chainPriceNote, entryBlock, entryContractLabel, entryDestination, entryDoneText,
-  entryTradeRequest,
-} from "./chartEntryTrade.js";
-import { failureText } from "./tickerTrader.js";
+import EntryTradeBox from "./EntryTradeBox.jsx";
 import { freshRoiPlan, readRoiCarry, roiCarryFrom, roiCarryFromPlans, roiPlanOnArrival, writeRoiCarry } from "./chartRoiCarry.js";
 import TradeCheck from "./TradeCheck.jsx";
 import { useCanTrade } from "./featureAccess.js";
@@ -116,10 +112,6 @@ export default function ChartProjectRoiCard({
   const canTradeRef = useRef(canTrade);
   canTradeRef.current = canTrade;
   useEffect(() => { if (!canTrade) setEntryAsk(null); }, [canTrade]);
-  // Its Price and Contracts as typed (strings), and whether he typed them (a late live read never overwrites).
-  const [entryForm, setEntryForm] = useState({ price: "", qty: "1", priceTyped: false, qtyTyped: false });
-  // The entry route's read: null while reading, {ok: false} when it failed, else its reply.
-  const [entryInfo, setEntryInfo] = useState(null);
   const shown = open || selfOpen;
   const closeCard = () => { setSelfOpen(false); onClose?.(); };
 
@@ -170,50 +162,7 @@ export default function ChartProjectRoiCard({
   const result = useMemo(() => (savedPlan || open ? buildProjectRoi({
     rows, spot, walls, levelRows, defaultExpiry, expiryExpectedMoves, plan: savedPlan || {},
   }) : null), [savedPlan, open, rows, spot, walls, levelRows, defaultExpiry, expiryExpectedMoves]);
-  const resultRef = useRef(result);
-  resultRef.current = result;
 
-  // Entry tapped (2026-12-01, "popup with mid price, no of cons"): start with the chain's mid and the plan's
-  // contracts at once, then ask the entry route for the live mid, today's default contracts, whether the
-  // trade can be taken and where it goes. What he has typed by then is kept.
-  const entryOpenedAt = entryAsk?.openedAt || 0;
-  useEffect(() => {
-    if (!entryOpenedAt) return undefined;
-    const plan = resultRef.current;
-    const mid = chainMid(plan);
-    const planQty = Math.min(MAX_QTY, Math.max(1, Math.round(Number(plan?.contracts) || 1)));
-    setEntryForm({ price: mid ? mid.toFixed(2) : "", qty: String(planQty), priceTyped: false, qtyTyped: false });
-    setEntryInfo(null);
-    const contract = String(plan?.contract?.symbol || "");
-    if (!ticker || !contract) return undefined;
-    // closed: the box closed or was tapped open again; a slow read (15 s) counts as failed.
-    let closed = false;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
-    const query = new URLSearchParams({ ticker, side: String(plan.side || "CALL"), contract });
-    (async () => {
-      try {
-        const res = await fetch(`${ENTRY_URL}?${query}`, { credentials: "include", signal: controller.signal });
-        let out = null;
-        try { out = await res.json(); } catch { out = null; }
-        if (closed) return;
-        if (!res.ok || !out?.ok) { setEntryInfo({ ok: false }); return; }
-        setEntryInfo(out);
-        const liveMid = out.live === true && Number(out.mid) > 0 ? Number(out.mid) : 0;
-        const qty = Math.round(Number(out.defaultQty));
-        setEntryForm((form) => ({
-          ...form,
-          price: !form.priceTyped && liveMid ? liveMid.toFixed(2) : form.price,
-          qty: !form.qtyTyped && qty >= 1 ? String(Math.min(MAX_QTY, qty)) : form.qty,
-        }));
-      } catch {
-        if (!closed) setEntryInfo({ ok: false });
-      } finally {
-        clearTimeout(timer);
-      }
-    })();
-    return () => { closed = true; clearTimeout(timer); controller.abort(); };
-  }, [entryOpenedAt, ticker]);
 
   // One side only (2026-12-03, his "From chart remove both"): Call, Put or Auto. A plan saved with Both on before
   // draws just its own side.
@@ -315,75 +264,9 @@ export default function ChartProjectRoiCard({
   // lists what was drawn (key:price:label) for the panel.
   // data-drawn: label boxes the overlay drew inside the pane (target|entry|stop).
   const tagLines = lines.length ? <i hidden ref={markerRef} data-testid="chart-project-roi-lines" data-lines={linesKey} /> : null;
-  // Entry tapped on the chart (2026-12-01): the box with the chart's contract, Price (live mid) and Contracts;
-  // Trade sends a limit buy to the Ticker trader and the Webull practice account(s) the Bot page switch picks.
-  const entryTradable = Boolean(ticker && savedPlan && savedPlan.hidden !== true && result?.contract?.symbol);
-  const entryLabel = entryContractLabel(ticker, result);
-  const entryRequest = entryTradeRequest(ticker, savedPlan, result, entryForm);
-  // The read's busy / window answers count only when the read worked; the clock always counts.
-  const readOk = entryInfo?.ok === true;
-  const entryBlocked = entryAsk ? entryBlock(readOk ? entryInfo : null, Date.now()) : "";
-  const sendingEntry = entryAsk?.state === "busy";
-  const startEntryTrade = async () => {
-    if (!entryRequest || entryBlocked || sendingEntry) return;
-    const sent = entryRequest;
-    const label = entryLabel;
-    setEntryAsk((ask) => ({ ...ask, state: "busy", text: "" }));
-    try {
-      const res = await fetch(ENTRY_URL, { method: "POST", credentials: "include",
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify(sent), signal: AbortSignal.timeout(30000) });
-      let out = null;
-      try { out = await res.json(); } catch { out = null; }
-      if (!res.ok || !out?.ok) setEntryAsk((ask) => ask && { ...ask, state: "error", text: failureText(res.status, out) });
-      else {
-        const webull = out.webull || {};
-        setEntryAsk((ask) => ask && { ...ask, state: "done",
-          text: entryDoneText(label, sent.qty, sent.price, out.webull),
-          webullError: typeof webull.error === "string" ? webull.error : "" });
-      }
-    } catch {
-      setEntryAsk((ask) => ask && { ...ask, state: "error", text: failureText(0, null) });
-    }
-  };
-  const typeEntry = (field) => (event) => {
-    const value = event.target.value;
-    setEntryForm((form) => ({ ...form, [field]: value, [field === "price" ? "priceTyped" : "qtyTyped"]: true }));
-  };
-  // Not live (the read failed or its quote is not fresh): the quote's own time, or "(not live)" with no time.
-  const priceNote = entryInfo && (!readOk || entryInfo.live !== true) ? chainPriceNote(readOk ? entryInfo.quoteAt : null) : "";
-  const entryBox = entryAsk && entryTradable ? <div className="chart-entry-trade" role="dialog" aria-label={`Trade ${entryLabel}`}
-    data-testid="chart-entry-trade" onPointerDown={(event) => event.stopPropagation()}
-    onKeyDown={(event) => { event.stopPropagation(); if (event.key === "Escape") setEntryAsk(null); }}>
-    <b>{entryLabel}</b>
-    {entryAsk.state === "done" ? <>
-      <p>{entryAsk.text}</p>
-      {entryAsk.webullError ? <p className="is-error">{entryAsk.webullError}</p> : null}
-    </> : <>
-      <div className="chart-entry-trade-fields">
-        <label>Price
-          <input type="number" inputMode="decimal" step="0.01" min="0.01" data-testid="chart-entry-price"
-            value={entryForm.price} onChange={typeEntry("price")} disabled={sendingEntry} />
-        </label>
-        <label>Contracts
-          <input type="number" inputMode="numeric" step="1" min="1" max={MAX_QTY} data-testid="chart-entry-qty"
-            value={entryForm.qty} onChange={typeEntry("qty")} disabled={sendingEntry} />
-        </label>
-      </div>
-      {entryInfo ? null : <small>Reading the live price...</small>}
-      {priceNote ? <small data-testid="chart-entry-asof">{priceNote}</small> : null}
-      <small data-testid="chart-entry-dest">Goes to: {readOk && typeof entryInfo.destination === "string" && entryInfo.destination
-        ? entryInfo.destination : entryDestination(readOk ? entryInfo.mode : null)}</small>
-      {entryBlocked ? <p className="is-error">{entryBlocked}</p>
-        : !entryRequest ? <p className="is-error">Type a price above $0 and 1 to {MAX_QTY} contracts.</p> : null}
-      {entryAsk.state === "error" ? <p className="is-error">{entryAsk.text}</p> : null}
-    </>}
-    <span>
-      {entryAsk.state === "done" ? null
-        : <button type="button" className="chart-entry-trade-go" disabled={sendingEntry || Boolean(entryBlocked) || !entryRequest}
-          onClick={startEntryTrade}>{sendingEntry ? "Sending..." : "Trade"}</button>}
-      <button type="button" className="chart-entry-trade-close" onClick={() => setEntryAsk(null)}>{entryAsk.state === "done" ? "OK" : "Cancel"}</button>
-    </span>
-  </div> : null;
+  // Entry tapped on the chart (2026-12-01): the shared Entry box (EntryTradeBox.jsx) with the chart's contract.
+  const entryBox = <EntryTradeBox ticker={ticker} result={result} plan={savedPlan}
+    openedAt={entryAsk?.openedAt || 0} onClose={() => setEntryAsk(null)} />;
   const marker = tagLines || entryBox ? <>{tagLines}{entryBox}</> : null;
   // The Odds button is in the toolbar next to ROI, on a phone too (2026-11-16;
   // it was a floating button at the bottom of the chart).

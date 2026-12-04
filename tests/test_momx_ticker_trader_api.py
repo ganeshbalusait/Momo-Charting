@@ -432,6 +432,41 @@ def test_the_charts_entry_tap_request_starts_the_trade_through_the_proxy(tmp_pat
     assert [leg["entryId"] for leg in engine.view()["legs"]] == [started["run"]["chart"]["entryId"]]
 
 
+def test_a_chain_tap_request_starts_the_trade_with_no_chart_stop(tmp_path, monkeypatch, trader):
+    """2026-12-04 (his "from any strike like Webull option chain"): a tap on a call in the option chain builds its
+    result with the real chainEntryResult and its request with the real entryTradeRequest (chartEntryTrade.js).
+    A chain contract has no chart stop, so stopStock is null; through the proxy the run starts at his limit, and
+    from then on only the option stop and the trail can sell. Webull is a fake (FakeWebull)."""
+    import subprocess
+    from pathlib import Path
+    from momx import webull_paper
+    from test_momx_webull_paper import FakeWebull
+    module = (Path(__file__).resolve().parents[1] / "frontend" / "src" / "chartEntryTrade.js").as_uri()
+    row = {"symbol": CALL, "strike": 104, "expiry": "2026-11-20", "bid": 1.0, "ask": 1.1, "mark": 1.05}
+    script = (f"import {{ chainEntryResult, entryTradeRequest, ENTRY_URL }} from {json.dumps(module)};"
+              f"const result = chainEntryResult({json.dumps(row)}, 'CALL');"
+              f"console.log(JSON.stringify({{url: ENTRY_URL, body: entryTradeRequest('nvda', {{ side: result.side }}, "
+              f"result, {{ price: '1.08', qty: 2 }})}}));")
+    made = json.loads(subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True,
+                                     check=True, timeout=30).stdout)
+    fake = FakeWebull()
+    engine = webull_paper.WebullPaper(tmp_path / "momx_webull_paper", client=fake, clock=trader._clock)
+    monkeypatch.setattr(webull_paper, "_ENGINES", [engine])
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            status, started = api.post(made["url"], made["body"], headers=ADMIN)
+            _, view = api.get(ROUTE, headers=ADMIN)
+    assert made["body"] == {"ticker": "NVDA", "side": "CALL", "contract": CALL, "strike": 104,
+                            "expiry": "2026-11-20", "price": 1.08, "qty": 2, "stopStock": None}
+    assert status == 200 and started["ok"] is True and started["run"]["id"] == "NVDA-CALL"
+    assert started["run"]["status"] == "waiting"
+    assert started["run"]["chart"]["contract"] == CALL and started["run"]["chart"]["limit"] == 1.08
+    assert started["webull"] == {"mode": "margin", "accounts": ["Margin"], "error": None}
+    assert fake.calls == []
+    assert [run["id"] for run in view["runs"]] == ["NVDA-CALL"]
+
+
 def test_a_ticker_started_later_sorts_on_top_while_it_waits_to_buy(tmp_path, monkeypatch, trader):
     """2026-12-01, Ganesh: a TSLA trade started from the chart's Entry sat under older tickers while it waited
     ("it should be top of the tickers because it's latest"). The list route carries the start time, and the real
