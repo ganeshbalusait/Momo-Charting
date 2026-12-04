@@ -13349,6 +13349,10 @@ button.avatar {
 .charts-oi-tos-chain td.call-value.is-highlight.is-src-oi { background: rgba(13, 148, 136, .5); box-shadow: none; color: #eafffb; }
 .charts-oi-tos-chain td.put-value.is-highlight.is-src-oi { background: rgba(194, 24, 91, .5); box-shadow: none; color: #ffe9f2; }
 .charts-oi-tos-chain td.is-highlight.is-src-vol { box-shadow: inset 0 0 0 1px rgba(87, 221, 255, .6); }
+/* 2026-12-03 ("I see it now but color"): a target on an OI-tagged row keeps the ROI colors - yellow ROI, blue Γ ROI -
+   instead of the row's pink / teal, so every chain target reads the same. The rest of the row keeps its highlight. */
+.charts-oi-tos-chain td.option-roi.is-target.is-highlight { color: #f4d765; background: rgba(243, 189, 55, .08); box-shadow: none; }
+.charts-oi-tos-chain td.option-gamma-roi.is-gamma-target.is-highlight { color: #79e2ff; background: rgba(69, 207, 255, .09); box-shadow: none; }
 .high-oi-row.is-call td, .high-oi-row.is-put td { color: #dde3e8; }
 .high-oi-row.is-call .high-oi-imp { color: #6b93d6; }
 .high-oi-row.is-put .high-oi-imp { color: #d97a6a; }

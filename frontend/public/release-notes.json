@@ -2,6 +2,14 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-03T20:07:00-05:00",
+      "heading": "Option chain: every ROI target in the same colors",
+      "items": [
+        "On strikes tagged OI MOD / OI STRONG the whole row is painted pink (puts) or teal (calls), and it covered the ROI and Γ ROI cells too, so those targets looked different from the EM HIGH / EM LOW ones.",
+        "Now every target shows ROI in yellow and Γ ROI in blue, whatever its tag; the rest of the row keeps its pink or teal."
+      ]
+    },
+    {
       "at": "2026-12-03T19:10:00-05:00",
       "heading": "Chart Odds: the target's odds show again in Both",
       "items": [

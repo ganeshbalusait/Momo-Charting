@@ -70,6 +70,16 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       // untagged call strikes between the stock and the entry no longer show a %
       const plainBefore = rows.filter((r) => !r.tags && r.strike > 100 && r.strike < 108);
       assert.ok(plainBefore.every((r) => r.callRoi === "" && r.callGamma === ""), "untagged strikes before the entry are blank");
+      // 2026-12-03 "I see it now but color": an OI-tagged row painted its ROI cells pink / teal, so those targets
+      // lost the ROI colors. Every ROI target reads yellow and every Γ ROI target blue, whatever the row's tag.
+      const colors = await page.locator(`${OPEN} td.option-roi.is-target, ${OPEN} td.option-gamma-roi.is-gamma-target`)
+        .evaluateAll((tds) => tds.map((td) => ({ gamma: td.classList.contains("option-gamma-roi"), oi: td.classList.contains("is-src-oi"),
+          color: getComputedStyle(td).color, background: getComputedStyle(td).backgroundColor })));
+      assert.ok(colors.some((c) => c.oi), "the fixture has a target on an OI-highlighted row");
+      for (const c of colors) {
+        assert.equal(c.color, c.gamma ? "rgb(121, 226, 255)" : "rgb(244, 215, 101)", JSON.stringify(c));
+        assert.equal(c.background, c.gamma ? "rgba(69, 207, 255, 0.09)" : "rgba(243, 189, 55, 0.08)", JSON.stringify(c));
+      }
       if (viewport) assert.equal(await overflowsSideways(page), false);
       assert.deepEqual(app.pageErrors, []);
     });
