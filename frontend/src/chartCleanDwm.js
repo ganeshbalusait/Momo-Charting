@@ -3,7 +3,8 @@
 // enable it and I will save the chart layout"; he chose "Clean single chart").
 //
 // On a D, W or M chart every study starts OFF except the candles' colours,
-// EMA 9 / 21 / 50, the Big swing Fib and the Chart pattern. Once per
+// EMA 9 / 21 / 50, the Big swing Fib, the Chart pattern and (2026-12-05) the
+// VCP plan, which he asked to see on his D / W charts. Once per
 // timeframe: a saved D/W/M profile that carries CLEAN_DWM_VERSION (he ticked
 // what he wanted and pressed Save) is left exactly as he saved it.
 
@@ -17,6 +18,7 @@ export const CLEAN_DWM_KEEP = Object.freeze([
   "ema50",
   "fibSwing",
   "chartPattern",
+  "vcpPattern",
   "tosCandleColors",
   "candleCyanMagentaOnly",
 ]);

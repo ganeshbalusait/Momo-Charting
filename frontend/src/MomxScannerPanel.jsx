@@ -225,6 +225,7 @@ import {
 } from "./momxSpread.js";
 import { breakoutChips, breakoutEmpty, breakoutNote, chartTimeframeKey, pickerFull, timeframeRequest } from "./monthlyBreakout.js";
 import { listAsOfLabel } from "./momxListAsOf.js";
+import { isVcpList, vcpCounts, vcpEmpty, vcpMarket, vcpNote, vcpRows } from "./vcp.js";
 
 // MomX Scanner board - the trader's MomoX/MomoScan window, replayed.
 //
@@ -7166,16 +7167,16 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
           row: beside the list button it squeezed the name to "21 ..." on a
           375px phone (iOS keeps selects at 16px), hiding 21 vs 50. Outside the
           Live/History branch so it works on both. */}
-      {lists.length > 0 && (activeMeta.emaLength || activeMeta.breakout) && Array.isArray(activeMeta.timeframes) ? (
+      {lists.length > 0 && (activeMeta.emaLength || activeMeta.breakout || activeMeta.vcp) && Array.isArray(activeMeta.timeframes) ? (
         <div className="momx-ema-tf-row">
-          <label className="momx-universe-label" htmlFor="momx-ema-tf">{activeMeta.breakout ? "Chart:" : "EMA chart:"}</label>
+          <label className="momx-universe-label" htmlFor="momx-ema-tf">{activeMeta.breakout || activeMeta.vcp ? "Chart:" : "EMA chart:"}</label>
           <select
             id="momx-ema-tf"
             className="momx-ema-tf"
             value={activeMeta.timeframe || "Monthly"}
             disabled={listBusy}
             onChange={(event) => onEmaTimeframe(event.target.value)}
-            title={activeMeta.breakout ? "Which chart the pattern break is found on" : "Which chart's EMA the touch is measured on"}
+            title={activeMeta.vcp ? "Which chart the VCP base is found on" : activeMeta.breakout ? "Which chart the pattern break is found on" : "Which chart's EMA the touch is measured on"}
             data-testid="momx-ema-tf"
           >
             {activeMeta.timeframes.map((tf) => (
@@ -7215,6 +7216,81 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
           <p className="momx-breakout-note">{breakoutNote(activeMeta.breakout, activeMeta.timeframe)}</p>
         </div>
       ) : null}
+
+      {/* VCP Daily / Weekly (momx/vcp.py, 2026-12-05): the market filter,
+          then one row per setup - status, contractions, pivot (buy above),
+          stop, targets, exit, volume, RS. Members (trend template passes)
+          first; "shape only" setups below them, greyed. Ticker = open the
+          chart on the list's D / W with the plan drawn. */}
+      {lists.length > 0 && isVcpList(activeMeta) ? (() => {
+        const rows = vcpRows(activeMeta);
+        const counts = vcpCounts(rows);
+        const market = vcpMarket(activeMeta);
+        const groups = [
+          { key: "members", title: null, rows: rows.filter((row) => row.trendOk) },
+          { key: "shape", title: "Shape only — the trend template fails (watch, don't buy)", rows: rows.filter((row) => !row.trendOk) },
+        ];
+        return (
+          <div className="momx-vcp" data-testid="momx-vcp">
+            <div className="momx-vcp-head">
+              <span className={`momx-vcp-market is-${market.tone}`} title={market.detail} data-testid="momx-vcp-market">
+                {market.title}
+              </span>
+              <span className="momx-vcp-count is-breakout">{counts.breakout} breakout</span>
+              <span className="momx-vcp-count is-near">{counts.near} near pivot</span>
+              <span className="momx-vcp-count is-forming">{counts.forming} forming</span>
+              {counts.shape ? <span className="momx-vcp-count is-shape">{counts.shape} shape only</span> : null}
+            </div>
+            {market.detail ? <p className="momx-vcp-market-detail">{market.detail}</p> : null}
+            {rows.length === 0 ? (
+              <p className="momx-breakout-empty" data-testid="momx-vcp-empty">{vcpEmpty(activeMeta)}</p>
+            ) : (
+              <div className="momx-vcp-scroll">
+                <table className="momx-vcp-table" data-testid="momx-vcp-table">
+                  <thead>
+                    <tr>
+                      <th>Ticker</th><th>Status</th><th>Contractions</th><th>Pivot · buy above</th>
+                      <th>Close</th><th>Stop</th><th>Targets</th><th>Exit</th><th>Volume</th><th>RS</th>
+                    </tr>
+                  </thead>
+                  {groups.filter((group) => group.rows.length).map((group) => (
+                    <tbody key={group.key} className={`is-${group.key}`}>
+                      {group.title ? (
+                        <tr className="momx-vcp-group"><td colSpan={10}>{group.title}</td></tr>
+                      ) : null}
+                      {group.rows.map((row) => (
+                        <tr key={row.symbol} data-testid="momx-vcp-row" data-status={row.status} title={row.title}>
+                          <td>
+                            <button
+                              type="button"
+                              className="momx-vcp-ticker"
+                              data-testid="momx-vcp-ticker"
+                              title={`Open the ${activeMeta.timeframe || "Daily"} chart with the VCP plan`}
+                              onClick={() => chartLink.openChart(row.symbol)}
+                            >
+                              {row.symbol}
+                            </button>
+                          </td>
+                          <td><span className={`momx-vcp-pill is-${row.tone}`}>{row.label}</span></td>
+                          <td>{row.contractions}<small>{row.count ? `${row.count}T · ${row.base}` : ""}</small></td>
+                          <td><b>{row.entry}</b><small>pivot {row.pivot}</small></td>
+                          <td>{row.close}<small className={row.distanceValue >= 0 ? "is-up" : ""}>{row.distance}{row.extended ? " extended" : ""}</small></td>
+                          <td className="is-stop">{row.stop}<small>{row.stopPct ? `-${row.stopPct}` : ""}</small></td>
+                          <td className="is-target">{row.target2R}<small>2R · +20% {row.target20}</small></td>
+                          <td className="is-exit">{row.exit}</td>
+                          <td>{row.dry ? "dry " : ""}{row.volumeRatio}<small>{row.todayVolume ? `today ${row.todayVolume}` : row.breakoutVolume ? `need ${row.breakoutVolume}` : ""}</small></td>
+                          <td>{row.rs}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  ))}
+                </table>
+              </div>
+            )}
+            <p className="momx-breakout-note">{vcpNote(activeMeta)}</p>
+          </div>
+        );
+      })() : null}
 
       {/* RENDERED ABOVE THE VIEW BRANCH, not inside it. The first cut put this
           beside the FILTERS dialog, which lives in the LIVE-board half - so

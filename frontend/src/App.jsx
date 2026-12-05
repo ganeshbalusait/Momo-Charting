@@ -117,6 +117,7 @@ import { pruneOversizedBoardCaches } from "./momxCells.js";
 import { WOODIES_DEFAULTS, WOODIES_LEVELS, WOODIES_TIMEFRAMES, buildWoodiesPivots } from "./woodiesPivots.js";
 import { cleanDwmSettings, isDwmTimeframe, migrateCleanDwm } from "./chartCleanDwm.js";
 import { CHART_PATTERN_ENDPOINT, buildChartPatternOverlay, chartPatternSignature, chartPatternTimeframe } from "./chartPattern.js";
+import { buildVcpOverlay, mergeOverlays } from "./vcp.js";
 import { AUTO_FIB_HIGHER_TIMEFRAMES, FIB_SWING_DEFAULTS, migrateFibSwingOwnOff, migrateFibDwmKeyLevelOptions, migrateFibDwmKeyLevelSettings, autoFibCalendarBars, autoFibCalendarKey, autoFibAxisLabels, autoFibTimeframeAllowed, buildFibSwingStudies, fibSwingAxisLabels } from "./chartFibSwing.js";
 import { aggregateChartBars, buildChartDisplayBars, chartAggregationBucketTime, chartDeepHistoryPending, chartSourceBarSpacingMinutes, normalizeChartCandleBars } from "./chartAggregation";
 import { CHART_TOUCH_ALERT_HOLD_MS, touchAlertGestureShouldCancel } from "./chartTouchAlert";
@@ -11571,6 +11572,9 @@ const DEFAULT_OI_CHART_INDICATORS = Object.freeze({
   fibSwing: true,
   // 2026-11-20: the Breakout / Breakdown pattern (lines + tag) on D/W/M charts.
   chartPattern: true,
+  // 2026-12-05: the VCP plan (base, contractions, entry, stop, targets, exit)
+  // on Daily / Weekly charts, from the same chart-pattern read.
+  vcpPattern: true,
   // 2026-11-21: the option chain's expected move (+EM red / -EM green). Was
   // always drawn with no switch; on his COST Monthly chart it sat on the
   // range's resistance line. Off on D/W/M (chartCleanDwm.js).
@@ -17093,7 +17097,10 @@ function OiFinderCandleChart({
   // Breakdown pattern the scanner's rules find for this ticker, any ticker.
   // One small read per ticker (the server keeps it 10 minutes); a failed
   // read just draws nothing.
-  const chartPatternWanted = indicatorSettings.chartPattern !== false
+  // The VCP plan (vcp.js) rides on the same read, so either switch fetches.
+  const breakoutPatternOn = indicatorSettings.chartPattern !== false;
+  const vcpPatternOn = indicatorSettings.vcpPattern !== false;
+  const chartPatternWanted = (breakoutPatternOn || vcpPatternOn)
     && Boolean(chartPatternTimeframe(selectedTimeframe.minutes))
     && Boolean(normalizedChartSymbol);
   const [chartPatternPayload, setChartPatternPayload] = useState(null);
@@ -17105,12 +17112,20 @@ function OiFinderCandleChart({
       .then((payload) => { if (!cancelled) setChartPatternPayload(payload && typeof payload === "object" ? payload : null); })
       .catch(() => { if (!cancelled) setChartPatternPayload(null); });
     return () => { cancelled = true; };
-  }, [chartPatternWanted, normalizedChartSymbol]);
+    // Either switch turned on reads afresh (the server keeps it 10 minutes).
+  }, [breakoutPatternOn, chartPatternWanted, normalizedChartSymbol, vcpPatternOn]);
   const chartPatternOverlay = useMemo(
     () => (chartPatternWanted
-      ? buildChartPatternOverlay(chartPatternPayload, selectedTimeframe.minutes, chartBars, { symbol: normalizedChartSymbol })
+      ? mergeOverlays(
+        breakoutPatternOn
+          ? buildChartPatternOverlay(chartPatternPayload, selectedTimeframe.minutes, chartBars, { symbol: normalizedChartSymbol })
+          : null,
+        vcpPatternOn
+          ? buildVcpOverlay(chartPatternPayload, selectedTimeframe.minutes, chartBars, { symbol: normalizedChartSymbol })
+          : null,
+      )
       : buildChartPatternOverlay(null, 0, [])),
-    [chartBars, chartPatternPayload, chartPatternWanted, normalizedChartSymbol, selectedTimeframe.minutes],
+    [breakoutPatternOn, chartBars, chartPatternPayload, chartPatternWanted, normalizedChartSymbol, selectedTimeframe.minutes, vcpPatternOn],
   );
   // Big swing Fib (chartFibSwing.js): every chart; intraday = last N trading days.
   const fibSwingStudies = useMemo(
@@ -23728,6 +23743,8 @@ function OiFinderCandleChart({
       data-chart-pattern-lines={chartPatternOverlay.segments.length}
       data-chart-pattern-marks={chartPatternOverlay.markers.length}
       data-chart-pattern-fills={chartPatternOverlay.fills.length}
+      // VCP plan (vcp.js): its tags only, so a check can tell it from the breakout pattern.
+      data-chart-vcp={chartPatternOverlay.labels.filter((label) => String(label.key).startsWith("vcp-")).map((label) => label.title).join(" | ")}
       data-gamma-levels={gammaModel.levels.length}
       data-gamma-empty-reason={gammaModel.emptyReason}
       data-gamma-symbol={gammaModel.symbol}
@@ -24182,6 +24199,7 @@ function OiFinderCandleChart({
               ["autoFibSingleTf", "AutoFib — Single TF", "shared_AutoFib_SingleTF_v20263 • 38.2%, 50%, and 61.8% retracement cloud • 5m through Monthly"],
               ["fibSwing", "Big swing Fib", "Monthly, Weekly and Daily Fib on every timeframe, tagged M / W / D Fib • 50% and 61.8% lines, zone between them shaded"],
               ["chartPattern", "Chart pattern (breakout)", "Daily / Weekly / Monthly charts • the scanner's Breakout / Breakdown patterns (HL + resistance, triangle, range, LH + support): red Resistance, green Support, orange Trendline, touches circled, the pattern shaded, the breakout candle ringed and an arrow to the measured target • cyan up, pink down • back-test edge on Monthly only"],
+              ["vcpPattern", "VCP plan", "Daily / Weekly charts • Minervini volatility contraction: the base shaded, each pullback drawn with its depth, cyan Entry above the pivot, red Stop, green 2R and +20% targets, orange Exit (close under the 50-day / 10-week) • the breakout candle ringed"],
               ["expectedMoveLines", "Expected move (±EM)", "The option chain's expected move • red +EM above, green -EM below • off on Daily / Weekly / Monthly charts"],
               ["ichimoku", "Ichimoku", "TOS study • Tenkan/Kijun, Span A/B, crosses, clouds, and Chikou"],
               ["mtfAdxCloudsLower", "MTF ADX Clouds (Lower)", "shared_MTF_ADXClouds_v225 • DI/ADX clouds • Current + five aggregations"],

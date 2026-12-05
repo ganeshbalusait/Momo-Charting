@@ -64,7 +64,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from config import ARTIFACTS_DIR, refresh_watchlist_if_changed, settings
-from momx import buckets, columns, ema_touch, feed, flags, grade, live_rvol, monthly_breakout, news, scan
+from momx import buckets, columns, ema_touch, feed, flags, grade, live_rvol, monthly_breakout, news, scan, vcp
 from momx.industries import industry_for
 from momx.industry_lookup import resolve as resolve_industries
 
@@ -1767,6 +1767,10 @@ def _document_from_raw(raw: Any) -> dict:
     # with a chart-pattern break on the list's chosen timeframe, same cache.
     for name in monthly_breakout.current_lists():
         ordered[name] = monthly_breakout.members(ordered.get(WATCHLIST_LIST_NAME) or [], name)
+    # VCP (momx/vcp.py): the Watchlist's tickers in a volatility contraction
+    # pattern that passes the trend template, on the list's chart, same cache.
+    for name in vcp.current_lists():
+        ordered[name] = vcp.members(ordered.get(WATCHLIST_LIST_NAME) or [], name)
     for name, symbols in lists.items():
         if is_derived(name):
             continue
@@ -1936,12 +1940,12 @@ def resolve_list_name(
 def is_derived(name: Any) -> bool:
     """A list computed from the Watchlist on every read (EMA Touch, Monthly
     Breakout / Breakdown): never saved, never edited, no list slot used."""
-    return ema_touch.is_derived(name) or monthly_breakout.is_derived(name)
+    return ema_touch.is_derived(name) or monthly_breakout.is_derived(name) or vcp.is_derived(name)
 
 
 def derived_list_names() -> list[str]:
     """The computed lists, in picker order."""
-    return ema_touch.list_names() + monthly_breakout.list_names()
+    return ema_touch.list_names() + monthly_breakout.list_names() + vcp.list_names()
 
 
 def is_builtin(name: Any) -> bool:
@@ -1953,6 +1957,7 @@ def _refuse_derived(target: str) -> None:
     if is_derived(target):
         why = (
             "tickers with a chart-pattern break" if monthly_breakout.is_derived(target)
+            else "tickers in a volatility contraction pattern" if vcp.is_derived(target)
             else "tickers touching the monthly EMA"
         )
         raise UnknownListError(

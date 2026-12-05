@@ -23946,6 +23946,46 @@ body:has(.chat-dock-panel:not([hidden])) .global-price-alert-toast { z-index: 18
 .momx-scanner-panel .momx-breakout-empty { font-size: 12px; color: #8a8f9c; }
 .momx-scanner-panel .momx-breakout-note { margin: 4px 0 0; font-size: 11px; color: #8a8f9c; line-height: 1.35; }
 
+/* VCP Daily / Weekly (2026-12-05): market badge, counts, then a table that
+   scrolls inside itself on a phone - the page never scrolls sideways. */
+.momx-scanner-panel .momx-vcp { padding: 6px 0; border-bottom: 1px solid var(--momx-line-strong); min-width: 0; }
+.momx-scanner-panel .momx-vcp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.momx-scanner-panel .momx-vcp-market {
+  padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 700;
+  border: 1px solid #555b66; color: #c7cbd4; background: rgba(255, 255, 255, 0.04);
+}
+.momx-scanner-panel .momx-vcp-market.is-green { border-color: rgba(52, 211, 153, 0.6); color: #a7f3d0; background: rgba(52, 211, 153, 0.12); }
+.momx-scanner-panel .momx-vcp-market.is-red { border-color: rgba(248, 113, 113, 0.6); color: #fecaca; background: rgba(248, 113, 113, 0.12); }
+.momx-scanner-panel .momx-vcp-count { font-size: 12px; color: #8a8f9c; }
+.momx-scanner-panel .momx-vcp-count.is-breakout { color: #34d399; }
+.momx-scanner-panel .momx-vcp-count.is-near { color: #22d3ee; }
+.momx-scanner-panel .momx-vcp-count.is-forming { color: #fbbf24; }
+.momx-scanner-panel .momx-vcp-market-detail { margin: 4px 0 0; font-size: 11px; color: #8a8f9c; overflow-wrap: anywhere; }
+.momx-scanner-panel .momx-vcp-scroll { margin-top: 6px; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.momx-scanner-panel .momx-vcp-table { border-collapse: collapse; font-family: var(--momx-ui-font); font-size: 12px; white-space: nowrap; }
+.momx-scanner-panel .momx-vcp-table th {
+  text-align: left; padding: 3px 8px; font-size: 10px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: 0.04em; color: #8a8f9c; border-bottom: 1px solid var(--momx-line-strong);
+}
+.momx-scanner-panel .momx-vcp-table td { padding: 4px 8px; vertical-align: top; color: #d6d9e0; border-bottom: 1px solid rgba(255, 255, 255, 0.05); }
+.momx-scanner-panel .momx-vcp-table td small { display: block; font-size: 10px; color: #8a8f9c; }
+.momx-scanner-panel .momx-vcp-table td small.is-up { color: #34d399; }
+.momx-scanner-panel .momx-vcp-table td.is-stop { color: #f87171; }
+.momx-scanner-panel .momx-vcp-table td.is-target { color: #34d399; }
+.momx-scanner-panel .momx-vcp-table td.is-exit { color: #fb923c; font-size: 11px; }
+.momx-scanner-panel .momx-vcp-table tbody.is-shape td { opacity: 0.6; }
+.momx-scanner-panel .momx-vcp-table tr.momx-vcp-group td { opacity: 1; font-size: 11px; color: #8a8f9c; font-style: italic; padding-top: 8px; }
+.momx-scanner-panel .momx-vcp-ticker {
+  padding: 0; border: 0; background: none; color: #e6e9ef; font: inherit; font-weight: 700; cursor: pointer;
+}
+.momx-scanner-panel .momx-vcp-ticker:hover { color: #22d3ee; text-decoration: underline; }
+.momx-scanner-panel .momx-vcp-pill { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11px; font-weight: 600; border: 1px solid; }
+.momx-scanner-panel .momx-vcp-pill.is-breakout { color: #a7f3d0; border-color: rgba(52, 211, 153, 0.6); background: rgba(52, 211, 153, 0.14); }
+.momx-scanner-panel .momx-vcp-pill.is-testing,
+.momx-scanner-panel .momx-vcp-pill.is-near { color: #a5f3fc; border-color: rgba(34, 211, 238, 0.6); background: rgba(34, 211, 238, 0.12); }
+.momx-scanner-panel .momx-vcp-pill.is-forming { color: #fde68a; border-color: rgba(251, 191, 36, 0.55); background: rgba(251, 191, 36, 0.1); }
+.momx-scanner-panel .momx-vcp-pill.is-failed { color: #fecaca; border-color: rgba(248, 113, 113, 0.6); background: rgba(248, 113, 113, 0.12); }
+
 /* MomX scanner phone cards (2026-11-20, his sample: "Build it image looks
    good"). Two lines per ticker; the Skittles pills carry the TOS study
    colours inline (momxPhoneCard.js). Only rendered at <= 760px. */

@@ -45,7 +45,7 @@ from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
 from config import ARTIFACTS_DIR, EASTERN_TZ
-from momx import board, chart_signals, ema_touch, etf_list, feed, freshness, grade_log, history, market_turn, momo_alert, momox_aplus, monthly_breakout, news_catalyst, option_track, optionable, scan, sectors, solo, strategy
+from momx import board, chart_signals, ema_touch, etf_list, feed, freshness, grade_log, history, market_turn, momo_alert, momox_aplus, monthly_breakout, news_catalyst, option_track, optionable, scan, sectors, solo, strategy, vcp
 
 #: How often the warmer rebuilds a list. 15s makes the board feel like the
 #: TOS scanner -- continuously re-running, no dead minute between builds --
@@ -1224,7 +1224,7 @@ def _build_claimed(name: str) -> bool:
 #: if it grows past that size.
 LIST_PRIORITY = (
     "Mag7", "Watchlist", "Liquid Movers", "Bull Breakout", "Bear Breakout",
-    "21 EMA Touch Monthly", "50 EMA Touch Daily",
+    "21 EMA Touch Monthly", "50 EMA Touch Daily", "VCP",
 )
 #: Only these get the short idle below; the EMA lists rank ahead of the rest
 #: but do not rebuild back-to-back, so they never crowd out the Watchlist.
@@ -1252,6 +1252,8 @@ def _priority_rank(name: str) -> int:
     breakout = monthly_breakout.parse_name(name)
     if breakout is not None:
         name = monthly_breakout.WORDS[breakout[0]]
+    if vcp.parse_name(name) is not None:
+        name = vcp.LIST_WORD
     if name in LIST_PRIORITY:
         return LIST_PRIORITY.index(name)
     return len(LIST_PRIORITY) if _is_active(name) else len(LIST_PRIORITY) + 1
@@ -1615,6 +1617,17 @@ def lists() -> dict:
                 "timeframes": list(monthly_breakout.TIMEFRAMES),
                 "breakouts": monthly_breakout.details(symbols, name),
             }
+        elif vcp.parse_name(name) is not None:
+            # The VCP panel: every Watchlist ticker in a contraction pattern
+            # on the list's chart (members pass the trend template; the rest
+            # are sent as "shape only"), the market filter and the dropdown.
+            extra = {
+                "vcp": True,
+                "timeframe": vcp.parse_name(name),
+                "timeframes": list(vcp.TIMEFRAMES),
+                "vcpSetups": vcp.details(_watchlist_symbols(universes), name),
+                "market": vcp.market(name),
+            }
         else:
             extra = {}
         entries.append(
@@ -1642,6 +1655,32 @@ def lists() -> dict:
             }
         )
     return {"lists": entries, "active": active, "maxLists": MAX_LISTS}
+
+
+def _watchlist_symbols(universes: Mapping[str, Any]) -> list:
+    return list(universes.get(board.WATCHLIST_LIST_NAME) or [])
+
+
+def set_vcp_timeframe(timeframe: Any) -> dict:
+    """The Daily / Weekly dropdown on the VCP list (same contract as
+    :func:`set_breakout_timeframe`)."""
+    try:
+        was_active = board.active_list()
+    except Exception:  # noqa: BLE001
+        was_active = ""
+    previous = vcp.list_name()
+    try:
+        name = vcp.set_timeframe(timeframe)
+    except (TypeError, ValueError) as exc:
+        return {"ok": False, "error": str(exc)}
+    try:
+        if was_active.lower() == previous.lower():
+            board.set_active_list(name)
+    except Exception:  # noqa: BLE001 - the switch itself already landed
+        pass
+    start_warmer()
+    refresh_now(name)
+    return {"ok": True, "list": name, "previous": previous, "active": board.active_list()}
 
 
 def status() -> dict:

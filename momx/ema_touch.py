@@ -53,7 +53,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from config import ARTIFACTS_DIR
-from momx import monthly_breakout
+from momx import monthly_breakout, vcp
 
 LENGTHS = (21, 50)
 #: picker order; name -> (Alpaca timeframe, days of history, period key length)
@@ -324,6 +324,18 @@ def cached_states(symbols: Iterable[str], key: str) -> dict[str, Any]:
         return {s: (table.get(s) or {}).get(key) for s in universe if s in table}
 
 
+def cached_meta(key: str) -> Any:
+    """A top-level value of the last refresh (e.g. the VCP market filter);
+    None when there is none or the cache is stale."""
+    if not enabled():
+        return None
+    _reload_from_disk()
+    with _LOCK:
+        if not _fresh(_CACHE.get("fetchedAt")):
+            return None
+        return _CACHE.get(key)
+
+
 def peek_symbol(symbol: str) -> dict | None:
     """One symbol's cached row, or None - never queues it for fetching."""
     if not enabled():
@@ -383,7 +395,9 @@ def _fetch(symbols: list[str], tf: str, now: datetime) -> dict[str, list[dict]]:
             if ok:
                 for sym, bars in got.items():
                     out[sym] = [
-                        {"period": str(b["t"])[:key_len], "low": b["l"], "high": b.get("h"), "close": b["c"]}
+                        # volume (2026-12-05) is for the VCP list's dry-up and breakout rules.
+                        {"period": str(b["t"])[:key_len], "low": b["l"], "high": b.get("h"), "close": b["c"],
+                         "volume": b.get("v")}
                         for b in bars if b.get("t") and b.get("c") is not None
                     ]
                 break
@@ -397,11 +411,14 @@ def refresh(symbols: Iterable[str] | None = None, now: datetime | None = None) -
         wanted = sorted(set(symbols or []) | _WANTED | set((_CACHE.get("symbols") or {}).keys()))
     if not wanted:
         return {"symbols": 0}
+    # The VCP list's market filter reads SPY / QQQ's monthly bars.
+    wanted = sorted(set(wanted) | set(vcp.MARKET_SYMBOLS)) if vcp.enabled() else wanted
     table: dict[str, dict] = {sym: {} for sym in wanted}
     periods: dict[str, str] = {}
     summary: dict[str, Any] = {"symbols": len(wanted)}
+    fetched: dict[str, dict[str, list[dict]]] = {}
     for tf in TIMEFRAMES:
-        bars = _fetch(wanted, tf, now)
+        bars = fetched[tf] = _fetch(wanted, tf, now)
         latest = max((rows[-1]["period"] for rows in bars.values() if rows), default="")
         # The period before it, for the breakout lists' "confirmed" bar.
         previous = max((r["period"] for rows in bars.values() for r in rows[-2:] if r["period"] < latest), default="")
@@ -425,7 +442,8 @@ def refresh(symbols: Iterable[str] | None = None, now: datetime | None = None) -
             )
         for n in LENGTHS:
             summary[f"{n}:{tf}"] = sum(1 for v in table.values() if (v.get(f"{n}:{tf}") or {}).get("pass"))
-    document = {"fetchedAt": now.isoformat(), "periods": periods, "symbols": table}
+    market = _vcp_verdicts(table, fetched, periods, now, summary)
+    document = {"fetchedAt": now.isoformat(), "periods": periods, "symbols": table, "market": market}
     path = cache_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -445,6 +463,33 @@ def refresh(symbols: Iterable[str] | None = None, now: datetime | None = None) -
             _CACHE_MTIME = None
     summary["periods"] = periods
     return summary
+
+
+def _vcp_verdicts(table: dict, fetched: Mapping[str, Mapping[str, list]], periods: Mapping[str, str],
+                  now: datetime, summary: dict) -> dict | None:
+    """The VCP list's verdicts (momx/vcp.py) on the Daily and Weekly bars just
+    fetched, plus the market filter; returns the filter. Never raises."""
+    try:
+        daily = fetched.get("Daily") or {}
+        ranks = vcp.rs_ranks({s: [float(r["close"]) for r in rows] for s, rows in daily.items() if rows})
+        pace = vcp.session_pace(now, periods.get("Daily", ""), periods.get("Weekly", ""))
+    except Exception:  # noqa: BLE001
+        ranks, pace = {}, {"Daily": 1.0, "Weekly": 1.0}
+    for tf in vcp.TIMEFRAMES:
+        key, latest, bars = vcp.cache_key(tf), periods.get(tf, ""), fetched.get(tf) or {}
+        for sym in table:
+            try:
+                table[sym][key] = (
+                    vcp.vcp_state(bars.get(sym) or [], latest, tf, pace.get(tf, 1.0), ranks.get(sym))
+                    if latest else None
+                )
+            except Exception:  # noqa: BLE001 - one bad tape must not sink the refresh
+                table[sym][key] = None
+        summary[f"vcp:{tf}"] = sum(1 for v in table.values() if (v.get(key) or {}).get("trendOk"))
+    try:
+        return vcp.market_filter(fetched.get("Monthly") or {})
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _interval(now: datetime) -> float:
@@ -488,6 +533,7 @@ __all__ = [
     "LENGTHS",
     "TIMEFRAMES",
     "cache_path",
+    "cached_meta",
     "cached_states",
     "peek_symbol",
     "save_setting",
