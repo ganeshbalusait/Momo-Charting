@@ -225,7 +225,9 @@ import {
 } from "./momxSpread.js";
 import { breakoutChips, breakoutEmpty, breakoutNote, chartTimeframeKey, pickerFull, timeframeRequest } from "./monthlyBreakout.js";
 import { listAsOfLabel } from "./momxListAsOf.js";
-import { isVcpList, vcpCounts, vcpEmpty, vcpMarket, vcpNote, vcpRows } from "./vcp.js";
+import {
+  VCP_SNAPSHOT_URL, isVcpList, vcpCounts, vcpEmpty, vcpMarket, vcpNote, vcpRows, vcpSavedEntries, vcpSavedStatus,
+} from "./vcp.js";
 
 // MomX Scanner board - the trader's MomoX/MomoScan window, replayed.
 //
@@ -1104,6 +1106,9 @@ function MomxListPicker({
   onRename,
   onDelete,
   onClose,
+  saved = EMPTY_ROWS,
+  savedActive = null,
+  onPickSaved,
 }) {
   const [newName, setNewName] = useState("");
   const [renaming, setRenaming] = useState("");
@@ -1300,6 +1305,29 @@ function MomxListPicker({
             );
           })}
         </ul>
+
+        {/* The saved VCP scan (vcp.js), only while the scanner has no VCP list
+            of its own. Its own class names: the list specs count the
+            .momx-picker-* items and must keep seeing only the server's lists. */}
+        {(() => {
+          const shown = saved.find((entry) => entry.timeframe === (savedActive || "Daily")) || saved[0];
+          if (!shown || typeof onPickSaved !== "function") return null;
+          const status = vcpSavedStatus(shown, Date.now());
+          return (
+            <div className="momx-picker-saved" data-testid="momx-picker-saved">
+              <button
+                type="button"
+                className={"momx-picker-saved-pick" + (savedActive ? " is-active" : "")}
+                onClick={() => onPickSaved(shown.timeframe)}
+                title={`${status.title}\n${status.detail}`}
+              >
+                <span className="momx-picker-saved-name">{shown.name}</span>
+                {Number.isFinite(shown.count) ? <span className="momx-picker-saved-count">{shown.count}</span> : null}
+                <span className={"momx-picker-saved-asof" + (status.stale ? " is-stale" : "")}>· {status.short}</span>
+              </button>
+            </div>
+          );
+        })()}
 
         <form
           className="momx-picker-new"
@@ -4556,6 +4584,12 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
   // switching back to this panel feel slow.
   const [lists, setLists] = useState(() => readCachedLists() || EMPTY_ROWS);
   const [activeList, setActiveList] = useState(() => initialList || readStoredList());
+  // The saved VCP scan (vcp.js / scripts/vcp_snapshot.py, 2026-12-06): read
+  // from /vcp-snapshot.json and offered ONLY while the worker's own lists have
+  // no VCP entry. vcpSavedTf is which of its charts is open ("Daily" /
+  // "Weekly"); null means the board is showing, as before.
+  const [vcpSnapshot, setVcpSnapshot] = useState(null);
+  const [vcpSavedTf, setVcpSavedTf] = useState(null);
   // BULL / BEAR switch (spec 2026-09-24). Every board / momentum / history /
   // grade fetch below carries `dirQuery`, and every board cache key is
   // scoped by it, so the two boards never show under each other's label.
@@ -5216,6 +5250,29 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
     loadHistory(true);
   }, [loadHistory]);
 
+  // ---- the saved VCP scan (vcp.js) -----------------------------------------
+  // A small static file, read on mount and every 10 minutes. Missing (the
+  // preview server then answers with index.html) or broken = nothing offered.
+  useEffect(() => {
+    let cancelled = false;
+    const read = async () => {
+      try {
+        const response = await fetch(VCP_SNAPSHOT_URL, { cache: "no-store" });
+        if (!response.ok || !/json/i.test(response.headers.get("content-type") || "")) return;
+        const payload = await response.json();
+        if (!cancelled) setVcpSnapshot(payload && typeof payload === "object" ? payload : null);
+      } catch {
+        // No saved scan: the picker simply does not offer one.
+      }
+    };
+    read();
+    const timer = window.setInterval(read, 10 * 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
   // ---- watchlist tabs ----------------------------------------------------
   // The lists endpoint is metadata only (name/count/builtAt/warming), so it is
   // cheap enough to poll beside the board; that is what stops a "building" tab
@@ -5664,6 +5721,8 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
         }
         if (!mountedRef.current) return;
         if (payload && typeof payload.list === "string" && payload.list) {
+          // A new or renamed list opens, so the saved VCP scan steps aside.
+          setVcpSavedTf(null);
           setActiveList(payload.list);
         } else if (body.deletedFallback) {
           setActiveList(payload && payload.active ? payload.active : null);
@@ -6154,7 +6213,12 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
     () => lists.find((item) => item.name === activeList) || {},
     [lists, activeList],
   );
-  chartTimeframeRef.current = chartTimeframeKey(activeMeta);
+  // The saved VCP scan, when it is open: it stands in for the list's metadata
+  // in the Chart: dropdown, the VCP block and the chart a ticker opens.
+  const vcpSaved = useMemo(() => vcpSavedEntries(vcpSnapshot, lists), [vcpSnapshot, lists]);
+  const vcpSavedMeta = vcpSavedTf ? vcpSaved.find((entry) => entry.timeframe === vcpSavedTf) || null : null;
+  const vcpMeta = vcpSavedMeta || activeMeta;
+  chartTimeframeRef.current = chartTimeframeKey(vcpMeta);
 
   // ---- fastlane: live quotes for the rows on screen -----------------------
   // {symbol: last}. Object identities are reused per symbol when the price is
@@ -6586,6 +6650,9 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
   }, []);
 
   const onChooseList = useCallback((name) => {
+    // Any list choice (picker, Live / History, a chat link) closes the saved
+    // VCP scan, even a click on the list already under it.
+    setVcpSavedTf(null);
     setActiveList((current) => {
       if (current === name) return current;
       // A different list is a different row set: the old industry chips do not
@@ -6628,6 +6695,24 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
     },
     [onChooseList],
   );
+
+  // The saved VCP scan closes by itself when it is no longer offered. When
+  // that is because the scanner now serves VCP itself, its live list opens in
+  // its place, so the screen goes from saved to live without a tap.
+  // The chart he had open (Daily / Weekly) rides along: the worker serves one
+  // VCP list on ITS saved chart, so a different one is switched to below, the
+  // same switch his own dropdown sends.
+  const vcpHandoverTfRef = useRef(null);
+  useEffect(() => {
+    if (!vcpSavedTf || vcpSavedMeta) return;
+    const live = lists.find(isVcpList);
+    if (live) {
+      vcpHandoverTfRef.current = vcpSavedTf;
+      onChooseTab(live.name, false);
+    } else {
+      setVcpSavedTf(null);
+    }
+  }, [lists, onChooseTab, vcpSavedMeta, vcpSavedTf]);
 
   // ---- A link from the chat: "NVDA on Mag7 History at 09:30" ----------------
   // Three steps, because each one needs the one before it to have landed.
@@ -6770,6 +6855,17 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
     },
     [activeMeta, listBusy, onChooseTab, historyView, loadLists],
   );
+
+  // Second half of the saved-scan handover (above): once the live VCP list is
+  // the one on screen, put it on the chart he was looking at. Once only.
+  useEffect(() => {
+    const wanted = vcpHandoverTfRef.current;
+    if (!wanted || !isVcpList(activeMeta) || listBusy) return;
+    vcpHandoverTfRef.current = null;
+    if (activeMeta.timeframe !== wanted && Array.isArray(activeMeta.timeframes) && activeMeta.timeframes.includes(wanted)) {
+      onEmaTimeframe(wanted);
+    }
+  }, [activeMeta, listBusy, onEmaTimeframe]);
 
   const onSubmitUniverse = useCallback(
     async (event) => {
@@ -7112,11 +7208,13 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
             onClick={() => setPickerOpen((open) => !open)}
             title="Switch, add, rename or delete a list"
           >
-            <span className="momx-listbtn-name">{activeList || "Lists"}</span>
-            {Number.isFinite(activeMeta.count) ? (
-              <span className="momx-tab-count">{activeMeta.count}</span>
+            <span className="momx-listbtn-name">{vcpSavedMeta ? vcpSavedMeta.name : activeList || "Lists"}</span>
+            {Number.isFinite(vcpMeta.count) ? (
+              <span className="momx-tab-count">{vcpMeta.count}</span>
             ) : null}
-            {activeMeta.warming ? <span className="momx-tab-state">building</span> : null}
+            {/* Its own class: the "building" tag's amber rules (and their skin twins) must not reach it. */}
+            {vcpSavedMeta ? <span className="momx-listbtn-saved" data-testid="momx-listbtn-saved">saved</span> : null}
+            {!vcpSavedMeta && activeMeta.warming ? <span className="momx-tab-state">building</span> : null}
             <ChevronDown size={12} aria-hidden="true" />
           </button>
 
@@ -7124,19 +7222,23 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
             <button
               type="button"
               role="tab"
-              aria-selected={!historyView}
-              className={"momx-segbtn" + (!historyView ? " is-active" : "")}
+              aria-selected={!vcpSavedMeta && !historyView}
+              className={"momx-segbtn" + (!vcpSavedMeta && !historyView ? " is-active" : "")}
               onClick={() => onChooseTab(activeList, false)}
+              // While the saved VCP scan is open neither tab is on screen: each one leads back to the list under it.
+              title={vcpSavedMeta ? "Back to " + (activeList || "the list") + " (live board)" : undefined}
             >
               Live
             </button>
             <button
               type="button"
               role="tab"
-              aria-selected={historyView}
-              className={"momx-segbtn" + (historyView ? " is-active" : "")}
+              aria-selected={!vcpSavedMeta && historyView}
+              className={"momx-segbtn" + (!vcpSavedMeta && historyView ? " is-active" : "")}
               onClick={() => onChooseTab(activeList, true)}
-              title={"What the scan matched on " + (activeList || "this list") + ", day by day, kept 30 days"}
+              title={vcpSavedMeta
+                ? "Back to " + (activeList || "the list") + " History"
+                : "What the scan matched on " + (activeList || "this list") + ", day by day, kept 30 days"}
             >
               History
             </button>
@@ -7145,7 +7247,7 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
           {pickerOpen ? (
             <MomxListPicker
               lists={lists}
-              activeList={activeList}
+              activeList={vcpSavedMeta ? null : activeList}
               maxLists={maxLists}
               busy={listBusy}
               error={listError}
@@ -7158,6 +7260,12 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
               onRename={onRenameList}
               onDelete={onDeleteList}
               onClose={() => setPickerOpen(false)}
+              saved={vcpSaved}
+              savedActive={vcpSavedMeta ? vcpSavedMeta.timeframe : null}
+              onPickSaved={(timeframe) => {
+                setPickerOpen(false);
+                setVcpSavedTf(timeframe);
+              }}
             />
           ) : null}
         </div>
@@ -7167,30 +7275,31 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
           row: beside the list button it squeezed the name to "21 ..." on a
           375px phone (iOS keeps selects at 16px), hiding 21 vs 50. Outside the
           Live/History branch so it works on both. */}
-      {lists.length > 0 && (activeMeta.emaLength || activeMeta.breakout || activeMeta.vcp) && Array.isArray(activeMeta.timeframes) ? (
+      {lists.length > 0 && (vcpMeta.emaLength || vcpMeta.breakout || vcpMeta.vcp) && Array.isArray(vcpMeta.timeframes) ? (
         <div className="momx-ema-tf-row">
-          <label className="momx-universe-label" htmlFor="momx-ema-tf">{activeMeta.breakout || activeMeta.vcp ? "Chart:" : "EMA chart:"}</label>
+          <label className="momx-universe-label" htmlFor="momx-ema-tf">{vcpMeta.breakout || vcpMeta.vcp ? "Chart:" : "EMA chart:"}</label>
           <select
             id="momx-ema-tf"
             className="momx-ema-tf"
-            value={activeMeta.timeframe || "Monthly"}
-            disabled={listBusy}
-            onChange={(event) => onEmaTimeframe(event.target.value)}
-            title={activeMeta.vcp ? "Which chart the VCP base is found on" : activeMeta.breakout ? "Which chart the pattern break is found on" : "Which chart's EMA the touch is measured on"}
+            value={vcpMeta.timeframe || "Monthly"}
+            disabled={!vcpSavedMeta && listBusy}
+            // The saved scan holds both charts: switching is local, nothing is sent.
+            onChange={(event) => (vcpSavedMeta ? setVcpSavedTf(event.target.value) : onEmaTimeframe(event.target.value))}
+            title={vcpMeta.vcp ? "Which chart the VCP base is found on" : vcpMeta.breakout ? "Which chart the pattern break is found on" : "Which chart's EMA the touch is measured on"}
             data-testid="momx-ema-tf"
           >
-            {activeMeta.timeframes.map((tf) => (
+            {vcpMeta.timeframes.map((tf) => (
               <option value={tf} key={tf}>{tf}</option>
             ))}
           </select>
-          {listError ? <span className="momx-ema-tf-error">{listError}</span> : null}
+          {listError && !vcpSavedMeta ? <span className="momx-ema-tf-error">{listError}</span> : null}
         </div>
       ) : null}
 
       {/* Monthly Breakout / Breakdown (momx/monthly_breakout.py): which
           pattern each member broke, the line, and whether the month has
           closed. Same spot as the EMA row, so it shows on Live and History. */}
-      {lists.length > 0 && (activeMeta.breakout === "up" || activeMeta.breakout === "down") ? (
+      {lists.length > 0 && !vcpSavedMeta && (activeMeta.breakout === "up" || activeMeta.breakout === "down") ? (
         <div
           className={`momx-breakout-row is-${activeMeta.breakout}`}
           data-testid="momx-breakout-row"
@@ -7222,16 +7331,23 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
           stop, targets, exit, volume, RS. Members (trend template passes)
           first; "shape only" setups below them, greyed. Ticker = open the
           chart on the list's D / W with the plan drawn. */}
-      {lists.length > 0 && isVcpList(activeMeta) ? (() => {
-        const rows = vcpRows(activeMeta);
+      {lists.length > 0 && isVcpList(vcpMeta) ? (() => {
+        const rows = vcpRows(vcpMeta);
         const counts = vcpCounts(rows);
-        const market = vcpMarket(activeMeta);
+        const market = vcpMarket(vcpMeta);
         const groups = [
           { key: "members", title: null, rows: rows.filter((row) => row.trendOk) },
           { key: "shape", title: "Shape only — the trend template fails (watch, don't buy)", rows: rows.filter((row) => !row.trendOk) },
         ];
+        const saved = vcpSavedMeta ? vcpSavedStatus(vcpSavedMeta, Date.now()) : null;
         return (
-          <div className="momx-vcp" data-testid="momx-vcp">
+          <div className={"momx-vcp" + (saved ? " is-saved" : "")} data-testid="momx-vcp">
+            {saved ? (
+              <div className={"momx-vcp-saved" + (saved.stale ? " is-stale" : "")} role="status" data-testid="momx-vcp-saved">
+                <b>{saved.title}</b>
+                <span>{saved.detail}</span>
+              </div>
+            ) : null}
             <div className="momx-vcp-head">
               <span className={`momx-vcp-market is-${market.tone}`} title={market.detail} data-testid="momx-vcp-market">
                 {market.title}
@@ -7243,7 +7359,7 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
             </div>
             {market.detail ? <p className="momx-vcp-market-detail">{market.detail}</p> : null}
             {rows.length === 0 ? (
-              <p className="momx-breakout-empty" data-testid="momx-vcp-empty">{vcpEmpty(activeMeta)}</p>
+              <p className="momx-breakout-empty" data-testid="momx-vcp-empty">{vcpEmpty(vcpMeta)}</p>
             ) : (
               <div className="momx-vcp-scroll">
                 <table className="momx-vcp-table" data-testid="momx-vcp-table">
@@ -7265,7 +7381,7 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
                               type="button"
                               className="momx-vcp-ticker"
                               data-testid="momx-vcp-ticker"
-                              title={`Open the ${activeMeta.timeframe || "Daily"} chart with the VCP plan`}
+                              title={`Open the ${vcpMeta.timeframe || "Daily"} chart with the VCP plan`}
                               onClick={() => chartLink.openChart(row.symbol)}
                             >
                               {row.symbol}
@@ -7287,7 +7403,7 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
                 </table>
               </div>
             )}
-            <p className="momx-breakout-note">{vcpNote(activeMeta)}</p>
+            <p className="momx-breakout-note">{vcpNote(vcpMeta)}</p>
           </div>
         );
       })() : null}
@@ -7317,7 +7433,7 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
         <MomxGradeWhy row={gradeRow} record={gradeRecord} onClose={onCloseGrade} />
       ) : null}
 
-      {historyView ? (
+      {vcpSavedMeta ? null : historyView ? (
         <MomxHistorySection
           onOpenSnapshot={onOpenSnapshot}
           onOpenCard={onOpenCard}

@@ -173,6 +173,14 @@ function isUsEquityHoliday(parts) {
   return usEquityHolidayKeys(year).has(key);
 }
 
+// "YYYY-MM-DD" is an NYSE full-day holiday (the calendar above). For callers
+// that only have a session date, e.g. the saved VCP scan's age (vcp.js).
+export function isUsEquityHolidayDate(ymd) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ""));
+  if (!match) return false;
+  return isUsEquityHoliday({ year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) });
+}
+
 function isClosedBusinessDate(parts) {
   return isWeekend(parts) || isUsEquityHoliday(parts);
 }

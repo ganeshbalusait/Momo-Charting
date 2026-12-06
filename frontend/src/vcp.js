@@ -7,6 +7,7 @@
 //   {vcp: true, timeframe, timeframes, market, vcpSetups: {SYM: setup}}
 // and on GET /api/momx-scanner/chart-pattern?symbol=X  {vcp: {Daily, Weekly}}.
 import { chartPatternTimeframe, periodBucketTime } from "./chartPattern.js";
+import { isUsEquityHolidayDate } from "./chartFutureTime.js";
 
 export const VCP_STATUS = Object.freeze({
   "breakout-live": { label: "Breakout (live)", tone: "breakout" },
@@ -149,6 +150,126 @@ export function vcpNote(meta) {
   return weekly
     ? "Weekly VCP: above a rising 10 / 30 / 40-week average, 2–6 pullbacks each smaller than the last (last ≤ 15%), higher lows, volume drying up. Buy a weekly close above the pivot on ≥ 1.4× average volume. Exit on a close under the 10-week."
     : "Minervini trend template + VCP: above a rising 50 / 150 / 200-day, ≥ 30% off the 52-week low, ≤ 25% from the high; 2–6 pullbacks each smaller than the last (last ≤ 10%), higher lows, volume drying up. Buy a close above the pivot on ≥ 1.4× average volume; stop ≤ 8%; exit on a close under the 50-day. Not financial advice.";
+}
+
+// ---------------------------------------------------------------------------
+// the saved scan (scripts/vcp_snapshot.py, 2026-12-06)
+// ---------------------------------------------------------------------------
+// Ganesh, away from the PC: "Vcp should see" / "I don't see it on app". The
+// scanner worker on the PC was started before the VCP code and can only be
+// restarted from an admin prompt there, so its lists have no VCP entry. The
+// script runs the same refresh in its own process and writes the two entries,
+// in the worker's own shape, to /vcp-snapshot.json. The panel offers them as a
+// "saved scan" ONLY while the worker's lists have no VCP entry: once the
+// worker serves VCP itself, the live list is the only one shown.
+
+export const VCP_SNAPSHOT_URL = "/vcp-snapshot.json";
+
+const TIMEFRAME_SET = new Set(["Daily", "Weekly"]);
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DAY_MS = 86_400_000;
+
+// The snapshot's Daily / Weekly entries, or [] while the scanner has VCP
+// itself, or when the file is missing / not a snapshot (the preview server
+// answers a missing file with index.html).
+export function vcpSavedEntries(snapshot, lists) {
+  if (Array.isArray(lists) && lists.some(isVcpList)) return [];
+  const entries = snapshot && typeof snapshot === "object" && Array.isArray(snapshot.lists) ? snapshot.lists : [];
+  const seen = new Set();
+  return entries
+    .filter((entry) => (
+      entry && typeof entry === "object" && entry.vcp === true && typeof entry.name === "string"
+      && TIMEFRAME_SET.has(entry.timeframe) && entry.vcpSetups && typeof entry.vcpSetups === "object"
+      && !seen.has(entry.timeframe) && seen.add(entry.timeframe)
+    ))
+    .map((entry) => ({
+      ...entry,
+      saved: true,
+      timeframes: ["Daily", "Weekly"].filter((tf) => entries.some((other) => other && other.vcp === true && other.timeframe === tf)),
+      savedAt: typeof snapshot.savedAt === "string" ? snapshot.savedAt : null,
+      periods: snapshot.periods && typeof snapshot.periods === "object" ? snapshot.periods : {},
+    }));
+}
+
+function etParts(ms) {
+  const parts = {};
+  new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23",
+  }).formatToParts(new Date(ms)).forEach((part) => { parts[part.type] = Number(part.value); });
+  return parts;
+}
+
+// NYSE half-days close at 1:00 PM ET: the day after Thanksgiving, and
+// December 24 / July 3 when they are trading days.
+export function closeHourET(ymd) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ""));
+  if (!match) return 16;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  if (weekday === 0 || weekday === 6 || isUsEquityHolidayDate(ymd)) return 16;
+  if ((month === 12 && day === 24) || (month === 7 && day === 3)) return 13;
+  if (month === 11) {
+    const firstThursday = 1 + ((4 - new Date(Date.UTC(year, 10, 1)).getUTCDay() + 7) % 7);
+    if (day === firstThursday + 22) return 13; // Thanksgiving (4th Thursday) + 1
+  }
+  return 16;
+}
+
+// The day (YYYY-MM-DD) of the last session whose close (4:00 PM ET, 1:00 PM on
+// a half-day) has passed: weekends and NYSE full-day holidays
+// (chartFutureTime.js) are skipped.
+export function lastCloseDate(nowMs) {
+  const p = etParts(nowMs);
+  let day = Date.UTC(p.year, p.month - 1, p.day);
+  const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
+  const closed = (ms) => [0, 6].includes(new Date(ms).getUTCDay()) || isUsEquityHolidayDate(iso(ms));
+  if (closed(day) || p.hour < closeHourET(iso(day))) day -= DAY_MS;
+  while (closed(day)) day -= DAY_MS;
+  return iso(day);
+}
+
+// Alpaca's free bars run about 15 minutes behind: a daily bar read before
+// 4:16 PM ET on its own day is still being filled.
+const BAR_DELAY_MS = 16 * 60_000;
+
+function dayLabel(period) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(period || ""));
+  if (!match) return "";
+  const weekday = WEEKDAYS[new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))).getUTCDay()];
+  return `${weekday} ${shortDate(period)}`;
+}
+
+function savedLabel(iso) {
+  const ms = Date.parse(String(iso || ""));
+  if (!Number.isFinite(ms)) return "";
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+  }).format(new Date(ms)).replace(/,/g, "") + " ET";
+}
+
+// What the saved scan is and how old: {stale, partial, short, title, detail}.
+// partial = saved while its last daily bar was still being filled (during the
+// session): it says "mid-session", not "close", and is stale once that day
+// closes. Otherwise stale = its last daily bar is older than the last close.
+export function vcpSavedStatus(entry, nowMs = Date.now()) {
+  const daily = entry && entry.periods && /^\d{4}-\d{2}-\d{2}$/.test(String(entry.periods.Daily || ""))
+    ? String(entry.periods.Daily) : "";
+  const bars = dayLabel(daily);
+  const saved = savedLabel(entry && entry.savedAt);
+  const savedMs = Date.parse(String((entry && entry.savedAt) || ""));
+  const partial = Boolean(daily) && Number.isFinite(savedMs) && daily > lastCloseDate(savedMs - BAR_DELAY_MS);
+  const last = lastCloseDate(nowMs);
+  const stale = Boolean(daily) && (daily < last || (partial && daily <= last));
+  const kind = partial ? "mid-session" : "close";
+  const when = bars ? `bars to ${bars} ${kind}` : "bar date unknown";
+  return {
+    stale,
+    partial,
+    short: `saved scan · ${bars ? `${bars.split(" ")[0]} ${kind}` : "date unknown"}${stale ? " (old)" : ""}`,
+    title: `${stale ? "Saved scan, older than the last close" : "Saved scan"} — ${when}${saved ? `, saved ${saved}` : ""}`,
+    detail: "The scanner on the PC has not loaded the VCP list yet, so this is a scan saved with the same rules. "
+      + "The live list takes its place by itself once the scanner restarts; the VCP plan on the chart comes with it.",
+  };
 }
 
 // ---------------------------------------------------------------------------

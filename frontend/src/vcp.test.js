@@ -4,7 +4,8 @@ import test from "node:test";
 import { chartAggregationBucketTime } from "./chartAggregation.js";
 import { chartTimeframeKey, timeframeRequest } from "./monthlyBreakout.js";
 import {
-  buildVcpOverlay, isVcpList, mergeOverlays, money, vcpCounts, vcpEmpty, vcpMarket, vcpNote, vcpRows,
+  VCP_SNAPSHOT_URL, buildVcpOverlay, closeHourET, isVcpList, lastCloseDate, mergeOverlays, money, vcpCounts, vcpEmpty, vcpMarket,
+  vcpNote, vcpRows, vcpSavedEntries, vcpSavedStatus,
 } from "./vcp.js";
 
 const DAY = 1440;
@@ -195,4 +196,180 @@ test("mergeOverlays joins the breakout pattern and the VCP plan", () => {
   assert.equal(merged.labels.length, 2);
   assert.equal(merged.fills.length, 1);
   assert.equal(merged.markers.length, 1);
+});
+
+// ---------------------------------------------------------------------------
+// the saved scan (scripts/vcp_snapshot.py, 2026-12-06)
+// ---------------------------------------------------------------------------
+
+// The file as the script writes it: the worker's two list entries.
+function snapshot(overrides = {}) {
+  const entry = (tf, setups) => ({
+    name: `VCP ${tf}`, count: Object.values(setups).filter((s) => s.trendOk).length, builtIn: true, derived: true,
+    vcp: true, saved: true, timeframe: tf, timeframes: ["Daily", "Weekly"], vcpSetups: setups,
+    market: { ok: false, symbols: { SPY: { close: 728.08, ema: 730.75, above: false, period: "2026-12" } } },
+  });
+  return {
+    savedAt: "2026-12-06T13:09:45+00:00",
+    periods: { Monthly: "2026-12", Weekly: "2026-11-30", Daily: "2026-12-04" },
+    watchlistCount: 370,
+    lists: [
+      entry("Daily", { DAL: setup(), WRBY: setup({ trendOk: false, status: "testing" }) }),
+      entry("Weekly", { RTX: setup({ trendOk: false, timeframe: "Weekly" }) }),
+    ],
+    ...overrides,
+  };
+}
+
+// 2026-12 is EST (UTC-5).
+const et = (iso) => Date.parse(`${iso}-05:00`);
+
+test("the saved scan is a static file next to index.html", () => {
+  assert.equal(VCP_SNAPSHOT_URL, "/vcp-snapshot.json");
+});
+
+test("the saved scan offers its Daily and Weekly entries while the scanner has no VCP list", () => {
+  const lists = [{ name: "Mag7" }, { name: "Watchlist" }, { name: "Monthly Bull Breakout", breakout: "up" }];
+  const entries = vcpSavedEntries(snapshot(), lists);
+  assert.deepEqual(entries.map((e) => [e.name, e.timeframe, e.count]), [["VCP Daily", "Daily", 1], ["VCP Weekly", "Weekly", 0]]);
+  for (const e of entries) {
+    assert.equal(e.saved, true);
+    assert.equal(isVcpList(e), true);
+    assert.equal(e.savedAt, "2026-12-06T13:09:45+00:00");
+    assert.equal(e.periods.Daily, "2026-12-04");
+    assert.deepEqual(e.timeframes, ["Daily", "Weekly"]);
+  }
+  // The panel's own helpers read a saved entry exactly like a live one.
+  assert.deepEqual(vcpRows(entries[0]).map((r) => [r.symbol, r.trendOk]), [["DAL", true], ["WRBY", false]]);
+  assert.equal(vcpMarket(entries[0]).title, "Market filter: RED");
+});
+
+test("the saved scan is never offered once the scanner serves VCP itself", () => {
+  const lists = [{ name: "Mag7" }, { name: "VCP Daily", vcp: true, timeframe: "Daily", vcpSetups: {} }];
+  assert.deepEqual(vcpSavedEntries(snapshot(), lists), []);
+});
+
+test("a missing, broken or foreign file offers nothing", () => {
+  assert.deepEqual(vcpSavedEntries(null, []), []);
+  assert.deepEqual(vcpSavedEntries("<!doctype html>", []), []);
+  assert.deepEqual(vcpSavedEntries({ lists: "nope" }, []), []);
+  const junk = { lists: [null, { name: "VCP Monthly", vcp: true, timeframe: "Monthly", vcpSetups: {} },
+    { name: "VCP Daily", vcp: true, timeframe: "Daily" }, { name: 7, vcp: true, timeframe: "Daily", vcpSetups: {} }] };
+  assert.deepEqual(vcpSavedEntries(junk, []), []);
+});
+
+test("a saved scan with only one chart offers only that chart, once", () => {
+  const doc = snapshot();
+  doc.lists = [doc.lists[0], { ...doc.lists[0], count: 9 }];
+  const entries = vcpSavedEntries(doc, []);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].count, 1);
+  assert.deepEqual(entries[0].timeframes, ["Daily"]);
+});
+
+test("the last close is the last weekday 4 PM ET that has passed", () => {
+  assert.equal(lastCloseDate(et("2026-12-05T12:00:00")), "2026-12-04"); // Saturday -> Friday
+  assert.equal(lastCloseDate(et("2026-12-06T08:00:00")), "2026-12-04"); // Sunday -> Friday
+  assert.equal(lastCloseDate(et("2026-12-07T01:00:00")), "2026-12-04"); // Monday before the open
+  assert.equal(lastCloseDate(et("2026-12-07T15:59:00")), "2026-12-04"); // Monday, a minute before the close
+  assert.equal(lastCloseDate(et("2026-12-07T16:00:00")), "2026-12-07"); // Monday at the close
+  assert.equal(lastCloseDate(et("2026-12-08T09:30:00")), "2026-12-07"); // Tuesday morning
+  assert.equal(lastCloseDate(et("2026-12-06T23:30:00")), "2026-12-04"); // Sunday night (UTC is Monday)
+});
+
+test("the saved scan says what it is and turns amber once older than the last close", () => {
+  const entry = vcpSavedEntries(snapshot(), [])[0];
+  const weekend = vcpSavedStatus(entry, et("2026-12-06T09:00:00"));
+  assert.equal(weekend.stale, false);
+  assert.equal(weekend.short, "saved scan · Fri close");
+  assert.equal(weekend.title, "Saved scan — bars to Fri Dec 4 close, saved Sun Dec 6 8:09 AM ET");
+  assert.match(weekend.detail, /has not loaded the VCP list yet/);
+  assert.match(weekend.detail, /takes its place by itself once the scanner restarts/);
+  // Monday during the session: Friday's close is still the last close.
+  assert.equal(vcpSavedStatus(entry, et("2026-12-07T11:00:00")).stale, false);
+  const old = vcpSavedStatus(entry, et("2026-12-07T16:30:00"));
+  assert.equal(old.stale, true);
+  assert.equal(old.short, "saved scan · Fri close (old)");
+  assert.match(old.title, /^Saved scan, older than the last close — bars to Fri Dec 4 close/);
+});
+
+test("a saved scan without dates still reads cleanly", () => {
+  const status = vcpSavedStatus({ periods: {}, savedAt: null }, et("2026-12-06T09:00:00"));
+  assert.equal(status.stale, false);
+  assert.equal(status.short, "saved scan · date unknown");
+  assert.equal(status.title, "Saved scan — bar date unknown");
+});
+
+test("NYSE holidays are not closes: Christmas, New Year's Day and Good Friday are skipped", async () => {
+  const { isUsEquityHolidayDate } = await import("./chartFutureTime.js");
+  assert.equal(isUsEquityHolidayDate("2026-12-25"), true);
+  assert.equal(isUsEquityHolidayDate("2026-11-26"), true); // Thanksgiving
+  assert.equal(isUsEquityHolidayDate("2026-12-24"), false);
+  assert.equal(isUsEquityHolidayDate("not a date"), false);
+  assert.equal(lastCloseDate(et("2026-12-25T17:00:00")), "2026-12-24"); // Christmas (Friday) evening
+  assert.equal(lastCloseDate(et("2026-12-28T10:00:00")), "2026-12-24"); // the Monday after, before the close
+  assert.equal(lastCloseDate(Date.parse("2027-01-01T17:00:00-05:00")), "2026-12-31"); // New Year's Day
+  assert.equal(lastCloseDate(Date.parse("2027-03-26T18:00:00-04:00")), "2027-03-25"); // Good Friday 2027 (EDT)
+  // A scan from Christmas Eve's close is not "old" on Christmas Day.
+  const entry = vcpSavedEntries(snapshot({ periods: { Daily: "2026-12-24" }, savedAt: "2026-12-24T22:00:00+00:00" }), [])[0];
+  assert.equal(vcpSavedStatus(entry, et("2026-12-25T18:00:00")).stale, false);
+  assert.equal(vcpSavedStatus(entry, et("2026-12-28T16:30:00")).stale, true);
+});
+
+test("a scan saved during the session says mid-session, and is old once that day closes", () => {
+  // Monday 11:05 AM ET: the Monday bar is still being filled.
+  const entry = vcpSavedEntries(snapshot({ periods: { Daily: "2026-12-07" }, savedAt: "2026-12-07T16:05:00+00:00" }), [])[0];
+  const during = vcpSavedStatus(entry, et("2026-12-07T15:00:00"));
+  assert.equal(during.partial, true);
+  assert.equal(during.stale, false);
+  assert.equal(during.short, "saved scan · Mon mid-session");
+  assert.equal(during.title, "Saved scan — bars to Mon Dec 7 mid-session, saved Mon Dec 7 11:05 AM ET");
+  const after = vcpSavedStatus(entry, et("2026-12-07T16:30:00"));
+  assert.equal(after.stale, true);
+  assert.equal(after.short, "saved scan · Mon mid-session (old)");
+  // Saved at 4:10 PM ET: the free bars are ~15 minutes behind, still filling.
+  const late = vcpSavedEntries(snapshot({ periods: { Daily: "2026-12-07" }, savedAt: "2026-12-07T21:10:00+00:00" }), [])[0];
+  assert.equal(vcpSavedStatus(late, et("2026-12-07T21:00:00")).partial, true);
+  // Saved at 4:20 PM ET: that is the close.
+  const closed = vcpSavedEntries(snapshot({ periods: { Daily: "2026-12-07" }, savedAt: "2026-12-07T21:20:00+00:00" }), [])[0];
+  const status = vcpSavedStatus(closed, et("2026-12-07T21:30:00"));
+  assert.equal(status.partial, false);
+  assert.equal(status.stale, false);
+  assert.equal(status.short, "saved scan · Mon close");
+  // The weekend scan of Friday's bars is a close, not mid-session.
+  assert.equal(vcpSavedStatus(vcpSavedEntries(snapshot(), [])[0], et("2026-12-06T09:00:00")).partial, false);
+});
+
+test("a malformed bar date is treated as unknown, not compared as text", () => {
+  const entry = vcpSavedEntries(snapshot({ periods: { Daily: "Dec 4" } }), [])[0];
+  const status = vcpSavedStatus(entry, et("2026-12-09T17:00:00"));
+  assert.equal(status.stale, false);
+  assert.equal(status.short, "saved scan · date unknown");
+});
+
+test("half-days close at 1 PM: a scan saved that afternoon is the close, not mid-session", () => {
+  assert.equal(closeHourET("2026-11-27"), 13); // the day after Thanksgiving
+  assert.equal(closeHourET("2026-12-24"), 13); // Christmas Eve, a Thursday
+  assert.equal(closeHourET("2027-07-02"), 16); // July 3 2027 is a Saturday: no half-day
+  assert.equal(closeHourET("2026-07-03"), 16); // July 3 2026 is the observed July 4 holiday
+  assert.equal(closeHourET("2026-12-04"), 16);
+  assert.equal(closeHourET("junk"), 16);
+  assert.equal(lastCloseDate(et("2026-11-27T13:30:00")), "2026-11-27");
+  assert.equal(lastCloseDate(et("2026-11-27T12:30:00")), "2026-11-25"); // Thanksgiving skipped
+  // Saved at 2 PM ET on the day after Thanksgiving: the final bar.
+  const friday = vcpSavedEntries(snapshot({ periods: { Daily: "2026-11-27" }, savedAt: "2026-11-27T19:00:00+00:00" }), [])[0];
+  for (const at of ["2026-11-27T15:00:00", "2026-11-27T17:00:00", "2026-11-28T10:00:00", "2026-11-30T09:00:00"]) {
+    const status = vcpSavedStatus(friday, et(at));
+    assert.equal(status.partial, false, at);
+    assert.equal(status.stale, false, at);
+    assert.equal(status.short, "saved scan · Fri close", at);
+  }
+  assert.equal(vcpSavedStatus(friday, et("2026-11-30T16:30:00")).stale, true);
+  // Christmas Eve 2:30 PM ET: fresh through Christmas and the weekend.
+  const eve = vcpSavedEntries(snapshot({ periods: { Daily: "2026-12-24" }, savedAt: "2026-12-24T19:30:00+00:00" }), [])[0];
+  assert.equal(vcpSavedStatus(eve, et("2026-12-25T12:00:00")).stale, false);
+  assert.equal(vcpSavedStatus(eve, et("2026-12-27T12:00:00")).short, "saved scan · Thu close");
+  // Saved at 12:30 PM on a half-day: still being filled.
+  const noon = vcpSavedEntries(snapshot({ periods: { Daily: "2026-11-27" }, savedAt: "2026-11-27T17:30:00+00:00" }), [])[0];
+  assert.equal(vcpSavedStatus(noon, et("2026-11-27T12:45:00")).partial, true);
 });

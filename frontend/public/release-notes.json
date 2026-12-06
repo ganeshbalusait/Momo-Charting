@@ -2,6 +2,15 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-06T08:33:00-05:00",
+      "heading": "VCP scanner: see the VCP lists now, before the scanner restart",
+      "items": [
+        "The scanner on the PC was started before the VCP update, so VCP Daily / Weekly were missing from the WATCHLISTS picker. Until it restarts, the picker now shows a 'VCP Daily · saved scan' entry under your lists. It is a scan of the Watchlist made with the exact same VCP rules, saved from Friday's close.",
+        "Tap it to see the market filter, the stage counts and every setup with its entry, stop, 2R and +20% targets and exit, just like the live list. The Chart: dropdown switches between Daily and Weekly. A note on top says when the scan is from, and it turns amber once a newer market close has happened.",
+        "As soon as the scanner restarts with the VCP update, the saved entry disappears by itself and the live VCP list opens in its place. The VCP plan drawn on charts also starts working after that restart."
+      ]
+    },
+    {
       "at": "2026-12-05T13:38:22-05:00",
       "heading": "VCP scanner: Minervini setups in the MomX Scanner and on the chart",
       "items": [

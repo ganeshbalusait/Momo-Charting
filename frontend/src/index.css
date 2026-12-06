@@ -23986,6 +23986,37 @@ body:has(.chat-dock-panel:not([hidden])) .global-price-alert-toast { z-index: 18
 .momx-scanner-panel .momx-vcp-pill.is-forming { color: #fde68a; border-color: rgba(251, 191, 36, 0.55); background: rgba(251, 191, 36, 0.1); }
 .momx-scanner-panel .momx-vcp-pill.is-failed { color: #fecaca; border-color: rgba(248, 113, 113, 0.6); background: rgba(248, 113, 113, 0.12); }
 
+/* The saved VCP scan (vcp.js, 2026-12-06): shown only while the scanner on
+   the PC has no VCP list of its own. A cyan note on top says what it is and
+   when it is from; amber once it is older than the last close. */
+.momx-scanner-panel .momx-vcp-saved {
+  display: flex; flex-direction: column; gap: 2px; margin: 0 0 6px; padding: 6px 9px; border-radius: 6px;
+  border: 1px solid rgba(34, 211, 238, 0.45); background: rgba(34, 211, 238, 0.08); min-width: 0;
+}
+.momx-scanner-panel .momx-vcp-saved b { font-size: 12px; font-weight: 700; color: #a5f3fc; overflow-wrap: anywhere; }
+.momx-scanner-panel .momx-vcp-saved span { font-size: 11px; color: #9aa0ad; overflow-wrap: anywhere; }
+.momx-scanner-panel .momx-vcp-saved.is-stale { border-color: rgba(240, 180, 41, 0.6); background: rgba(240, 180, 41, 0.08); }
+.momx-scanner-panel .momx-vcp-saved.is-stale b { color: #f0b429; }
+.momx-scanner-panel .momx-listbtn-saved {
+  font-size: 9.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: #22d3ee;
+}
+.momx-picker-saved { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--momx-line-strong); }
+.momx-picker-saved-pick {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; height: 28px; padding: 0 9px;
+  border: 1px solid rgba(34, 211, 238, 0.4); border-radius: 5px; background: #0a0c11; color: var(--momx-ink);
+  font-size: 12px; font-weight: 700; letter-spacing: 0.04em; cursor: pointer; text-align: left;
+}
+.momx-picker-saved-pick.is-active { border-color: rgba(0, 210, 225, 0.65); color: #9beef5; }
+.momx-picker-saved-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.momx-picker-saved-count {
+  flex: 0 0 auto; font-family: var(--momx-num-font); font-size: 10.5px; font-variant-numeric: tabular-nums; color: #9aa0ad;
+}
+.momx-picker-saved-asof {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 10.5px; font-weight: 600;
+  letter-spacing: 0; color: #22d3ee; white-space: nowrap;
+}
+.momx-picker-saved-asof.is-stale { color: #f0b429; }
+
 /* MomX scanner phone cards (2026-11-20, his sample: "Build it image looks
    good"). Two lines per ticker; the Skittles pills carry the TOS study
    colours inline (momxPhoneCard.js). Only rendered at <= 760px. */
