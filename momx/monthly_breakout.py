@@ -440,6 +440,26 @@ def _verdicts_from_bars(bars_by_tf: Mapping[str, Sequence[Mapping[str, Any]]], p
     return out
 
 
+def _vcp_from_bars(bars_by_tf: Mapping[str, Sequence[Mapping[str, Any]]], periods: Mapping[str, str], now: Any) -> dict:
+    """The VCP verdict per Daily / Weekly chart for a ticker fetched on demand."""
+    from momx import vcp
+
+    if not vcp.enabled():
+        return {}
+    latest = {tf: str(periods.get(tf) or ((bars_by_tf.get(tf) or [{}])[-1].get("period") or "")) for tf in vcp.TIMEFRAMES}
+    try:
+        pace = vcp.session_pace(now, latest["Daily"], latest["Weekly"])
+    except Exception:  # noqa: BLE001
+        pace = {"Daily": 1.0, "Weekly": 1.0}
+    out: dict[str, Any] = {}
+    for tf in vcp.TIMEFRAMES:
+        try:
+            out[tf] = vcp.vcp_state(bars_by_tf.get(tf) or [], latest[tf], tf, pace.get(tf, 1.0)) if latest[tf] else None
+        except Exception:  # noqa: BLE001 - one bad tape answers "no pattern", never an error
+            out[tf] = None
+    return out
+
+
 def chart_patterns(symbol: Any, now: Any = None, fetch: Any = None) -> dict:
     """``{"symbol", "patterns": {"Monthly"|"Weekly"|"Daily": {"up", "down"} | None}}``.
 
@@ -460,10 +480,17 @@ def chart_patterns(symbol: Any, now: Any = None, fetch: Any = None) -> dict:
         return {"ok": False, "symbol": sym, "error": "Chart patterns are switched off."}
     # Peek only: ema_touch.cached_states would queue an unknown ticker into
     # the refresher, so every chart opened would grow its 10-minute fetch.
+    from momx import vcp
+
     row = ema_touch.peek_symbol(sym)
+    vcp_keys = [vcp.cache_key(tf) for tf in vcp.TIMEFRAMES] if vcp.enabled() else []
+    # A row written before the VCP list existed answers without a VCP (the
+    # next refresh adds it) rather than fetching the ticker again.
     if row is not None and all(cache_key(tf) in row for tf in TIMEFRAMES):
         return {"ok": True, "symbol": sym, "source": "scanner",
-                "patterns": {tf: row.get(cache_key(tf)) for tf in TIMEFRAMES}}
+                "patterns": {tf: row.get(cache_key(tf)) for tf in TIMEFRAMES},
+                # The VCP plan (entry / stop / targets / exit) for the chart, 2026-12-05.
+                "vcp": {tf: row.get(k) for tf, k in zip(vcp.TIMEFRAMES, vcp_keys)}}
     hit = _ON_DEMAND.get(sym)
     if hit and _time.monotonic() - hit[0] < ON_DEMAND_SECONDS:
         return hit[1]
@@ -474,7 +501,8 @@ def chart_patterns(symbol: Any, now: Any = None, fetch: Any = None) -> dict:
         bars_by_tf = {tf: (fetch([sym], tf, now) or {}).get(sym) or [] for tf in TIMEFRAMES}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "symbol": sym, "error": f"Could not read {sym}'s candles ({type(exc).__name__})."}
-    result = {"ok": True, "symbol": sym, "source": "fetched", "patterns": _verdicts_from_bars(bars_by_tf, periods)}
+    result = {"ok": True, "symbol": sym, "source": "fetched", "patterns": _verdicts_from_bars(bars_by_tf, periods),
+              "vcp": _vcp_from_bars(bars_by_tf, periods, now)}
     _ON_DEMAND[sym] = (_time.monotonic(), result)
     if len(_ON_DEMAND) > 500:
         for key in sorted(_ON_DEMAND, key=lambda k: _ON_DEMAND[k][0])[:100]:

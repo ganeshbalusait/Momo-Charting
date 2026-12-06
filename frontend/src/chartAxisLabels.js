@@ -26,6 +26,8 @@ function axisLabelPriority(label) {
   // target - one or two tags, just above the Fib tags so a busy D/W/M chart
   // still names the pattern.
   if (keys.some((key) => key.startsWith("chart-pattern-"))) return 660;
+  // VCP plan (vcp.js, 2026-12-05): entry / stop / targets / exit, same tier.
+  if (keys.some((key) => key.startsWith("vcp-"))) return 660;
   if (keys.some((key) => key.startsWith("pivot-"))) return 600;
   if (keys.some((key) => key.startsWith("persons-pivot-"))) return 550;
   return 400 + Math.max(0, Number(label?.priority) || 0);

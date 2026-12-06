@@ -50,6 +50,8 @@ function tfOf(meta) {
 // The chart a ticker clicked on a Breakout / Breakdown list opens on
 // ("D" / "W" / "M"), or null for every other list (they keep the chart's own).
 export function chartTimeframeKey(meta) {
+  // The VCP list (vcp.js) opens its Daily / Weekly chart the same way.
+  if (meta && meta.vcp === true) return meta.timeframe === "Weekly" ? "W" : "D";
   if (!meta || (meta.breakout !== "up" && meta.breakout !== "down")) return null;
   return { Monthly: "M", Weekly: "W", Daily: "D" }[meta.timeframe || "Monthly"] || null;
 }
@@ -57,6 +59,7 @@ export function chartTimeframeKey(meta) {
 // The body for POST /api/momx-scanner/ema-timeframe, or null.
 export function timeframeRequest(meta, timeframe) {
   if (!meta || !timeframe) return null;
+  if (meta.vcp === true) return { vcp: true, timeframe };
   if (meta.breakout === "up" || meta.breakout === "down") return { breakout: meta.breakout, timeframe };
   if (meta.emaLength) return { length: meta.emaLength, timeframe };
   return null;

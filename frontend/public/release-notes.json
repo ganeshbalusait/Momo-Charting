@@ -2,6 +2,16 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-05T13:38:22-05:00",
+      "heading": "VCP scanner: Minervini setups in the MomX Scanner and on the chart",
+      "items": [
+        "New built-in list VCP Daily in the WATCHLISTS picker, with a Chart: dropdown to switch to VCP Weekly. It finds Watchlist tickers that pass Minervini's trend template (above a rising 50 / 150 / 200-day, at least 30% off the 52-week low, within 25% of the high) and are in a volatility contraction: 2 to 6 pullbacks, each smaller than the last, higher lows, and volume drying up.",
+        "Each setup shows its stage (Forming, Near pivot, Testing pivot, Breakout, Failed), the pullback depths, the price to buy above (the pivot), the stop (at most 8% below), two targets (2R and +20%), the exit (first close under the 50-day, or the 10-week on Weekly), the volume a breakout needs, and its RS rank within the Watchlist. Setups with the right shape but a failing trend template are listed apart as 'shape only: watch, don't buy'.",
+        "A market filter badge on top: GREEN when SPY and QQQ are above their 10-month EMA, RED (half size or wait) when not.",
+        "Click a ticker to open its Daily or Weekly chart with the VCP drawn: the base shaded, each pullback with its depth, a cyan Entry line at the pivot, a red Stop, green 2R and +20% targets, an orange Exit tag, and the breakout candle ringed. It is on by default on D / W charts; switch it off under Indicators, 'VCP plan'."
+      ]
+    },
+    {
       "at": "2026-12-04T12:25:55-05:00",
       "heading": "News Feed opens almost at once",
       "items": [

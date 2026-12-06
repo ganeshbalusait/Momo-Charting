@@ -880,7 +880,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/momx-scanner/ema-timeframe":
                 # Monthly / Weekly / Daily on the 21 / 50 EMA touch lists, and
                 # on the Breakout / Breakdown lists ({"breakout": "up"|"down"}).
-                if body.get("breakout") is not None:
+                if body.get("vcp") is not None:
+                    # Daily / Weekly on the VCP list (momx/vcp.py).
+                    result = service.set_vcp_timeframe(body.get("timeframe"))
+                elif body.get("breakout") is not None:
                     result = service.set_breakout_timeframe(body.get("breakout"), body.get("timeframe"))
                 else:
                     result = service.set_ema_timeframe(body.get("length"), body.get("timeframe"))
