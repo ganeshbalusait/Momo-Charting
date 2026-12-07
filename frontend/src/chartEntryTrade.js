@@ -210,6 +210,13 @@ export function isOldBusyReply(status, body) {
   return status === 409 && typeof body?.error === "string" && body.error.startsWith("Already in the Ticker trader");
 }
 
+/** 2026-12-07 ("Don't cancel it. Keep adding"): the box never cancels a waiting entry. The running worker cannot add
+ *  contracts to it, so Trade stays off with this line until the next PC restart loads the worker that can. */
+export function addRestartText(limit) {
+  const price = positive(limit);
+  return `Your ${price ? `$${price.toFixed(2)} ` : ""}entry is still waiting and is kept. Adding contracts to it starts after the next PC restart.`;
+}
+
 /** "Cancelling your pending $0.15 buy…": shown while the old buy is cancelled. */
 export function cancellingText(limit) {
   const price = positive(limit);

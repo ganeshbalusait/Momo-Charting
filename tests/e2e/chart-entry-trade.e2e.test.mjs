@@ -303,7 +303,7 @@ function bridgeOptions(state, extra = {}) {
 const posts = (app, key) => app.writes.filter((write) => `${write.method} ${write.path}` === key);
 
 for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
-  e2eTest(`${name}: a pending Entry is replaced on the old worker (Stop, wait, send) and on the new one (retry)`, async () => {
+  e2eTest(`${name}: a waiting Entry is kept on the old worker; the new one retries`, async () => {
     const state = { entry: OLD_BUSY, run: { ...WAITING }, settle: "stopped", stoppingReads: 0, entryReplies: [],
       webull: { mode: "margin", accounts: [{ account: "margin", orderId: "o2" }], error: "" } };
     await withApp(bridgeOptions(state, viewport ? { viewport } : {}), async (app) => {
@@ -312,47 +312,18 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       await entryPoint(page, chart);
       await page.clock.setFixedTime(WEDNESDAY_10AM_ET);
 
-      // Old worker, the run only waits: the info line, no red text, Trade on.
+      // Old worker, the run only waits (2026-12-07 "Don't cancel it. Keep adding"): kept, never cancelled. Trade is off
+      // with the restart line, no pending line, and no Stop or Entry goes out.
       let box = await tapEntry(page, chart);
       await readDone(box);
-      const line = box.locator('[data-testid="chart-entry-pending"]');
-      await line.waitFor({ state: "visible", timeout: 10_000 });
-      assert.equal((await line.innerText()).trim(), "Replaces your pending entry at $0.15 (2).");
-      assert.equal(await box.locator("p.is-error").count(), 0, "no red busy text for a pending run");
       let go = box.locator(".chart-entry-trade-go");
-      assert.equal(await go.isDisabled(), false);
-      await box.locator(PRICE).fill("0.20");
-      await box.locator(QTY).fill("1");
-      await go.click();
-      await box.locator('[data-testid="chart-entry-replacing"]', { hasText: "Cancelling your pending $0.15 buy" })
+      await box.locator("p.is-error", { hasText: "Adding contracts to it starts after the next PC restart" })
         .waitFor({ state: "visible", timeout: 10_000 });
-      assert.equal((await go.innerText()).trim(), "Replacing…");
-      assert.equal(await go.isDisabled(), true, "no second tap while it replaces");
-      await box.locator("p", { hasText: "sent." }).waitFor({ state: "visible", timeout: 20_000 });
-      assert.equal(posts(app, STOP).length, 1, "one Stop for the pending run");
-      assert.equal(JSON.parse(posts(app, STOP)[0].body).id, "AAPL-CALL");
-      assert.equal(sends(app).length, 1, "one Entry, after the run stopped");
-      assert.ok(app.writes.indexOf(posts(app, STOP)[0]) < app.writes.indexOf(sends(app)[0]), "the Stop went first");
-      const body = JSON.parse(sends(app)[0].body || "{}");
-      assert.equal(body.price, 0.2);
-      assert.equal(body.qty, 1);
-      await box.locator(".chart-entry-trade-close").click();
-      await box.waitFor({ state: "detached", timeout: 10_000 });
-
-      // Old worker, the old buy fills while it is cancelled: nothing new is sent, and he is told.
-      state.run = { ...WAITING };
-      state.settle = "filled";
-      box = await tapEntry(page, chart);
-      await readDone(box);
-      await box.locator('[data-testid="chart-entry-pending"]').waitFor({ state: "visible", timeout: 10_000 });
-      go = box.locator(".chart-entry-trade-go");
-      await go.click();
-      const problem = box.locator('[data-testid="chart-entry-problem"]');
-      await problem.waitFor({ state: "visible", timeout: 20_000 });
-      assert.match((await problem.innerText()).trim(), /^Your \$0\.15 buy filled before it could be cancelled.*Nothing new sent\./);
-      assert.equal(await go.isDisabled(), true, "holding now: Trade stays off");
-      assert.equal(posts(app, STOP).length, 2);
-      assert.equal(sends(app).length, 1, "no Entry after the old buy filled");
+      assert.match(await box.locator("p.is-error").innerText(), /^Your $0.15 entry is still waiting and is kept./);
+      assert.equal(await go.isDisabled(), true);
+      assert.equal(await box.locator('[data-testid="chart-entry-pending"]').count(), 0);
+      assert.equal(posts(app, STOP).length, 0, "the waiting entry is never stopped from the box");
+      assert.equal(sends(app).length, 0);
       await box.locator(".chart-entry-trade-close").click();
       await box.waitFor({ state: "detached", timeout: 10_000 });
 
@@ -379,9 +350,9 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       await waiting.waitFor({ state: "visible", timeout: 10_000 });
       assert.ok(!(await waiting.innerText()).includes("Tap Trade again"), "the box retries on its own");
       await box.locator("p", { hasText: "sent." }).waitFor({ state: "visible", timeout: 20_000 });
-      assert.equal(sends(app).length, 3, "two Entry requests for this tap (1 before + 2)");
-      assert.equal(sends(app)[1].body, sends(app)[2].body, "the same Entry sent again");
-      assert.equal(posts(app, STOP).length, 2, "no Stop from the box on the new worker");
+      assert.equal(sends(app).length, 2, "two Entry requests for this tap");
+      assert.equal(sends(app)[0].body, sends(app)[1].body, "the same Entry sent again");
+      assert.equal(posts(app, STOP).length, 0, "no Stop from the box on the new worker");
       await box.locator(".chart-entry-trade-close").click();
       await box.waitFor({ state: "detached", timeout: 10_000 });
 
@@ -428,25 +399,6 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       await box.locator(".chart-entry-trade-close").click();
       await box.waitFor({ state: "detached", timeout: 10_000 });
 
-      // Review fix: old worker, its Stop already on its way (Ticker trader page) and the buy fills: Trade says the
-      // Stop sells it, not "you hold it now", and sends nothing.
-      state.entry = OLD_BUSY;
-      state.run = { ...WAITING, stopping: true };
-      state.stoppingReads = 0;
-      state.settle = "filled";
-      const sendsBefore = sends(app).length;
-      box = await tapEntry(page, chart);
-      await readDone(box);
-      await box.locator('[data-testid="chart-entry-pending"]').waitFor({ state: "visible", timeout: 10_000 });
-      await box.locator(".chart-entry-trade-go").click();
-      const sold = box.locator('[data-testid="chart-entry-problem"]');
-      await sold.waitFor({ state: "visible", timeout: 20_000 });
-      assert.match((await sold.innerText()).trim(), /the Stop sent for it sells it/);
-      assert.equal(posts(app, STOP).length, stopsBefore, "no second Stop");
-      assert.equal(sends(app).length, sendsBefore, "nothing new sent");
-      await box.locator(".chart-entry-trade-close").click();
-      await box.waitFor({ state: "detached", timeout: 10_000 });
-
       assert.equal(await overflowsSideways(page), false);
       noPageErrors(app);
     });
@@ -456,7 +408,7 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
 // 2026-12-07 ABNB ("See the error it's not fixed it yet"): Trade tapped while the box still read the Ticker trader
 // went out blind and the running worker refused it "Already in the Ticker trader, stop it first."
 for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
-  e2eTest(`${name}: Trade waits for a slow read; a busy refusal of a waiting run still replaces it`, async () => {
+  e2eTest(`${name}: Trade waits for a slow read; a waiting entry is kept, never cancelled`, async () => {
     const state = { entry: OLD_BUSY, run: { ...WAITING }, settle: "stopped", stoppingReads: 0, entryReplies: [],
       entryDelayMs: 3_000, webull: { mode: "margin", accounts: [{ account: "margin", orderId: "o3" }], error: "" } };
     await withApp(bridgeOptions(state, viewport ? { viewport } : {}), async (app) => {
@@ -470,28 +422,27 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       let go = box.locator(".chart-entry-trade-go");
       assert.equal((await go.innerText()).trim(), "Checking…");
       assert.equal(await go.isDisabled(), true, "no blind Trade while reading");
-      await box.locator('[data-testid="chart-entry-pending"]').waitFor({ state: "visible", timeout: 15_000 });
+      await box.locator("p.is-error", { hasText: "is kept" }).waitFor({ state: "visible", timeout: 15_000 });
       assert.equal((await go.innerText()).trim(), "Trade");
-      assert.equal(await go.isDisabled(), false);
+      assert.equal(await go.isDisabled(), true, "a waiting entry is kept: Trade stays off until the restart");
       assert.equal(sends(app).length, 0);
       await box.locator(".chart-entry-trade-close").click();
       await box.waitFor({ state: "detached", timeout: 10_000 });
 
-      // The read fails, the running worker refuses the Entry as busy: the fresh list shows the run only waits, so
-      // the box stops it, waits and sends the Entry again. One tap, one Stop, two Entry requests.
+      // The read fails, the running worker refuses the Entry as busy, the fresh list shows the run only waits: it is
+      // kept (2026-12-07 "Don't cancel it"), the restart line is shown and nothing is stopped.
       state.entryDelayMs = 0;
       state.entryStatus = 502;
       state.entryReplies = [{ status: 409, json: { ok: false, error: "Already in the Ticker trader, stop it first." } }];
       box = await tapEntry(page, chart);
       go = box.locator(".chart-entry-trade-go");
-      await go.waitFor({ state: "visible" });
       await page.waitForFunction((el) => el && !el.disabled && el.textContent.trim() === "Trade", await go.elementHandle(), { timeout: 15_000 });
       await go.click();
-      await box.locator("p", { hasText: "sent." }).waitFor({ state: "visible", timeout: 25_000 });
-      assert.equal(posts(app, STOP).length, 1, "one Stop for the waiting run");
-      assert.equal(sends(app).length, 2, "refused once, then sent after the run stopped");
-      assert.equal(sends(app)[0].body, sends(app)[1].body);
-      assert.ok(app.writes.indexOf(posts(app, STOP)[0]) < app.writes.indexOf(sends(app)[1]), "the Stop went before the resend");
+      const kept = box.locator('[data-testid="chart-entry-problem"]');
+      await kept.waitFor({ state: "visible", timeout: 15_000 });
+      assert.match(await kept.innerText(), /Your $0.15 entry is still waiting and is kept/);
+      assert.equal(posts(app, STOP).length, 0, "never a Stop: the waiting entry is kept");
+      assert.equal(sends(app).length, 1);
       await box.locator(".chart-entry-trade-close").click();
       await box.waitFor({ state: "detached", timeout: 10_000 });
 
@@ -505,8 +456,8 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       const problem = box.locator('[data-testid="chart-entry-problem"]');
       await problem.waitFor({ state: "visible", timeout: 15_000 });
       assert.match(await problem.innerText(), /Already in the Ticker trader, stop it first/);
-      assert.equal(posts(app, STOP).length, 1, "never a Stop on a held run");
-      assert.equal(sends(app).length, 3);
+      assert.equal(posts(app, STOP).length, 0, "never a Stop on a held run");
+      assert.equal(sends(app).length, 2);
       await box.locator(".chart-entry-trade-close").click();
       await box.waitFor({ state: "detached", timeout: 10_000 });
 

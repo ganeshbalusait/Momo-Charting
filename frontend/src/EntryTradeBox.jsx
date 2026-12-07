@@ -7,7 +7,7 @@ import {
   CLOSE_UNKNOWN_TEXT, CLOSE_WAIT_TEXT, ENTRY_URL, MAX_QTY, REPLACE_LIMIT_MS, REPLACE_POLL_MS, REPLACE_RETRY_MS,
   REPLACE_TIMEOUT_TEXT, cancellingText, cancellingWaitText, chainMid, chainPriceNote, closeStep, closedReplyStep,
   entryBlock, entryContractLabel, entryDestination, entryDoneText, entryPending, entryRunOf, entryTargetText, entryTradeRequest,
-  entryTradeWaiting, isCancellingReply, isOldBusyReply, pendingLineText, readRunsDoc, replaceFilledText, replaceStep, runStopping, stopTakenAfterCloseText,
+  addRestartText, entryTradeWaiting, isCancellingReply, isOldBusyReply, pendingLineText, readRunsDoc, replaceFilledText, replaceStep, runStopping, stopTakenAfterCloseText,
 } from "./chartEntryTrade.js";
 import { TICKER_TRADER_URL, failureText } from "./tickerTrader.js";
 
@@ -113,7 +113,9 @@ export default function EntryTradeBox({ ticker, result, plan, openedAt = 0, onCl
   // old worker the read says busy for it; the Ticker trader list shows it only waits, so Trade stays enabled.
   const side = String(plan?.side || "CALL");
   const pending = readOk ? entryPending(info, runsDoc, ticker, side) : null;
-  const blocked = entryBlock(readOk ? (pending?.legacy ? { ...info, busy: false } : info) : null, Date.now());
+  // 2026-12-07 ("Don't cancel it. Keep adding"): the running worker's waiting entry is kept, never cancelled from here;
+  // Trade is off with the restart line until the worker that adds contracts to it is loaded.
+  const blocked = pending?.legacy ? addRestartText(pending.limit) : entryBlock(readOk ? info : null, Date.now());
   const pendingText = pending ? pendingLineText(pending) : "";
   // His dragged target goes with the Entry (2026-12-07): "Sells all at your target 195.00."
   const targetText = request?.targetStock ? entryTargetText(result, info) : "";
@@ -229,16 +231,15 @@ export default function EntryTradeBox({ ticker, result, plan, openedAt = 0, onCl
     const say = (text) => { if (!flow.signal.aborted) setAsk({ state: "busy", text, webullError: "" }); };
     setAsk((current) => ({ ...current, state: "busy", text: "" }));
     try {
-      if (legacy && !(await cancelPendingRun(legacy.runId, legacy.limit, flow.signal, say))) return;
-      if (await sendEntry(sent, flow.signal, say, !legacy) !== "old-busy") return;
+      if (legacy) return;              // kept, never cancelled (2026-12-07); blocked above, this is a backstop
+      if (await sendEntry(sent, flow.signal, say, true) !== "old-busy") return;
       // The running worker refused a run this box did not know was only waiting (the read failed or was slow): a
       // fresh list decides. A run still waiting for its buy is replaced; anything else (held, gone) keeps the refusal.
       const doc = await readRuns(flow.signal);
       if (flow.signal.aborted) return;
       const found = entryPending({ ok: true, busy: true }, doc, ticker, side);
-      if (!found) { setAsk({ state: "error", text: BUSY_REFUSED_TEXT, webullError: "" }); return; }
-      if (!(await cancelPendingRun(found.runId, found.limit, flow.signal, say))) return;
-      await sendEntry(sent, flow.signal, say);
+      // A waiting run is kept (2026-12-07 "Don't cancel it"): said, nothing cancelled; a held run keeps the refusal.
+      setAsk({ state: "error", text: found ? addRestartText(found.limit) : BUSY_REFUSED_TEXT, webullError: "" });
     } finally {
       if (flowRef.current === flow) flowRef.current = null;
     }

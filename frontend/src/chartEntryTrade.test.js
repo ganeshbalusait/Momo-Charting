@@ -7,7 +7,7 @@ import {
   REPLACE_LIMIT_MS, REPLACE_TIMEOUT_TEXT, cancellingText, cancellingWaitText, entryPending, entryRunId, entryRunOf,
   isCancellingReply, pendingLineText, replaceFilledText, replaceStep,
   CLOSE_UNKNOWN_TEXT, CLOSE_WAIT_TEXT, RUNS_READ_TIMEOUT_MS, closeStep, closedReplyStep, readRunsDoc, runStopping,
-  stopTakenAfterCloseText, isOldBusyReply, entryTradeWaiting,
+  stopTakenAfterCloseText, isOldBusyReply, entryTradeWaiting, addRestartText,
 } from "./chartEntryTrade.js";
 
 const boxes = { entry: { x: 10, y: 100, w: 120, h: 14 }, target: { x: 10, y: 40, w: 140, h: 14 } };
@@ -421,4 +421,11 @@ test("the Entry sends his dragged target, and only that", async () => {
   assert.equal(entryTargetText(mine, { ok: false }), "Sells all at your target 106.25.", "a failed read: no restart claim");
   assert.equal(entryTargetText({ ...nvda, target: 106.25 }, { ok: true }), "");
   assert.equal(entryTargetText(null, { ok: true }), "");
+});
+
+// 2026-12-07 ("Don't cancel it. Keep adding"): a waiting entry is never cancelled from the box. The running worker
+// cannot add to it, so Trade is off with this line until the next PC restart.
+test("a waiting entry is kept, and adding to it waits for the restart", () => {
+  assert.equal(addRestartText(0.55), "Your $0.55 entry is still waiting and is kept. Adding contracts to it starts after the next PC restart.");
+  assert.equal(addRestartText(null), "Your entry is still waiting and is kept. Adding contracts to it starts after the next PC restart.");
 });
