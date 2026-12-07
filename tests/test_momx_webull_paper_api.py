@@ -509,6 +509,65 @@ def test_a_picked_calendar_day_or_week_filters_the_journal_tables(tmp_path, monk
     assert out["none"] == {"tickers": ["GOOGL"], "symbols": ["GOOGL"]}
 
 
+TICKER_PAGE_NODE = """
+const { pnlTickerPage } = await import(process.argv[1]);
+let text = ""; for await (const chunk of process.stdin) text += chunk;
+const view = JSON.parse(text);
+const acct = view.journal.accounts.margin;
+const positions = (view.accounts.find((a) => a.key === "margin") || {}).positions;
+const page = pnlTickerPage(acct, "NVDA", { range: "1D", today: "2026-12-01", positions,
+  history: view.history.filter((h) => h.account === "margin"), legs: view.legs.filter((l) => l.account === "margin") });
+process.stdout.write(JSON.stringify(page));
+"""
+
+
+def test_tapping_a_ticker_shows_each_trade_with_its_time_target_and_stop(tmp_path, monkeypatch, world):
+    """2026-12-07, his "When I click on this tickers it should show me when I took the trade like journal. Date/time,
+    when I took cons all the details pnl, target and stop loss": two chart Entries on one NVDA contract, slot 2 stopped.
+    The real GET /webull view, read by the real ticker page module (webullTickerPage.js) under node: slot 2 is a finished
+    trade with its buy and sell times, prices, -$60 and the target / stop it traded with; slot 1 is still held."""
+    import json
+    import subprocess
+    from pathlib import Path
+
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            api.post(ROUTE + "/entry", dict(BODY, price=1.10), headers=ADMIN)
+            api.post(ROUTE + "/entry", dict(BODY, price=1.25), headers=ADMIN)
+            world.work()
+            first, second = (o["client_order_id"] for o in world.places(MARGIN_ID))
+            world.fake.fill_id(MARGIN_ID, first, 3, 1.10)
+            world.fake.fill_id(MARGIN_ID, second, 3, 1.20)
+            world.work()
+            api.post(ROUTE + "/stop", {"id": "NVDA-CALL-2"}, headers=ADMIN)
+            world.work()
+            sells = [o for o in world.places(MARGIN_ID) if o["side"] == "SELL"]
+            world.fake.fill_id(MARGIN_ID, sells[0]["client_order_id"], 3, 1.00)
+            stamp = str(int(world.now.timestamp() * 1000))
+            world.fake.order_history = lambda aid, start, end: [
+                {**o, "at": stamp} for (acct, _), o in world.fake.orders.items() if acct == aid and o["filled"]]
+            api.get(ROUTE + "/webull", headers=ADMIN)
+            world.work()
+            status, view = api.get(ROUTE + "/webull", headers=ADMIN)
+    assert status == 200
+    module = (Path(__file__).resolve().parents[1] / "frontend" / "src" / "webullTickerPage.js").as_uri()
+    run = subprocess.run(["node", "--input-type=module", "-e", TICKER_PAGE_NODE, module], input=json.dumps(view),
+                         capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+    assert run.returncode == 0, run.stderr
+    page = json.loads(run.stdout)
+    assert page["ticker"] == "NVDA" and page["realized"]["money"] == "−$30.00"
+    [trade] = page["trades"]
+    assert trade["bought"].startswith("Bought Tue, Dec 1, 10:00 AM ET at $1.20")
+    assert trade["sold"].startswith("Sold Tue, Dec 1, 10:00 AM ET at $1.00")
+    assert (trade["money"], trade["outcome"]) == ("−$60.00", "Stopped by you")
+    assert trade["target"] == "Option $2.40 (+100%)"
+    assert trade["stop"] == "Option $0.60 (−50%) · stock 95.00"
+    [held] = page["open"]
+    assert held["bought"] == "Bought Tue, Dec 1, 10:00 AM ET at $1.10"
+    assert held["target"] == "Option $2.20 (+100%)" and held["stop"] == "Option $0.55 (−50%) · stock 95.00"
+
+
 def test_a_trade_is_held_past_350_and_overnight_in_the_sim_and_in_webull(tmp_path, monkeypatch, world):
     """2026-12-03 Ganesh: "Don't sell off 3:50 pm. It should be 1. Target hit 2. Stop loss 3. Option expires"."""
     world.now = datetime(2026, 11, 17, 10, 0, 0, tzinfo=ticker_trader.ET)    # a Tuesday; expires Friday 11-20

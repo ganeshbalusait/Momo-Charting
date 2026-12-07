@@ -688,8 +688,8 @@ def leg_outcome(leg: Mapping) -> dict | None:
 
 
 def tag_outcomes(trades: list, legs: list, account: str) -> list:
-    """Journal trades with how the app trade that made them ended (matched on Webull's order ids); outcome None
-    when no app trade made them (his own Webull trade)."""
+    """Journal trades (or open positions) with how the app trade that made them ended and the target / stop it traded
+    with (matched on Webull's order ids); outcome and levels None when no app trade made them (his own Webull trade)."""
     owner = {}
     for leg in legs:
         if leg.get("account") != account:
@@ -701,7 +701,9 @@ def tag_outcomes(trades: list, legs: list, account: str) -> list:
     for trade in trades:
         leg = next((owner[i] for i in trade.get("orderIds") or [] if str(i) in owner), None)
         out.append({**trade, "entryId": leg.get("entryId") if leg else None,
-                    "outcome": (leg_outcome(leg) or {"key": "open", "label": "Still open", "detail": ""}) if leg else None})
+                    "outcome": (leg_outcome(leg) or {"key": "open", "label": "Still open", "detail": ""}) if leg else None,
+                    # 2026-12-07 his "show me when I took the trade ... target and stop loss": the levels it traded with
+                    "levels": leg_levels(leg) if leg else None})
     return out
 
 
@@ -1770,7 +1772,7 @@ class WebullPaper:
             entry_rank = {leg["entryId"]: (_epoch(leg.get("openedAt")) or 0.0, i) for i, leg in enumerate(self._legs)
                           if leg.get("account") == key}
             j = webull_pnl.journal(orders, today=today, held=held, entry_of=entry_of, entry_rank=entry_rank)
-            j = {**j, "trades": tag_outcomes(j["trades"], self._legs, key)}
+            j = {**j, "trades": tag_outcomes(j["trades"], self._legs, key), "open": tag_outcomes(j["open"], self._legs, key)}
             days = [d["day"] for d in j["days"]] + [t["openedAt"][:10] for t in j["trades"] + j["open"]]
             accounts[key] = {**j, "readThrough": acct.get("readThrough"), "since": min(days) if days else None}
         return {"accounts": accounts, "error": self._history_error,

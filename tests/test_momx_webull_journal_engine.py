@@ -83,7 +83,7 @@ def test_first_read_is_in_full_then_only_the_last_days(tmp_path):
     j = eng.view()["journal"]
     m = j["accounts"]["margin"]
     assert m["days"] == [{"day": "2026-11-30", "pl": 629.70, "fees": 0.30, "byTicker": {"GOOGL": 629.70},
-                          "byClass": {"options": 629.70}}]
+                          "byClass": {"options": 629.70}, "byTickerClass": {"GOOGL": {"options": 629.70}}}]
     assert m["trades"][0]["pl"] == 629.70 and m["since"] == "2026-11-30" and m["readThrough"] == "2026-12-01"
     assert j["accounts"]["cash"]["days"] == [] and j["error"] is None and j["asOf"]
     saved = json.loads((tmp_path / wp.JOURNAL_FILE).read_text(encoding="utf-8"))

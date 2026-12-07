@@ -2360,6 +2360,28 @@ def test_journal_trades_say_how_the_app_trade_ended_or_that_he_made_it():
     assert out[1]["outcome"] is None
 
 
+def test_journal_trades_carry_the_app_trades_target_and_stop():
+    # 2026-12-07 his "When I click on this tickers it should show me ... target and stop loss": each journal trade the
+    # app made carries the levels it traded with; his own Webull trade has none.
+    legs = [{"entryId": "e1", "account": "margin", "status": "closed", "filled": 3, "paid": 1.0, "pl": 90.0,
+             "closeReason": "Exit rule", "stopStock": 100.0, "targetStock": 120.0, "exits": ["target"],
+             "exit": {"phase": "before"}, "buy": {"id": "b1"}, "sells": [{"id": "s1"}], "events": []}]
+    trades = [{"contract": "X", "orderIds": ["b1", "s1"]}, {"contract": "Y", "orderIds": ["h1"]}]
+    out = wp.tag_outcomes(trades, legs, "margin")
+    assert out[0]["levels"]["target"] == 2.0 and out[0]["levels"]["optionStop"] == 0.5
+    assert out[0]["levels"]["stopStock"] == 100.0 and out[0]["levels"]["targetStock"] == 120.0
+    assert out[0]["levels"]["targetStockHit"] is True
+    assert out[1]["levels"] is None and out[1]["entryId"] is None
+
+
+def test_journal_open_positions_are_tied_to_the_app_trade_too():
+    legs = [{"entryId": "e9", "account": "margin", "status": "open", "filled": 2, "paid": 1.5, "stopStock": 50.0,
+             "exits": [], "exit": {"phase": "before"}, "buy": {"id": "b9"}, "sells": [], "events": []}]
+    out = wp.tag_outcomes([{"contract": "Z", "orderIds": ["b9"]}], legs, "margin")
+    assert out[0]["entryId"] == "e9" and out[0]["outcome"]["key"] == "open"
+    assert out[0]["levels"]["target"] == 3.0 and out[0]["levels"]["stopStock"] == 50.0
+
+
 def test_one_contract_at_double_moves_its_stop_to_30_pct_profit_in_webull(tmp_path):
     # 2026-12-03 his "For 1 cons it reach 100% move SL to 30% profit then use trailing stop to 50%".
     eng, fake, clock, quotes, alerts = bought(tmp_path, n=1)

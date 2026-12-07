@@ -134,11 +134,14 @@ def journal(orders: Iterable[Any], *, today: str, held: Iterable[str] = (),
 
     def book(day: str, ticker: str, kind: str, pl: float, fees: float) -> None:
         d = days.setdefault(day, {"day": day, "pl": 0.0, "fees": 0.0, "byTicker": defaultdict(float),
-                                  "byClass": defaultdict(float)})
+                                  "byClass": defaultdict(float),
+                                  "byTickerClass": defaultdict(lambda: defaultdict(float))})
         d["pl"] += pl
         d["fees"] += fees
         d["byTicker"][ticker] += pl
         d["byClass"]["stocks" if kind == "STOCK" else "options"] += pl
+        # 2026-12-07 the ticker page: each ticker's P&L of the day as shares and options
+        d["byTickerClass"][ticker]["stocks" if kind == "STOCK" else "options"] += pl
 
     def finish(symbol: str, b: dict, day: str, closed_at: datetime | None, how: str) -> None:
         parts = contract_parts(symbol)
@@ -219,7 +222,9 @@ def journal(orders: Iterable[Any], *, today: str, held: Iterable[str] = (),
         cost = sum(q * price for q, price, _f in b["lots"])
         still_open.append({"contract": symbol, "ticker": parts["ticker"], "kind": parts["kind"], "strike": parts["strike"],
                            "expiry": parts["expiry"], "qty": qty, "paid": _cents(cost / qty) if qty else None,
-                           "openedAt": b["openedAt"].isoformat(timespec="seconds")})
+                           "openedAt": b["openedAt"].isoformat(timespec="seconds"),
+                           # 2026-12-07 the ticker page: the orders it came from, to find the app trade (target, stop)
+                           "orderIds": list(dict.fromkeys(i for i in b["ids"] if i))})
 
     if entry_of is not None:
         # Review 2026-12-07: per-entry books give each order its own trade, but a day's realized P&L is Webull's
@@ -235,7 +240,9 @@ def _days_out(days: Mapping) -> list[dict]:
         d = days[day]
         out_days.append({"day": day, "pl": _cents(d["pl"]), "fees": _cents(d["fees"]),
                          "byTicker": {k: _cents(v) for k, v in sorted(d["byTicker"].items())},
-                         "byClass": {k: _cents(v) for k, v in sorted(d["byClass"].items())}})
+                         "byClass": {k: _cents(v) for k, v in sorted(d["byClass"].items())},
+                         "byTickerClass": {t: {k: _cents(v) for k, v in sorted(m.items())}
+                                           for t, m in sorted(d["byTickerClass"].items())}})
     return out_days
 
 

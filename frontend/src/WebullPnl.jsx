@@ -2,12 +2,20 @@
 // range (1D 5D 1M 3M YTD All), the P&L overview with P&L % and P&L by asset class, the trend, the P&L
 // calendar, the symbol scorecard and the finished trades by day. Built from Webull's own filled orders
 // (the engine's `journal`), so his own Webull trades are in it too. Words and numbers: webullPnl.js.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   PNL_DEFAULT_RANGE, PNL_RANGES, PNL_TABS, pnlAccountChoices, pnlJournalSummary, pnlAccountKey, pnlCalendar, pnlDefaultMonth, pnlOverview, pnlScorecard, pnlBreakdowns, pnlDayTrades, pnlTradeDays, pnlWeekTrades, pnlPickPeriod, pnlOutcomes, journalReadState, WEBULL_JOURNAL_REVIEW_URL,
 } from "./webullPnl.js";
+import WebullTickerPage from "./WebullTickerPage.jsx";
 
 const ACCOUNTS = [["cash", "Cash"], ["margin", "Margin"]];
+// 2026-12-07 (his "When I click on this tickers it should show me when I took the trade"): a ticker row opens its page.
+// The row keeps its own words (and a table row stays a row); the title says what a tap does.
+const tapProps = (ticker, onOpen) => ({
+  tabIndex: 0, title: `${ticker}: P&L and every trade`,
+  onClick: () => onOpen(ticker),
+  onKeyDown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(ticker); } },
+});
 const TAB_KEY = "wb.pnlTab";   // the tab he left open (this browser only)
 const readTab = () => { try { return localStorage.getItem(TAB_KEY) === "journal" ? "journal" : "pnl"; } catch { return "pnl"; } };
 
@@ -198,7 +206,7 @@ function Calendar({ acct, today, pick, onPick }) {
 }
 
 /** The Ticker trader's tables (Call vs Put, Time of day bought, Hold time, By ticker), over the chosen range. */
-function Breakdowns({ tables, period, onClear }) {
+function Breakdowns({ tables, period, onClear, onOpen }) {
   return (
     <div className="tj-breakdowns wb-pnl-breakdowns" data-testid="wb-pnl-breakdowns">
       {period ? (
@@ -215,7 +223,9 @@ function Breakdowns({ tables, period, onClear }) {
               <div className="tj-tr is-head" role="row"><span role="columnheader" /><span role="columnheader">Trades</span>
                 <span role="columnheader">Win</span><span role="columnheader">Net</span></div>
               {table.rows.map((r) => (
-                <div key={r.key} className={"tj-tr" + (r.trades ? "" : " is-empty")} role="row">
+                <div key={r.key} className={"tj-tr" + (r.trades ? "" : " is-empty") + (table.key === "ticker" && r.trades ? " is-tap" : "")} role="row"
+                  data-testid={table.key === "ticker" ? "wb-breakdown-ticker-row" : undefined}
+                  {...(table.key === "ticker" && r.trades ? tapProps(r.key, onOpen) : {})}>
                   <span role="cell">{r.label}</span><span role="cell">{r.trades}</span><span role="cell">{r.win}</span>
                   <b role="cell" className={r.tone}>{r.net}</b>
                 </div>
@@ -228,7 +238,7 @@ function Breakdowns({ tables, period, onClear }) {
   );
 }
 
-function Scorecard({ score, period }) {
+function Scorecard({ score, period, onOpen }) {
   const tile = (key, label, value, cls = "") => (
     <div className="tt-tile" data-testid={`wb-score-${key}`}><span>{label}</span><b className={cls}>{value}</b></div>
   );
@@ -245,7 +255,7 @@ function Scorecard({ score, period }) {
       {score.rows.length ? (
         <div className="wb-pnl-score-rows">
           {score.rows.map((r) => (
-            <div className="wb-score-row" key={r.ticker} data-testid="wb-score-row">
+            <div className="wb-score-row is-tap" key={r.ticker} data-testid="wb-score-row" role="button" {...tapProps(r.ticker, onOpen)}>
               <b>{r.ticker}</b>
               <span className="tt-dim">{r.trades} trade{r.trades === 1 ? "" : "s"}</span>
               <span className="wb-score-bar"><i className={r.tone === "is-down" ? "is-down-fill" : "is-up-fill"} style={{ width: `${Math.max(2, r.bar * 100)}%` }} /></span>
@@ -273,6 +283,9 @@ export default function WebullPnl({ view, mode, today }) {
   const [tab, setTab] = useState(readTab);
   // the last AI read tap's reply, kept across account / range switches (one read a day for all of them)
   const [readAnswer, setReadAnswer] = useState(null);
+  // the ticker page open over the app (null = closed)
+  const [tickerPage, setTickerPage] = useState(null);
+  const closeTicker = useCallback(() => setTickerPage(null), []);
   const pickTab = (next) => { setTab(next); try { localStorage.setItem(TAB_KEY, next); } catch { /* private window */ } };
   const journal = view?.journal;
   const choices = pnlAccountChoices(mode);
@@ -331,8 +344,16 @@ export default function WebullPnl({ view, mode, today }) {
           </div>
           <Trend overview={overview} />
           <Calendar key={key} acct={acct} today={today} pick={pick} onPick={(next) => setCalPick(next ? { ...next, acct: key } : null)} />
-          <Breakdowns tables={pnlBreakdowns(acct, range, today, period)} period={period} onClear={() => setCalPick(null)} />
-          <Scorecard score={score} period={period} />
+          <Breakdowns tables={pnlBreakdowns(acct, range, today, period)} period={period} onClear={() => setCalPick(null)} onOpen={setTickerPage} />
+          <Scorecard score={score} period={period} onOpen={setTickerPage} />
+          {tickerPage ? (
+            <WebullTickerPage acct={acct} ticker={tickerPage} range={range} today={today} period={period}
+              rangeLabel={PNL_RANGES.find(([k]) => k === range)?.[1] || range}
+              positions={(Array.isArray(view?.accounts) ? view.accounts : []).find((a) => a.key === key)?.positions}
+              history={(Array.isArray(view?.history) ? view.history : []).filter((h) => h?.account === key)}
+              legs={(Array.isArray(view?.legs) ? view.legs : []).filter((l) => l?.account === key)}
+              onClose={closeTicker} />
+          ) : null}
           </>) : (
           <div className="wb-pnl-trades" role="tabpanel" data-testid="wb-pnl-trades">
             <div className="wb-pnl-score-tiles wb-journal-tiles">

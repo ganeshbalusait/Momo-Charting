@@ -23,7 +23,7 @@ def googl_day():
 def test_his_googl_trade_matches_webull_to_the_cent():
     j = p.journal(googl_day(), today="2026-12-02")
     assert j["days"] == [{"day": "2026-11-30", "pl": 629.70, "fees": 0.30, "byTicker": {"GOOGL": 629.70},
-                          "byClass": {"options": 629.70}}]
+                          "byClass": {"options": 629.70}, "byTickerClass": {"GOOGL": {"options": 629.70}}}]
     [t] = j["trades"]
     assert t["ticker"] == "GOOGL" and t["contract"] == GOOGL and t["kind"] == "CALL" and t["strike"] == 287.5
     assert t["expiry"] == "2026-11-30" and t["qty"] == 3 and t["paid"] == 0.35 and t["sold"] == 2.45
@@ -53,6 +53,8 @@ def test_first_in_first_out_across_two_buys():
     assert j["trades"] == []                       # still holding 1: the round trip is not finished
     [o] = j["open"]
     assert o["contract"] == "SPY261204C00700000" and o["qty"] == 1 and o["paid"] == 2.0
+    # 2026-12-07 the ticker page: an open position names the Webull orders it came from, to find its app trade
+    assert o["orderIds"]
 
 
 def test_expired_option_is_a_full_loss_on_its_expiry_day():
@@ -60,7 +62,7 @@ def test_expired_option_is_a_full_loss_on_its_expiry_day():
     rows = [order("NVDA261125P00136000", "BUY", 3, 0.83, "1795617119289", 0.14)]
     j = p.journal(rows, today="2026-12-02")
     assert j["days"] == [{"day": "2026-11-25", "pl": -249.14, "fees": 0.14, "byTicker": {"NVDA": -249.14},
-                          "byClass": {"options": -249.14}}]
+                          "byClass": {"options": -249.14}, "byTickerClass": {"NVDA": {"options": -249.14}}}]
     [t] = j["trades"]
     assert t["how"] == "Expired" and t["sold"] == 0 and t["pl"] == -249.14 and t["pct"] == -100.1
     assert t["closedAt"] is None and t["day"] == "2026-11-25"
@@ -211,3 +213,14 @@ def test_his_own_sale_of_an_entry_contract_closes_the_newest_entry_first():
 def test_entry_of_may_be_a_function_and_his_own_orders_keep_one_book():
     rows = googl_day()
     assert p.journal(rows, today="2026-12-02", entry_of=lambda oid: "") == p.journal(rows, today="2026-12-02")
+
+
+def test_each_day_books_every_tickers_pl_by_class():
+    # 2026-12-07 the ticker page: a day's P&L per ticker split into shares and options (selling 5 of 10 shares is shares)
+    rows = [order("AAPL", "BUY", 10, 200.0, BUY_AT), order("AAPL", "SELL", 5, 210.0, SELL1_AT),
+            order("AAPL261204C00250000", "BUY", 1, 1.0, BUY_AT), order("AAPL261204C00250000", "SELL", 1, 1.2, SELL2_AT)]
+    j = p.journal(rows, today="2026-12-02")
+    [d] = j["days"]
+    assert d["byTicker"] == {"AAPL": 70.0}
+    assert d["byTickerClass"] == {"AAPL": {"options": 20.0, "stocks": 50.0}}
+

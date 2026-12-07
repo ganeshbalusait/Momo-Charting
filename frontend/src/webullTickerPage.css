@@ -1,0 +1,46 @@
+/* The Webull ticker page (2026-12-07): a full page over the app, dark, like Webull's ticker P&L screen. */
+.wtp { --wtp-bg: #0d1424; --wtp-card: #111a2c; --wtp-line: #263149; --wtp-text: #e6ebf5; --wtp-dim: #93a0b8;
+  --wtp-up: #5eead4; --wtp-down: #f9a8d4;
+  position: fixed; inset: 0; z-index: 10100; overflow-y: auto; overscroll-behavior: contain; background: var(--wtp-bg);
+  color: var(--wtp-text); -webkit-overflow-scrolling: touch; }
+.wtp-inner { max-width: 640px; margin: 0 auto; padding: max(12px, env(safe-area-inset-top)) 16px max(32px, env(safe-area-inset-bottom));
+  display: grid; gap: 14px; }
+.wtp .is-up { color: var(--wtp-up); }
+.wtp .is-down { color: var(--wtp-down); }
+.wtp-dim { color: var(--wtp-dim); font-size: 13px; }
+.wtp-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; padding: 6px 0; background: var(--wtp-bg); }
+.wtp-head h3 { margin: 0; font-size: 20px; font-weight: 700; }
+.wtp-back { width: 40px; height: 40px; border: 0; border-radius: 999px; background: transparent; color: var(--wtp-text);
+  font-size: 30px; line-height: 1; cursor: pointer; }
+.wtp-back:hover, .wtp-back:focus-visible { background: rgba(255, 255, 255, 0.08); outline: none; }
+.wtp-top { display: grid; gap: 4px; }
+.wtp-big { font-size: 34px; font-weight: 800; letter-spacing: -0.01em; color: var(--wtp-text); }
+.wtp-range { font-size: 14px; }
+.wtp-card { display: grid; gap: 8px; padding: 14px; border: 1px solid var(--wtp-line); border-radius: 14px; background: var(--wtp-card); }
+.wtp-card h4 { margin: 0; font-size: 17px; font-weight: 700; }
+.wtp-card h5 { margin: 6px 0 0; font-size: 13px; font-weight: 600; color: var(--wtp-dim); }
+.wtp-line { display: flex; justify-content: space-between; gap: 12px; min-height: 30px; align-items: center; font-size: 15px; }
+.wtp-line b { font-weight: 600; white-space: nowrap; }
+.wtp-trade { display: grid; gap: 4px; padding: 12px 0; border-top: 1px solid var(--wtp-line); font-size: 14px; overflow-wrap: anywhere; }
+.wtp-card > .wtp-trade:first-of-type { border-top: 0; }
+.wtp-trade-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.wtp-trade-head b { font-size: 15px; }
+.wtp-money { font-weight: 700; white-space: nowrap; text-align: right; }
+.wtp-money small { display: block; font-size: 12px; font-weight: 600; }
+.wtp-outcome-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.wtp .wb-outcome { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  background: rgba(255, 255, 255, 0.06); color: var(--wtp-text); }
+.wtp .wb-outcome.is-target { background: rgba(48, 209, 88, 0.16); color: var(--wtp-up); }
+.wtp .wb-outcome.is-stop, .wtp .wb-outcome.is-expired { background: rgba(255, 69, 58, 0.16); color: var(--wtp-down); }
+.wtp .wb-outcome.is-cancelled, .wtp .wb-outcome.is-manual { color: var(--wtp-dim); }
+.wtp-plan { display: grid; gap: 2px; margin: 4px 0 0; padding: 8px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.04); }
+.wtp-plan > div { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 8px; }
+.wtp-plan dt { color: var(--wtp-dim); font-size: 13px; }
+.wtp-plan dd { margin: 0; font-size: 13px; }
+.wtp-note { color: var(--wtp-dim); font-size: 13px; font-style: italic; }
+/* the tappable tickers on the P&L tab */
+.wb .wb-score-row.is-tap, .wb .tj-tr.is-tap { cursor: pointer; }
+.wb .wb-score-row.is-tap:hover, .wb .tj-tr.is-tap:hover { background: rgba(255, 255, 255, 0.04); }
+.wb .wb-score-row.is-tap:focus-visible, .wb .tj-tr.is-tap:focus-visible { outline: 2px solid #67e8f9; outline-offset: 2px; }
+/* the arrow is drawn, not text, so the rows read the same to tests and screen readers */
+.wb .tj-tr.is-tap > span:first-child::after, .wb .wb-score-row.is-tap > b:last-child::after { content: "\203A"; margin-left: 6px; color: var(--tt-dim); font-weight: 400; }
