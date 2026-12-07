@@ -504,3 +504,105 @@ test("the move-target request and the chart's one line after it", async () => {
   assert.equal(moveTargetText(0, null, 195), "The Ticker trader did not answer; the target there was not moved.");
   assert.equal(moveTargetText(403, { error: "admin only" }, 195), "Only the owner can use the Ticker trader.");
 });
+
+// 2026-12-07 independent entries ("Same as Webull"): every chart Entry is its own run (NVDA-CALL, NVDA-CALL-2, ...).
+// The chart finds ALL running chart orders of its ticker and side by the run's ticker / side fields (never its id),
+// and a Stop or Target drag moves every one of them, one request each, said in one line.
+test("the chart finds every running chart order of its ticker and side by fields, not ids", async () => {
+  const { chartRunsFor, chartRunFor } = await import("./tickerTrader.js");
+  const one = { id: "NVDA-CALL", ticker: "NVDA", side: "CALL", status: "open", open: { mode: "chart" }, chart: { entryId: "NVDA-CALL-1" } };
+  const two = { id: "NVDA-CALL-2", ticker: "NVDA", side: "CALL", status: "waiting", chart: { entryId: "NVDA-CALL-2-1765" } };
+  const three = { id: "NVDA-CALL-3", ticker: "NVDA", side: "CALL", status: "waiting", stopping: true, chart: { entryId: "NVDA-CALL-3-1" } };
+  const idle = { id: "NVDA-CALL-4", ticker: "NVDA", side: "CALL", status: "idle", chart: { entryId: "NVDA-CALL-4-1" } };
+  const page = { id: "NVDA-CALL-5", ticker: "NVDA", side: "CALL", status: "open", open: { mode: "plan" }, chart: { entryId: "x" } };
+  const put = { id: "NVDA-PUT", ticker: "NVDA", side: "PUT", status: "waiting", chart: { entryId: "NVDA-PUT-1" } };
+  // A dashed ticker: its run id cannot be read back, its fields can.
+  const brk = { id: "BRK-B-CALL-2", ticker: "BRK-B", side: "CALL", status: "waiting", chart: { entryId: "BRK-B-CALL-2-1" } };
+  const doc = { runs: [one, two, three, idle, page, put, brk] };
+  assert.deepEqual(chartRunsFor(doc, "nvda", "call"), [one, two]);
+  assert.deepEqual(chartRunsFor(doc, "NVDA", "PUT"), [put]);
+  assert.deepEqual(chartRunsFor(doc, "BRK-B", "CALL"), [brk]);
+  assert.deepEqual(chartRunsFor(doc, "AAPL", "CALL"), []);
+  assert.deepEqual(chartRunsFor(null, "NVDA", "CALL"), []);
+  assert.deepEqual(chartRunsFor(doc, "", "CALL"), []);
+  // The old single-run finder stays for old callers: the first of them.
+  assert.equal(chartRunFor(doc, "NVDA", "CALL"), one);
+  assert.equal(chartRunFor(doc, "AAPL", "CALL"), null);
+});
+
+test("one line for a drag that moved many orders: all, some, or none", async () => {
+  const { movedManyText } = await import("./tickerTrader.js");
+  const who = "NVDA Call";
+  assert.equal(movedManyText("stop", 1, 1, 180, "", { who }), "Stop moved to 180.00 in the Ticker trader + Webull practice.");
+  assert.equal(movedManyText("stop", 3, 3, 180, "", { who }),
+    "Stop moved to 180.00 on all 3 NVDA Call orders in the Ticker trader + Webull practice.");
+  assert.equal(movedManyText("target", 3, 3, 195, "", { who }),
+    "Target moved to 195.00 on all 3 NVDA Call orders in the Ticker trader + Webull practice.");
+  assert.equal(movedManyText("target", 3, 3, null, "", { who }),
+    "Target removed on all 3 NVDA Call orders in the Ticker trader + Webull practice.");
+  // Webull moved nothing, or said why not: said as for one order.
+  assert.equal(movedManyText("stop", 2, 2, 180, "", { who, webullMoved: false }), "Stop moved to 180.00 on all 2 NVDA Call orders in the Ticker trader.");
+  assert.equal(movedManyText("stop", 2, 2, 180, "", { who, webullError: "Webull practice is busy." }),
+    "Stop moved to 180.00 on all 2 NVDA Call orders in the Ticker trader. Webull practice: Webull practice is busy.");
+  assert.equal(movedManyText("stop", 2, 3, 180, "NVDA is at 179.90, under that stop: it would sell at once. Use Stop to sell now.", { who }),
+    "Stop moved to 180.00 on 2 of 3 NVDA Call orders. Not moved: NVDA is at 179.90, under that stop: it would sell at once. Use Stop to sell now.");
+  assert.equal(movedManyText("target", 1, 2, null, "No running chart trade for NVDA Call.", { who }),
+    "Target removed on 1 of 2 NVDA Call orders. Not moved: No running chart trade for NVDA Call.");
+  assert.equal(movedManyText("stop", 0, 3, 180, "Moving a running stop needs the next PC restart.", { who }),
+    "Moving a running stop needs the next PC restart.");
+});
+
+test("the replies of a many-order drag become the chart's one line; one order reads exactly as before", async () => {
+  const { moveManyNote, moveStopText, moveTargetText } = await import("./tickerTrader.js");
+  const ok = (moved) => ({ status: 200, body: { ok: true, webull: { moved, error: null } } });
+  // One order: today's words, byte for byte.
+  assert.deepEqual(moveManyNote("stop", [ok(2)], 189.4, "AAPL Call"), { text: moveStopText(200, ok(2).body, 189.4), ok: true });
+  assert.deepEqual(moveManyNote("target", [ok(0)], null, "AAPL Call"), { text: moveTargetText(200, ok(0).body, null), ok: true });
+  assert.deepEqual(moveManyNote("stop", [{ status: 0, body: null }], 189.4, "AAPL Call"),
+    { text: "The Ticker trader did not answer; the stop there was not moved.", ok: false });
+  // Many: all, some, none.
+  assert.deepEqual(moveManyNote("stop", [ok(1), ok(1), ok(0)], 180, "NVDA Call"),
+    { text: "Stop moved to 180.00 on all 3 NVDA Call orders in the Ticker trader + Webull practice.", ok: true });
+  const refused = { status: 409, body: { ok: false, error: "A newer Entry is running on NVDA Call." } };
+  assert.deepEqual(moveManyNote("stop", [ok(1), refused, ok(1)], 180, "NVDA Call"),
+    { text: "Stop moved to 180.00 on 2 of 3 NVDA Call orders. Not moved: A newer Entry is running on NVDA Call.", ok: false });
+  assert.deepEqual(moveManyNote("target", [{ status: 0, body: null }, refused], 195, "NVDA Call"),
+    { text: "The Ticker trader did not answer; the target there was not moved.", ok: false });
+  assert.deepEqual(moveManyNote("stop", [ok(0), { status: 200, body: { ok: true, webull: { moved: 0, error: "Webull practice is busy." } } }], 180, "NVDA Call"),
+    { text: "Stop moved to 180.00 on all 2 NVDA Call orders in the Ticker trader. Webull practice: Webull practice is busy.", ok: true });
+  assert.equal(moveManyNote("stop", [], 180, "NVDA Call"), null);
+});
+
+test("Ticker trader page: orders of one ticker and side are grouped, each its own card", async () => {
+  const { groupRuns, groupTitle, orderSlot, runTitle, shortContract } = await import("./tickerTrader.js");
+  const at = (minute) => `2026-12-07T10:${String(minute).padStart(2, "0")}:00-05:00`;
+  const nvda1 = { id: "NVDA-CALL", ticker: "NVDA", side: "CALL", status: "open",
+    open: { strike: 185, expiry: "2026-12-19", side: "CALL", boughtAt: at(1) } };
+  const nvda2 = { id: "NVDA-CALL-2", ticker: "NVDA", side: "CALL", status: "waiting", armedAt: at(9),
+    chart: { strike: 190, expiry: "2026-12-19" } };
+  const nvda3 = { id: "NVDA-CALL-3", ticker: "NVDA", side: "CALL", status: "waiting", armedAt: at(3),
+    chart: { strike: 187.5, expiry: "2026-12-19" } };
+  const spy = { id: "SPY-PUT", ticker: "SPY", side: "PUT", status: "waiting", armedAt: at(5), chart: { strike: 600, expiry: "2026-12-12" } };
+  const groups = groupRuns([nvda1, spy, nvda3, nvda2]);
+  // Newest activity first (NVDA's 10:09 order beats SPY's 10:05); inside a group newest first too.
+  assert.deepEqual(groups.map((g) => [g.key, g.ticker, g.side, g.runs.map((r) => r.id)]),
+    [["NVDA-CALL", "NVDA", "CALL", ["NVDA-CALL-2", "NVDA-CALL-3", "NVDA-CALL"]], ["SPY-PUT", "SPY", "PUT", ["SPY-PUT"]]]);
+  assert.deepEqual(groupRuns(null), []);
+  // A dashed ticker groups by its fields.
+  assert.equal(groupRuns([{ id: "BRK-B-CALL-2", ticker: "BRK-B", side: "CALL", status: "waiting" }])[0].key, "BRK-B-CALL");
+  // The header counts the orders; no count for one.
+  assert.equal(groupTitle(groups[0]), "NVDA · Call (3)");
+  assert.equal(groupTitle(groups[1]), "SPY · Put");
+  // Each card: its contract and its order number when the group has more than one; a group of one looks as today.
+  assert.equal(orderSlot(nvda2), 2);
+  assert.equal(orderSlot(nvda1), 1);
+  assert.equal(orderSlot({ id: "BRK-B-CALL-3", ticker: "BRK-B", side: "CALL" }), 3);
+  assert.equal(orderSlot({ id: "odd", ticker: "NVDA", side: "CALL" }), null);
+  assert.equal(runTitle(nvda2, 3), "NVDA · Call · 190C Dec 19 · #2");
+  assert.equal(runTitle(nvda1, 3), "NVDA · Call · 185C Dec 19 · #1");
+  assert.equal(runTitle(nvda3, 3), "NVDA · Call · 187.5C Dec 19 · #3");
+  assert.equal(runTitle(spy, 1), "SPY · Put");
+  assert.equal(runTitle({ ...nvda2, chart: null }, 2), "NVDA · Call · #2", "no contract yet: nothing made up");
+  assert.equal(shortContract({ strike: 600, expiry: "2026-12-12" }, "PUT"), "600P Dec 12");
+  assert.equal(shortContract({ strike: null }, "PUT"), "");
+});

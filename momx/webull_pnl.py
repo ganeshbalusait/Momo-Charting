@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 from zoneinfo import ZoneInfo
 
 ET = ZoneInfo("America/New_York")
@@ -89,8 +89,27 @@ def _fills(orders: Iterable[Any]) -> list[dict]:
     return out
 
 
-def journal(orders: Iterable[Any], *, today: str, held: Iterable[str] = ()) -> dict:
+def _owner_of(entry_of: Mapping | Callable[[str], Any] | None) -> Callable[[str], str]:
+    if entry_of is None:
+        return lambda _oid: ""
+    if isinstance(entry_of, Mapping):
+        return lambda oid: str(entry_of.get(oid) or "")
+    return lambda oid: str(entry_of(oid) or "")
+
+
+def journal(orders: Iterable[Any], *, today: str, held: Iterable[str] = (),
+            entry_of: Mapping | Callable[[str], Any] | None = None, entry_rank: Mapping | None = None) -> dict:
     """One account's orders (read_order rows plus "fees") -> {days, trades, open, unmatched}.
+
+    entry_of (2026-12-07, every chart Entry is its own order): our Webull order id -> the app entry that sent
+    it; his own orders -> "". Each entry then has its own first-in-first-out book on a contract, so each entry
+    is its own journal trade with its own buy price. A sale with nothing left in its own book (his sale in
+    Webull of contracts an entry held) comes off his own book first, then the newest entry's. Without it
+    (None): one book per contract, as before.
+    Review 2026-12-07: the days (realized P&L per day) stay Webull's own first-in-first-out per contract, so a
+    day's total is the same with or without entry_of, also while one entry on the contract is still held.
+    entry_rank (review 2026-12-07): entry id -> its made order (larger = made later), so "the newest entry" is
+    the one made last, as the engine picks it, not the one whose buy filled last; absent: by first fill.
 
     days: oldest first, only days with realized P&L: {day, pl, fees, byTicker, byClass (options/stocks)}.
     trades: finished round trips (bought, then flat again), newest first: {contract, ticker, kind, strike,
@@ -98,11 +117,20 @@ def journal(orders: Iterable[Any], *, today: str, held: Iterable[str] = ()) -> d
       closedAt, day (the day it ended), how ("Sold" / "Expired")}.
     open: what is still held by Webull's orders: {contract, ticker, kind, strike, expiry, qty, paid, openedAt}.
     unmatched: sells with no buy on record (left out, never guessed)."""
+    orders = list(orders)
     held_set = {str(s) for s in held}
     days: dict[str, dict] = {}
     trades: list[dict] = []
     unmatched = 0
-    books: dict[str, dict] = {}
+    books: dict[tuple, dict] = {}                   # (contract, entry id or "") -> its open lots
+    owner_of = _owner_of(entry_of)
+    made = 0
+    ranks = dict(entry_rank or {})
+
+    def newest(k: tuple) -> tuple:
+        # made order first when known (the engine's newest-first), else the first fill, then the book made later
+        rank = ranks.get(k[1])
+        return (1, rank, 0, 0) if rank is not None else (0, 0, books[k]["openedAt"].timestamp(), books[k]["made"])
 
     def book(day: str, ticker: str, kind: str, pl: float, fees: float) -> None:
         d = days.setdefault(day, {"day": day, "pl": 0.0, "fees": 0.0, "byTicker": defaultdict(float),
@@ -128,45 +156,55 @@ def journal(orders: Iterable[Any], *, today: str, held: Iterable[str] = ()) -> d
     for fill in _fills(orders):
         symbol, parts = fill["symbol"], contract_parts(fill["symbol"])
         mult = parts["multiplier"]
-        b = books.get(symbol)
+        key = (symbol, owner_of(fill["id"]))
         if fill["side"] == "BUY":
+            b = books.get(key)
             if b is None:
-                b = books[symbol] = {"lots": [], "qty": 0, "cost": 0.0, "proceeds": 0.0, "soldQty": 0, "pl": 0.0,
-                                     "fees": 0.0, "openedAt": fill["at"], "ids": []}
+                made += 1
+                b = books[key] = {"lots": [], "qty": 0, "cost": 0.0, "proceeds": 0.0, "soldQty": 0, "pl": 0.0,
+                                  "fees": 0.0, "openedAt": fill["at"], "ids": [], "made": made}
             b["lots"].append([fill["qty"], fill["price"], fill["fees"] / fill["qty"]])
             b["ids"].append(fill["id"])
             b["qty"] += fill["qty"]
             b["cost"] += fill["qty"] * fill["price"] * mult
             continue
-        if b is None or not b["lots"]:
-            unmatched += 1
-            continue
-        left, pl, fees = fill["qty"], -fill["fees"], fill["fees"]
-        while left and b["lots"]:
-            lot = b["lots"][0]
-            take = min(left, lot[0])
-            pl += take * (fill["price"] - lot[1]) * mult - take * lot[2]
-            fees += take * lot[2]
-            lot[0] -= take
-            left -= take
-            if not lot[0]:
-                b["lots"].pop(0)
-        sold = fill["qty"] - left
-        b["ids"].append(fill["id"])
-        if left:
-            unmatched += 1                          # sold more than the orders show bought: the rest is left out
+        # its own book; then his own; then the newest entry's (2026-12-07: as the engine books his Webull sales)
+        others = sorted((k for k in books if k[0] == symbol and k[1] and k != key), key=newest, reverse=True)
+        chain = list(dict.fromkeys([key, (symbol, ""), *others]))
+        left, first = fill["qty"], True
         day = fill["at"].date().isoformat()
-        b["proceeds"] += sold * fill["price"] * mult
-        b["soldQty"] += sold
-        b["pl"] += pl
-        b["fees"] += fees
-        book(day, parts["ticker"], parts["kind"], pl, fees)
-        if not b["lots"]:
-            finish(symbol, b, day, fill["at"], "Sold")
-            del books[symbol]
+        for k in chain:
+            b = books.get(k)
+            if not left:
+                break
+            if b is None or not b["lots"]:
+                continue
+            pl, fees = (-fill["fees"], fill["fees"]) if first else (0.0, 0.0)   # the sale's fee: on one book
+            first, start = False, left
+            while left and b["lots"]:
+                lot = b["lots"][0]
+                take = min(left, lot[0])
+                pl += take * (fill["price"] - lot[1]) * mult - take * lot[2]
+                fees += take * lot[2]
+                lot[0] -= take
+                left -= take
+                if not lot[0]:
+                    b["lots"].pop(0)
+            sold = start - left
+            b["ids"].append(fill["id"])
+            b["proceeds"] += sold * fill["price"] * mult
+            b["soldQty"] += sold
+            b["pl"] += pl
+            b["fees"] += fees
+            book(day, parts["ticker"], parts["kind"], pl, fees)
+            if not b["lots"]:
+                finish(symbol, b, day, fill["at"], "Sold")
+                del books[k]
+        if first or left:
+            unmatched += 1                          # sold more than the orders show bought: the rest is left out
 
     still_open = []
-    for symbol, b in books.items():
+    for (symbol, _owner), b in books.items():
         parts = contract_parts(symbol)
         mult = parts["multiplier"]
         if parts["expiry"] and parts["expiry"] < today and symbol not in held_set:
@@ -183,12 +221,25 @@ def journal(orders: Iterable[Any], *, today: str, held: Iterable[str] = ()) -> d
                            "expiry": parts["expiry"], "qty": qty, "paid": _cents(cost / qty) if qty else None,
                            "openedAt": b["openedAt"].isoformat(timespec="seconds")})
 
+    if entry_of is not None:
+        # Review 2026-12-07: per-entry books give each order its own trade, but a day's realized P&L is Webull's
+        # own first-in-first-out on the contract (else it moves while an older entry on that contract is held).
+        return {**_shape(journal(orders, today=today, held=held)["days"], trades, still_open),
+                "unmatched": unmatched}
+    return {**_shape(_days_out(days), trades, still_open), "unmatched": unmatched}
+
+
+def _days_out(days: Mapping) -> list[dict]:
     out_days = []
     for day in sorted(days):
         d = days[day]
         out_days.append({"day": day, "pl": _cents(d["pl"]), "fees": _cents(d["fees"]),
                          "byTicker": {k: _cents(v) for k, v in sorted(d["byTicker"].items())},
                          "byClass": {k: _cents(v) for k, v in sorted(d["byClass"].items())}})
+    return out_days
+
+
+def _shape(out_days: list, trades: list, still_open: list) -> dict:
     trades.sort(key=lambda t: (t["day"], t["closedAt"] or "", t["openedAt"]), reverse=True)
     still_open.sort(key=lambda o: o["openedAt"], reverse=True)
-    return {"days": out_days, "trades": trades, "open": still_open, "unmatched": unmatched}
+    return {"days": out_days, "trades": trades, "open": still_open}

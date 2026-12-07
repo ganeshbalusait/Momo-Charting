@@ -126,198 +126,139 @@ export function tradeWindowOpen(nowMs) {
   return minutes >= 9 * 60 + 30 && minutes < 15 * 60 + 50;
 }
 
-/** Why Trade is greyed out ("" = it is not). `info` is the entry route's read, null when that read failed
- *  (then only the clock decides; the server checks again on Trade). */
-export function entryBlock(info, nowMs) {
-  if (info?.busy) return String(info.busyText || "Already in the Ticker trader, stop it first");
+// ---- Every Entry is its own order (2026-12-07, "Same as Webull") -------------------------------------------------
+// Ganesh: "Not only same cons it will add different strike or different cons or different mid prize. Same as Webull."
+// The new worker's entry read says `independent: true` and lists what already runs on the ticker and side
+// (`entries`); a Trade then always adds a new order next to them and never cancels or replaces anything. The worker
+// running until the next PC restart is older code: it would refuse a second order on the side, or REPLACE a waiting
+// one, so with any order running there Trade stays off with SECOND_ORDER_RESTART_TEXT. The replace bridge (cancel the
+// pending run, poll, retry on "Cancelling your pending") is gone.
+export const SECOND_ORDER_RESTART_TEXT = "already has an order running. A second order next to it starts after the next PC restart.";
+
+/** "NVDA Call already has an order running. A second order next to it starts after the next PC restart." */
+export function secondOrderRestartText(ticker, side) {
+  const name = String(ticker || "").trim().toUpperCase();
+  return `${name ? `${name} ${sideOf(side) === "PUT" ? "Put" : "Call"}` : "This ticker and side"} ${SECOND_ORDER_RESTART_TEXT}`;
+}
+
+/** Why Trade is greyed out ("" = it is not). `info` is the entry route's read, null when that read failed (then only
+ *  the clock decides; the server checks again on Trade). The new worker (`independent`) never blocks for orders
+ *  already running; the old one does while anything runs on the side (busy, or a pending buy it would replace). */
+export function entryBlock(info, nowMs, ticker = "", side = "CALL") {
+  if (info && info.independent !== true && (info.busy || (info.pending && typeof info.pending === "object"))) {
+    return secondOrderRestartText(ticker, side);
+  }
   if ((info && info.windowOpen === false) || !tradeWindowOpen(nowMs)) return WINDOW_TEXT;
   return "";
 }
 
-/** "Replaces your pending entry at $1.96 (1).": the info line when this ticker and side only WAIT for a buy (the
- *  entry route's `pending`, 2026-12-07 "I want to trade even it's pending"). Trade replaces that buy. "" when it
- *  holds a trade (busy) or nothing is pending. */
-export function entryPendingText(info) {
-  if (!info || info.busy || !info.pending || typeof info.pending !== "object") return "";
-  return pendingLineText(info.pending);
+// Review 2026-12-07: a failed, slow or old read must never let a Trade reach the old worker blind (it would cancel
+// and replace a waiting order). Unless the read said the worker takes many orders (`independent`), the box reads
+// again just before it sends, and sends only when that fresh read shows nothing running on the side.
+export const ENTRY_CHECK_FAILED_TEXT = "Could not check what already runs on this ticker and side, so nothing was sent. Tap Trade to try again.";
+
+/** True when a Trade must read the entry route again first: the last read failed, is missing or is the old worker. */
+export function entryNeedsCheck(info) {
+  return !(info?.ok === true && info.independent === true);
 }
 
-/** The info line for a pending buy {limit, qty}: "Replaces your pending entry at $1.96 (1)." */
-export function pendingLineText(pending) {
-  if (!pending || typeof pending !== "object") return "";
-  const limit = positive(pending.limit);
-  if (!limit) return "Replaces your pending Ticker trader buy.";
-  const qty = Number(pending.qty);
-  return `Replaces your pending entry at $${limit.toFixed(2)}${Number.isInteger(qty) && qty > 0 ? ` (${qty})` : ""}.`;
-}
-
-// ---- Replacing a pending Entry with BOTH workers (2026-12-07 bridge) ---------------------------------------------
-// The worker running until the next PC restart is the OLD code: its GET entry says busy for a run that only waits
-// for its buy, and its POST entry refuses. The box then reads the Ticker trader list, and on Trade stops that run
-// (the Stop button's own request), waits until the run settles and only then sends the Entry. The NEW worker
-// answers a pending run itself: 409 "Cancelling your pending ..." while Webull cancels the old buy, so the box sends
-// the same Entry again every 2 s until it is taken.
-export const REPLACE_POLL_MS = 1500;
-export const REPLACE_RETRY_MS = 2000;
-export const REPLACE_LIMIT_MS = 45000;
-export const REPLACE_TIMEOUT_TEXT = "Webull has not confirmed the cancel yet. Try Trade again in a moment.";
-
-/** "AAPL-CALL": the Ticker trader run of this ticker and side. */
-export function entryRunId(ticker, side) {
-  return `${String(ticker || "").trim().toUpperCase()}-${sideOf(side)}`;
-}
-
-/** That run in the Ticker trader list (GET /api/momx-scanner/ticker-trader), or null. */
-export function entryRunOf(doc, ticker, side) {
-  const id = entryRunId(ticker, side);
-  const runs = Array.isArray(doc?.runs) ? doc.runs : [];
-  return runs.find((run) => run && run.id === id) || null;
-}
-
-/** The pending buy the Trade replaces, or null (nothing pending, holding a trade, or the read failed).
- *  New worker: the entry read's `pending` (not busy). Old worker: the read says busy, and the list (`doc`) shows the
- *  run only WAITING for its buy (nothing held). A run already stopping counts too: its cancel is on the way, Trade
- *  waits for it instead of sending a second Stop. {limit, qty, contract, legacy, runId}. */
-export function entryPending(info, doc, ticker, side) {
-  if (!info || info.ok !== true) return null;
-  if (!info.busy) {
-    const p = info.pending;
-    if (!p || typeof p !== "object") return null;
-    return { limit: positive(p.limit) || null, qty: p.qty ?? null, contract: p.contract || null, legacy: false,
-      runId: entryRunId(ticker, side) };
-  }
-  // The NEW worker's read always carries `pending` (null when it holds, or Webull already bought for a run still
-  // "waiting" for its next follow tick): its busy is a real hold. Only the OLD worker's read (no `pending` key) may
-  // be a pending buy; a Stop on a filled run would sell it.
-  if (Object.prototype.hasOwnProperty.call(info, "pending")) return null;
-  const run = entryRunOf(doc, ticker, side);
-  if (!run || run.status !== "waiting" || run.open) return null;
-  const chart = run.chart && typeof run.chart === "object" ? run.chart : {};
-  return { limit: positive(chart.limit) || null, qty: chart.qty ?? null, contract: chart.contract || null, legacy: true,
-    runId: run.id };
+/** What the fresh read before a Trade allows: {go: true, text: ""}, or {go: false, text} (why nothing was sent). */
+export function entryCheckStep(fresh, nowMs, ticker = "", side = "CALL") {
+  if (fresh?.ok !== true) return { go: false, text: ENTRY_CHECK_FAILED_TEXT };
+  const text = entryBlock(fresh, nowMs, ticker, side);
+  return { go: !text, text };
 }
 
 /** True while the box still reads the entry route (null): Trade waits for it (2026-12-07 ABNB: a Trade tapped in
- *  those 2-4 s went out before the box knew the run only waited, and the running worker refused it). */
+ *  those 2-4 s went out before the box knew what was running, and the running worker refused it). */
 export function entryTradeWaiting(info) {
   return info == null;
 }
 
-/** The running worker's (old code) refusal for a run of this ticker and side: "Already in the Ticker trader, stop it
- *  first." It says the same for a buy that only waits, so the box reads the list once and replaces a waiting buy. The
- *  new worker's "Already holding ..." is a real hold and is never this. */
-export function isOldBusyReply(status, body) {
-  return status === 409 && typeof body?.error === "string" && body.error.startsWith("Already in the Ticker trader");
+/** One order already running, as the box lists it: "Waiting · 190C Dec 19 · 2 @ $3.10" (its limit and count),
+ *  "Holding · 185C Dec 19 · 1 @ $2.85" (what it holds and paid), "Stopping · ...". Only what is known is said. */
+function entryRunningLine(entry, side) {
+  const state = entry?.status === "open" ? "Holding" : entry?.status === "stopping" ? "Stopping" : "Waiting";
+  const strike = positive(entry?.strike);
+  const [, month, day] = String(entry?.expiry || "").split("-").map(Number);
+  const when = month >= 1 && month <= 12 && day ? ` ${MONTHS[month - 1]} ${day}` : "";
+  const contract = strike ? `${formatStrike(strike)}${sideOf(side) === "PUT" ? "P" : "C"}${when}` : "";
+  const holds = positive(entry?.held) > 0 && entry?.status !== "waiting";
+  const qty = holds ? positive(entry.held) : positive(entry?.qty);
+  const paid = holds ? positive(entry.entry) || positive(entry.limit) : positive(entry?.limit);
+  const size = qty && paid ? `${qty} @ $${paid.toFixed(2)}` : qty ? String(qty) : "";
+  return [state, contract, size].filter(Boolean).join(" · ");
 }
 
-/** 2026-12-07 ("Don't cancel it. Keep adding"): the box never cancels a waiting entry. The running worker cannot add
- *  contracts to it, so Trade stays off with this line until the next PC restart loads the worker that can. */
-export function addRestartText(limit) {
-  const price = positive(limit);
-  return `Your ${price ? `$${price.toFixed(2)} ` : ""}entry is still waiting and is kept. Adding contracts to it starts after the next PC restart.`;
+/** What already runs on this ticker and side, from the new worker's read: {header, lines}, or null (nothing running,
+ *  the old worker, or no read). */
+export function entryRunningLines(info, ticker, side) {
+  if (!info || info.independent !== true || !Array.isArray(info.entries) || !info.entries.length) return null;
+  const n = info.entries.length;
+  const who = `${String(ticker || "").trim().toUpperCase()} ${sideOf(side) === "PUT" ? "Put" : "Call"}`;
+  return {
+    header: `Already running on ${who}: ${n} ${n === 1 ? "order" : "orders"}. This one is added; nothing is cancelled.`,
+    lines: info.entries.map((entry) => entryRunningLine(entry, side)),
+  };
 }
 
-/** "Cancelling your pending $0.15 buy…": shown while the old buy is cancelled. */
-export function cancellingText(limit) {
-  const price = positive(limit);
-  return `Cancelling your pending ${price ? `$${price.toFixed(2)} ` : ""}buy…`;
+/** " (order #2)" after the sent line, from the run id the POST returned (NVDA-CALL-2); "" for the first order or an
+ *  id that is not of this ticker and side. The number follows the whole group, so a dashed ticker (BRK-B) is safe. */
+export function entryOrderSuffix(runId, ticker, side) {
+  const group = `${String(ticker || "").trim().toUpperCase()}-${sideOf(side)}`;
+  const id = String(runId || "");
+  const rest = id.startsWith(`${group}-`) ? id.slice(group.length + 1) : "";
+  return /^\d+$/.test(rest) && Number(rest) > 1 ? ` (order #${Number(rest)})` : "";
 }
 
-/** The old buy filled before it could be cancelled: nothing new goes. `stopSent`: this Trade sent the run's Stop,
- *  which on the old worker also stops every Webull leg of the run, so what Webull bought is being sold; said
- *  plainly. Without a Stop sent he simply holds it. */
-export function replaceFilledText(limit, stopSent = false) {
-  const was = positive(limit) ? `$${positive(limit).toFixed(2)} ` : "";
-  return stopSent
-    ? `Your ${was}buy filled before it could be cancelled: the Stop sent for it sells it. Nothing new sent. Check the Ticker trader.`
-    : `Your ${was}buy filled before it could be cancelled: you hold it now. Nothing new sent.`;
+/** The Trade button's words: sending, still reading, after an order went with the new worker ("Place another"). */
+export function entryGoLabel({ sending = false, reading = false, placed = false } = {}) {
+  if (sending) return "Sending...";
+  if (reading) return "Checking…";
+  return placed ? "Place another" : "Trade";
 }
 
-/** True when the NEW worker's POST entry answered "Cancelling your pending ...": send the same Entry again soon. */
-export function isCancellingReply(status, body) {
-  return status === 409 && typeof body?.error === "string" && body.error.startsWith("Cancelling your pending");
+/** A new client key for one tap (<= 36 chars). The worker answers a repeat of a key it took in the last 120 s with
+ *  that same order (`repeat: true`), never a second one: a double tap or a retried POST on a money path. */
+export function newClientKey(cryptoImpl = globalThis.crypto) {
+  if (typeof cryptoImpl?.randomUUID === "function") return cryptoImpl.randomUUID().slice(0, 36);
+  // No randomUUID (a page over plain http is not a secure context): time + random, still unique per tap.
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}-${Math.random().toString(36).slice(2, 12)}`.slice(0, 36);
 }
 
-/** The new worker's cancelling words while the box retries on its own (no "Tap Trade again" for him to do). */
-export function cancellingWaitText(error) {
-  const text = String(error || "").replace(/\s*Tap Trade again in a few seconds\.?/i, "").trim();
-  return `${text} Sending yours as soon as Webull confirms…`.trim();
+/** The key for this tap: the same one when the last tap got NO answer and the request is the same (a retry of that
+ *  tap, which the server may already have taken), else a new one. Returns {key, body} to keep until answered. */
+export function entryClientKey(unanswered, request, make = newClientKey) {
+  const body = JSON.stringify(request);
+  if (unanswered && unanswered.body === body && unanswered.key) return unanswered;
+  return { key: make(), body };
 }
 
-/** What to do next while the old worker cancels the pending run (polled every 1.5 s):
- *  "filled" (the run bought: send nothing), "wait" (still waiting or stopping), "timeout" (waited `limitMs`),
- *  "send" (stopped, idle or gone: the Entry can go). */
-export function replaceStep(doc, runId, elapsedMs, limitMs = REPLACE_LIMIT_MS) {
-  const late = Number(elapsedMs) >= limitMs;
-  // No list (the read failed): never send on a guess.
-  if (!Array.isArray(doc?.runs)) return late ? "timeout" : "wait";
-  const run = doc.runs.find((item) => item && item.id === runId) || null;
-  if (!run) return "send";
-  if (run.open || run.status === "open") return "filled";
-  if (run.status === "waiting" || run.stopping) return late ? "timeout" : "wait";
-  return "send";
+/** The running (old) worker's refusal of a second order on the side ("Already in the Ticker trader ...", "Already
+ *  holding ...", or its replace of a waiting one): said as SECOND_ORDER_RESTART_TEXT. The new worker's per-side cap ("... already has 20 orders") is not. */
+export function isAlreadyReply(status, body) {
+  // Review 2026-12-07: the old worker's replace answers ("Cancelling your pending ...", "Your pending Entry went to
+  // Webull practice ...") are the same block: never "tap Trade again", which would finish the replace.
+  return status === 409 && typeof body?.error === "string"
+    && /^(Already|Cancelling your pending|Your pending Entry)/.test(body.error);
 }
 
-/** True when the list shows this run's Stop already on its way (sent by an earlier Trade or the Ticker trader
- *  page). A buy that fills then is being SOLD by that Stop, so "you hold it now" would be wrong. */
-export function runStopping(doc, runId) {
-  const runs = Array.isArray(doc?.runs) ? doc.runs : [];
-  const run = runs.find((item) => item && item.id === runId) || null;
-  return Boolean(run?.stopping);
-}
-
-/** A read of the Ticker trader list during a replace counts as failed after this long (a hung read never stalls
- *  the 45 s limit). */
-export const RUNS_READ_TIMEOUT_MS = 10000;
-
-/** The Ticker trader list read used while replacing: the box's own abort OR its own time limit ends it. null when
- *  it failed, timed out or was not a list. */
-export async function readRunsDoc(url, signal, { fetchImpl = fetch, timeoutMs = RUNS_READ_TIMEOUT_MS } = {}) {
-  const controller = new AbortController();
-  const stop = () => controller.abort();
-  if (signal?.aborted) return null;
-  signal?.addEventListener?.("abort", stop, { once: true });
-  const timer = setTimeout(stop, timeoutMs);
-  // The race makes a fetch that ignores its signal still count as failed on time.
-  const expired = new Promise((resolve) => controller.signal.addEventListener("abort", () => resolve(null), { once: true }));
-  try {
-    return await Promise.race([expired, (async () => {
-      const res = await fetchImpl(url, { credentials: "include", cache: "no-store", signal: controller.signal });
-      if (!res.ok) return null;
-      const doc = await res.json();
-      return doc && Array.isArray(doc.runs) ? doc : null;
-    })().catch(() => null)]);
-  } finally {
-    clearTimeout(timer);
-    signal?.removeEventListener?.("abort", stop);
-  }
-}
-
-// Cancel while a request that can place or cancel an order is on its way (2026-12-07): the server still acts on
-// it, so the box waits for that one answer and says what happened instead of closing on a guess.
+// Cancel while the Entry request is on its way (2026-12-07): the server still acts on it, so the box waits for that
+// one answer and says what happened instead of closing on a guess.
 export const CLOSE_WAIT_TEXT = "Waiting for the answer to the request already sent, so you know what happened. "
   + "Cancel again to close now.";
 export const CLOSE_UNKNOWN_TEXT = "No answer to the request already sent: it may have gone through. Check the Ticker trader.";
-
-/** Your pending buy's Stop was taken before Cancel: it is being cancelled and nothing new was sent. */
-export function stopTakenAfterCloseText(limit) {
-  const was = positive(limit) ? `$${positive(limit).toFixed(2)} ` : "";
-  return `Your pending ${was}buy is being cancelled (its Stop went before Cancel). Nothing new sent.`;
-}
 
 /** What Cancel does: "wait" for the answer to a request already on its way (first press), else "close". */
 export function closeStep(inFlight, closing) {
   return inFlight && !closing ? "wait" : "close";
 }
 
-/** After Cancel, the answer to the request that was on its way ("entry" or "stop"):
- *  "done" (the Entry was taken: show it), "stopped" (the Stop was taken: the old buy is being cancelled),
- *  "unknown" (no answer: it may have gone), "close" (refused: nothing happened, close the box). */
-export function closedReplyStep(kind, status, body) {
+/** After Cancel, the answer to the Entry that was on its way: "done" (taken: show it), "unknown" (no answer: it may
+ *  have gone), "close" (refused: nothing happened, close the box). */
+export function closedReplyStep(status, body) {
   if (!status) return "unknown";
-  const ok = status >= 200 && status < 300;
-  if (kind === "entry") return ok && body?.ok ? "done" : "close";
-  return ok && body?.ok !== false ? "stopped" : "close";
+  return status >= 200 && status < 300 && body?.ok ? "done" : "close";
 }
 
 const WEBULL = { cash:" + Webull Cash", margin: " + Webull Margin", both: " + Webull Cash and Margin" };

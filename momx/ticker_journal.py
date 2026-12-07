@@ -299,14 +299,24 @@ def improve(cards: list[dict], multi: bool) -> list[dict]:
 
 
 def scope_runs(runs: list[Mapping], scope: Any) -> tuple[str, list[Mapping]]:
-    """("all", every run) or (run id, [that run]). KeyError for a run that is not there."""
+    """("all", every run) or (group id, every run of that ticker and side). KeyError for a run that is not there.
+
+    2026-12-07 every chart Entry is its own run (NVDA-CALL, NVDA-CALL-2, ...): a scope is the ticker+side GROUP, by
+    the runs' own ticker and side fields. The group id is its first slot's ("NVDA-CALL"), the same key string as
+    before, so cached reviews stay valid; a later slot's id ("NVDA-CALL-2") opens its whole group too."""
     key = str(scope or ALL).strip() or ALL
     if key.lower() == ALL:
         return ALL, list(runs)
-    chosen = [r for r in runs if str(r.get("id")) == key]
-    if not chosen:
+    named = next((r for r in runs if str(r.get("id")) == key), None)
+    if named is None:
+        named = next((r for r in runs if f"{r.get('ticker')}-{r.get('side')}" == key), None)
+    if named is None:
         raise KeyError(key)
-    return key, chosen
+    ticker, side = named.get("ticker"), named.get("side")
+    if not ticker or not side:
+        return key, [named]                      # a run with no ticker or side fields: itself only, as before
+    chosen = [r for r in runs if r.get("ticker") == ticker and r.get("side") == side]
+    return f"{ticker}-{side}", chosen
 
 
 def scope_label(key: str, runs: list[Mapping]) -> str:

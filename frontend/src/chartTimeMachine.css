@@ -78,6 +78,10 @@
 .chart-entry-trade p { margin: 0; }
 .chart-entry-trade p.is-error { color: #ff8a9b; }
 .chart-entry-trade p.is-info { color: #9fd8ff; }
+/* Review 2026-12-07: what already runs on the ticker and side, one order per line under its info-blue header */
+.chart-entry-trade .chart-entry-running { display: grid; gap: 2px; min-width: 0; }
+.chart-entry-trade .chart-entry-running p { color: #9fd8ff; }
+.chart-entry-trade .chart-entry-running small { display: block; overflow-wrap: anywhere; }
 .chart-entry-trade > span { display: flex; gap: 6px; justify-content: flex-end; }
 .chart-entry-trade button {
   min-height: 32px; min-width: 72px; border-radius: 6px; padding: 4px 12px; font: inherit; font-weight: 800; cursor: pointer;

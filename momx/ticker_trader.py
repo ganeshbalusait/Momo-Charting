@@ -79,6 +79,15 @@ MAX_TRADE_SHARE = 0.10
 #: 1,000 since 2026-12-02 (10, then 25 for "I want more", then "Raise the limit to 1000"); each trade is still at
 #: most 10% of the account and never more than the cash left, so the cash, not this number, limits what is bought.
 MAX_RUNS = 1000
+#: 2026-12-07 every chart Entry is its own order (his "Same as Webull"): each Entry is its own run ("slot") of the
+#: ticker+side group, NVDA-CALL, NVDA-CALL-2, ... At most this many orders buying or holding on one ticker and side
+#: (guards a stuck button or a loop; MAX_RUNS still counts every order).
+MAX_ENTRIES_PER_SIDE = 20
+#: A chart Entry's clientKey (one per tap) answers a repeat of the same tap with the same run for this long, never a
+#: second order; at most CLIENT_KEYS kept.
+CLIENT_KEY_SECONDS = 120.0
+CLIENT_KEYS = 200
+CLIENT_KEY_MAX = 40
 #: Symbols per price call. The price server reads at most 400 per call (api_server /api/option-quotes); with up to
 #: MAX_RUNS tickers (two symbols each) the symbols go in batches, up to QUOTE_WORKERS read side by side. Batches are
 #: kept as large as the server allows so a full trader makes few calls (the data feed's request limit is shared).
@@ -124,8 +133,38 @@ WINDOW_TEXT = "Trades are taken 9:30 to 3:50 PM ET."
 
 
 def holding_text(ticker: str, side: str) -> str:
-    """The refusal when the ticker and side hold a trade (2026-12-07): a pending Entry is replaced, a held one is not."""
+    """The refusal when the ticker and side hold a trade. 2026-12-07: a chart Entry is never refused with it any more
+    (every Entry is its own order); kept for an older box and for tests."""
     return f"Already holding {ticker} {str(side).title()} in the Ticker trader: stop it first."
+
+
+def slot_id(group: str, n: int) -> str:
+    """2026-12-07: the run id of order `n` in a ticker+side group: the first keeps the group's own id (NVDA-CALL), so
+    every older run, journal scope and Webull entryId stays valid; then NVDA-CALL-2, NVDA-CALL-3, ..."""
+    return group if n == 1 else f"{group}-{n}"
+
+
+def side_cap_text(ticker: str, side: str) -> str:
+    return f"{ticker} {str(side).title()} already has {MAX_ENTRIES_PER_SIDE} orders running. Stop one first."
+
+
+def clean_client_key(value: Any) -> str:
+    """A chart Entry tap's own key (2026-12-07), or "" when none was sent."""
+    if value is None or value == "":
+        return ""
+    key = str(value).strip() if isinstance(value, str) else ""
+    if not key or len(key) > CLIENT_KEY_MAX:
+        raise TraderError(400, "The Entry's tap key is not valid.")
+    return key
+
+
+def _what(run: Mapping | None, key: str) -> str:
+    """ "NVDA Call" for a move's texts: the run's own ticker and side (2026-12-07: "NVDA-CALL-2".rpartition gives
+    NVDA-CALL). With no run, the old id-shaped guess for a plain group id, else "that ticker"."""
+    if run is not None and run.get("ticker") and run.get("side") in ("CALL", "PUT"):
+        return f"{run['ticker']} {str(run['side']).title()}"
+    ticker, _, side = key.rpartition("-")
+    return f"{ticker} {side.title()}" if ticker and side in ("CALL", "PUT") else "that ticker"
 
 
 def cancelling_text(limit: Any) -> str:
@@ -501,6 +540,8 @@ class TickerTrader:
         self._lock = threading.RLock()
         self._runs: dict[str, dict] = {}
         self._account: dict = {"startBalance": START_BALANCE}
+        # 2026-12-07: a chart Entry tap's clientKey -> (run id, entryId, epoch), kept CLIENT_KEY_SECONDS, in memory only
+        self._client_keys: dict[str, tuple] = {}
         self._load()
         # The journal's notes (per trade) and today's AI reviews (per run, and "all"): momx/ticker_journal.py.
         self._notes: dict = ticker_journal.read_json(self.directory / ticker_journal.NOTES_FILE, {})
@@ -523,9 +564,14 @@ class TickerTrader:
             # A file from before the one account: each run had its own. The newest run's size is the account's.
             newest = max(self._runs.values(), key=lambda r: str(r.get("createdAt") or ""))
             self._account = {"startBalance": float(_pos(newest.get("startBalance")) or START_BALANCE)}
-        for run in self._runs.values():
+        for key, run in self._runs.items():
             run.pop("balance", None)
             run.pop("startBalance", None)
+            if not run.get("ticker") or not run.get("side"):
+                # 2026-12-07: nothing reads a run id for its ticker any more; a run saved without them (old ids only,
+                # "NVDA-CALL") gets them from its id once, here.
+                ticker, _, side = key.rpartition("-")
+                run["ticker"], run["side"] = run.get("ticker") or ticker, run.get("side") or side
 
     def _save(self) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -612,6 +658,63 @@ class TickerTrader:
             raise TraderError(404, "That ticker is not in the Ticker trader.")
         return run
 
+    def _group(self, name: str, which: str) -> list[dict]:
+        """2026-12-07: every run (order) of this ticker and side, by its own fields, never by its id."""
+        return [r for r in self._runs.values() if r.get("ticker") == name and r.get("side") == which]
+
+    def _free_slot(self, name: str, which: str, stamp: str) -> dict:
+        """2026-12-07: the run a new chart Entry goes in (under the lock): the lowest-numbered slot of the group that
+        is neither buying, holding nor stopping, else a new run at the next unused number. Slots are reused, so the
+        saved file stays bounded by the most orders ever running at once."""
+        group = f"{name}-{which}"
+        n = 1
+        while True:
+            key = slot_id(group, n)
+            run = self._runs.get(key)
+            if run is None:
+                run = {"id": key, "ticker": name, "side": which, "status": "idle",
+                       "createdAt": stamp, "open": None, "trades": [], "pick": None}
+                self._runs[key] = run
+                return run
+            if not self._busy(run) and not run.get("stopping"):
+                return run
+            n += 1
+
+    def _remember_key(self, key: str, run_id: str, entry_id: Any = None) -> None:
+        if not key:
+            return
+        self._client_keys.pop(key, None)
+        self._client_keys[key] = (run_id, entry_id, self._clock().timestamp())
+        while len(self._client_keys) > CLIENT_KEYS:
+            self._client_keys.pop(next(iter(self._client_keys)))
+
+    def _repeat_of(self, key: str) -> dict | None:
+        """The answer to a repeat of this tap (2026-12-07), or None: a key seen in the last CLIENT_KEY_SECONDS is
+        always a repeat (the screen view of the run it went to, marked "repeat"), never a second order.
+        Review 2026-12-07: the run's chart may already belong to a newer Entry that reused the slot after this tap's
+        order closed; the reply then carries this tap's own entryId, so the worker reads that order's Webull state."""
+        if not key:
+            return None
+        now = self._clock().timestamp()
+        for old in [k for k, v in self._client_keys.items() if now - v[2] > CLIENT_KEY_SECONDS]:
+            self._client_keys.pop(old, None)
+        seen = self._client_keys.get(key)
+        if not seen:
+            return None
+        run = self._runs.get(seen[0])
+        out = self._public(run) if run is not None else {"id": seen[0], "chart": None}
+        chart = out.get("chart")
+        if seen[1] and (not isinstance(chart, Mapping) or chart.get("entryId") != seen[1]):
+            out["chart"] = {"entryId": seen[1]}
+        out["repeat"] = True
+        return out
+
+    def run_of(self, run_id: Any) -> dict | None:
+        """A copy of one run (2026-12-07: the worker reads a run's ticker here, never from its id), or None."""
+        with self._lock:
+            run = self._runs.get(str(run_id or ""))
+            return json.loads(json.dumps(run)) if run is not None else None
+
     # ---- his buttons ----------------------------------------------------
     def start(self, ticker: Any, side: Any = "CALL", size: Any = None) -> dict:
         name, which, amount = clean_ticker(ticker), clean_side(side), clean_size(size)
@@ -637,22 +740,22 @@ class TickerTrader:
     def start_chart(self, ticker: Any, side: Any, *, contract: Any, strike: Any, expiry: Any, price: Any, qty: Any,
                     stop_stock: Any, follow: bool = False, stop_loss_pct: Any = None,
                     replace: Callable[[str, str], bool] | None = None, target_stock: Any = None,
-                    stock_now: Any = None) -> dict:
+                    stock_now: Any = None, client_key: Any = None) -> dict:
         """His chart Entry tap (2026-12-01): a run for the chart's exact contract, bought when its live ask is at or
         under his limit `price`, `qty` contracts (fewer only when the cash is short), sold by his exit rule
         (momx/runner_exit.py) instead of T1/T2/T3. No saved chain is needed: the contract is given.
 
-        2026-12-07 ("I want to trade even it's pending"): a run that only WAITS for its buy (nothing bought) is
-        replaced by the new Entry (new entryId, limit, contracts, contract, stop) instead of refused. `replace` is
-        webull_paper's replace_entry(old entryId, why). "held" (or False): one of its legs bought: a trade, refused,
-        nothing changes. "cancelling" (review 2026-12-07): its buy is at Webull and could fill before the app reads
-        it, so it is only cancelled now and the run keeps following it; this Entry is refused until Webull settles
-        it. "replaced" (or True): nothing at Webull, the new Entry takes over. A held trade is always refused.
+        2026-12-07 every Entry is its own order (his "Same as Webull"): each Entry gets its own run, a slot of the
+        ticker+side group (NVDA-CALL, NVDA-CALL-2, ...; _free_slot), next to whatever is waiting or held there.
+        Nothing is replaced, refused for being busy or cancelled. `replace` is accepted and ignored for one release
+        (an older worker passes it). At most MAX_ENTRIES_PER_SIDE orders run on one ticker and side.
+        `client_key` (one per tap): a repeat of the same tap within CLIENT_KEY_SECONDS answers the run it already
+        made, marked "repeat", and never makes a second order.
 
         `target_stock` (2026-12-07 drag a target): his dragged target, sold at by runner_exit; None = the +100% rule
-        only. A replacing Entry carries its own (or none), never the old one's. `stock_now` (review 2026-12-07): a
-        fresh stock price read outside the lock, or None; a target the stock is already past is refused, as a move is
-        (it would sell the moment it buys). With no price it is taken and the buy checks it (_check_target)."""
+        only. `stock_now` (review 2026-12-07): a fresh stock price read outside the lock, or None; a target the stock
+        is already past is refused, as a move is (it would sell the moment it buys). With no price it is taken and the
+        buy checks it (_check_target)."""
         name, which = clean_ticker(ticker), clean_side(side)
         symbol = clean_contract(contract, name, which)
         chart = {"contract": symbol, "strike": clean_strike(strike), "expiry": clean_expiry(expiry),
@@ -661,6 +764,14 @@ class TickerTrader:
         if loss is not None:
             chart["stopLossPct"] = loss          # the option stop sells at this loss (2026-12-06 OI stop)
         target = clean_target_stock(target_stock, which, chart["stopStock"])
+        key = clean_client_key(client_key)
+        if key:
+            # Review 2026-12-07: a repeat is answered before anything that reads the market (target, window, caps):
+            # a retried tap always gets back the order it already made, never a refusal that hides a live order.
+            with self._lock:
+                seen = self._repeat_of(key)
+            if seen is not None:
+                return seen
         price = _pos(stock_now) if target is not None else None
         if price and target_passed(target, which, price):
             raise TraderError(409, f"{name} is at {price:.2f}, already past your target {target:.2f}: it would sell as "
@@ -668,62 +779,33 @@ class TickerTrader:
         if target is not None:
             chart["targetStock"] = target        # absent, not None: a run without one is byte-for-byte as before
         with self._lock:
+            seen = self._repeat_of(key)          # a twin tap that got in between the two locks
+            if seen is not None:
+                return seen
             now = self._clock()
             stamp = now.replace(microsecond=0).isoformat()
-            run_id = f"{name}-{which}"
-            run = self._runs.get(run_id)
-            if run is not None and run.get("open"):
-                raise TraderError(409, holding_text(name, which))
             if not buying_open(now):
                 raise TraderError(409, WINDOW_TEXT)
-            self._room(run)              # a waiting run being replaced already counts once: never twice
-            pending = run is not None and run.get("status") == "waiting"
-            old = run.get("chart") if pending and isinstance(run.get("chart"), Mapping) else None
-            old_id = str((old or {}).get("entryId") or "")
-            if old_id:
-                # Last check before anything changes: the old Entry's Webull practice legs (no network, in the app).
-                if replace is not None:
-                    verdict = replace(old_id, f"Replaced by your new Entry at ${chart['limit']:.2f}.")
-                    if verdict == "cancelling":
-                        text = cancelling_text(old.get("limit"))
-                        if self._note(run, text, stamp):
-                            self._save()
-                        raise TraderError(409, text)
-                    if verdict is not True and verdict != "replaced":
-                        raise TraderError(409, holding_text(name, which))
-                elif old.get("follow"):
-                    raise TraderError(409, NO_WEBULL_REPLACE_TEXT)
-            if run is None:
-                run = {"id": run_id, "ticker": name, "side": which, "status": "idle",
-                       "createdAt": stamp, "open": None, "trades": [], "pick": None}
-                self._runs[run_id] = run
+            self._room(None)                     # a new order is always one more run buying or holding
+            if sum(1 for r in self._group(name, which) if self._busy(r)) >= MAX_ENTRIES_PER_SIDE:
+                raise TraderError(409, side_cap_text(name, which))
+            run = self._free_slot(name, which, stamp)
+            run_id = run["id"]
+            old_id = str((run.get("chart") or {}).get("entryId") or "") if isinstance(run.get("chart"), Mapping) else ""
             number = int(now.timestamp())
             old_number = old_id.rpartition("-")[2]
             if old_number.isdigit() and int(old_number) >= number:
-                number = int(old_number) + 1            # a new Entry in the same second still gets its own id
+                number = int(old_number) + 1            # a reused slot in the same second still gets its own id
             run["chart"] = {"entryId": f"{run_id}-{number}", **chart}
             if follow:
                 # Sent to Webull: set before the lock is let go, so no tick can buy on its own quotes first.
                 run["chart"]["follow"] = True
-            replaced = ""
-            if pending:
-                new = f"${chart['limit']:.2f}"
-                if old_id and _num(old.get("limit")):
-                    was = f"${float(old['limit']):.2f}"
-                    if str(old.get("contract") or "") == symbol:
-                        replaced = f"Replaced your pending {was} entry with {new}."
-                    else:
-                        replaced = (f"Replaced your pending {was} entry on the {_contract_words(old, which)} "
-                                    f"with {new} on the {_contract_words(chart, which)}.")
-                else:
-                    replaced = f"Replaced your pending Ticker trader buy with your {new} entry."
-                run["replaced"] = {"at": stamp, "from": old_id or None, "to": run["chart"]["entryId"], "text": replaced}
-            else:
-                run.pop("replaced", None)
+            for stale in ("replaced", "quoteDead", "stock", "stockAt"):
+                run.pop(stale, None)             # a reused slot starts clean; a new one has none of these
             run.update(status="waiting", pick=None, stopping=False, armedAt=stamp)
-            waiting = ("Waiting for Webull to take the buy." if follow else
-                       f"Buying at your ${chart['limit']:.2f} limit or better on the next price update")
-            self._note(run, f"{replaced} {waiting}" if replaced else waiting, stamp)
+            self._note(run, "Waiting for Webull to take the buy." if follow else
+                       f"Buying at your ${chart['limit']:.2f} limit or better on the next price update", stamp)
+            self._remember_key(key, run_id, run["chart"]["entryId"])
             self._save()
             return self._public(run)
 
@@ -755,24 +837,30 @@ class TickerTrader:
             return self._public(run)
 
     def entry_info(self, ticker: Any, side: Any) -> dict:
-        """What the chart's Entry box needs before he taps Trade: is this ticker and side already running,
-        is the trade window open, and the account.
-        2026-12-07: busy only when it HOLDS a trade (or its Webull practice leg bought); a run only waiting for its
-        buy answers pending {limit, qty, contract} (all None for a Ticker-page buy): a new Entry replaces it."""
+        """What the chart's Entry box needs before he taps Trade: what already runs on this ticker and side, is the
+        trade window open, and the account.
+        2026-12-07 every Entry is its own order: `entries` lists each order buying, holding or stopping on this ticker
+        and side (oldest first), and a new Entry is added next to them, so nothing here blocks it. `busy` / `pending`
+        stay in the reply, always False / None, so an older box still reads it; `independent` tells the box apart from
+        an older worker. No Webull read here any more (it only decided busy)."""
         name, which = clean_ticker(ticker), clean_side(side)
         with self._lock:
-            run = self._runs.get(f"{name}-{which}")
-            busy = bool(run is not None and run.get("open"))
-            pending = None
-            if run is not None and not busy and run.get("status") == "waiting":
+            runs = [r for r in self._group(name, which) if self._busy(r)]
+            runs.sort(key=lambda r: str(r.get("armedAt") or r.get("createdAt") or ""))
+            entries = []
+            for run in runs:
+                trade = run.get("open") if isinstance(run.get("open"), Mapping) else None
                 chart = run.get("chart") if isinstance(run.get("chart"), Mapping) else {}
-                if chart.get("follow"):
-                    state = self._fetch_follow(chart.get("entryId"))
-                    busy = bool(state) and (int(_num(state.get("filled")) or 0) > 0 or int(_num(state.get("held")) or 0) > 0)
-                if not busy:
-                    pending = {"limit": _num(chart.get("limit")), "qty": chart.get("qty"),
-                               "contract": chart.get("contract")}
-            return {"busy": busy, "busyText": holding_text(name, which) if busy else "", "pending": pending,
+                where = trade or chart
+                entries.append({
+                    "id": run["id"], "entryId": where.get("entryId") or chart.get("entryId"),
+                    "status": "stopping" if run.get("stopping") else "open" if trade else "waiting",
+                    "contract": where.get("contract"), "strike": _num(where.get("strike")), "expiry": where.get("expiry"),
+                    "limit": _num(where.get("limit")) if trade else _num(chart.get("limit")),
+                    "qty": where.get("qty"), "held": int(_num((trade or {}).get("held")) or 0),
+                    "entry": _num((trade or {}).get("entry")), "stopStock": _num(where.get("stopStock")),
+                    "targetStock": _num(where.get("targetStock"))})
+            return {"busy": False, "busyText": "", "pending": None, "entries": entries, "independent": True,
                     "windowOpen": buying_open(self._clock()), "account": self.account()}
 
     def default_qty(self, price: Any) -> int:
@@ -820,8 +908,7 @@ class TickerTrader:
         with self._lock:
             key = str(run_id or "")
             run = self._runs.get(key)
-            ticker, _, side = key.rpartition("-")
-            what = f"{ticker} {side.title()}" if ticker and side in ("CALL", "PUT") else "that ticker"
+            what = _what(run, key)                 # 2026-12-07: the run's own ticker and side, never its id
             chart = run.get("chart") if run else None
             trade = run.get("open") if run else None
             if (not isinstance(chart, dict) or run.get("status") not in ("waiting", "open")
@@ -891,8 +978,7 @@ class TickerTrader:
         with self._lock:
             key = str(run_id or "")
             run = self._runs.get(key)
-            ticker, _, side = key.rpartition("-")
-            what = f"{ticker} {side.title()}" if ticker and side in ("CALL", "PUT") else "that ticker"
+            what = _what(run, key)                 # 2026-12-07: the run's own ticker and side, never its id
             chart = run.get("chart") if run else None
             trade = run.get("open") if run else None
             if (not isinstance(chart, dict) or run.get("status") not in ("waiting", "open")

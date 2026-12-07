@@ -125,3 +125,89 @@ def test_each_trade_names_the_webull_orders_it_was_built_from():
     assert t["orderIds"] == ["b1", "s1", "s2"]
     rows = [order("NVDA261125P00136000", "BUY", 3, 0.83, "1795617119289", oid="b9")]
     assert p.journal(rows, today="2026-12-02")["trades"][0]["orderIds"] == ["b9"]
+
+
+# ---- 2026-12-07 every chart Entry is its own order: one FIFO book per entry on the same contract ----------
+SPY = "SPY261204C00700000"
+T1, T2, T3, T4, T5 = "1796049835657", "1796050835657", "1796051835657", "1796052835657", "1796053835657"
+
+
+def two_entries():
+    """e1 buys 1 at 1.00, e2 buys 1 at 2.00 on the same contract; e2 sells at 2.50, then e1 at 1.50."""
+    rows = [order(SPY, "BUY", 1, 1.00, T1, 0.05, oid="b1"), order(SPY, "BUY", 1, 2.00, T2, 0.05, oid="b2"),
+            order(SPY, "SELL", 1, 2.50, T3, 0.06, oid="s2"), order(SPY, "SELL", 1, 1.50, T4, 0.06, oid="s1")]
+    return rows, {"b1": "e1", "s1": "e1", "b2": "e2", "s2": "e2"}
+
+
+def test_journal_books_per_entry_same_symbol():
+    rows, owners = two_entries()
+    old = p.journal(rows, today="2026-12-02")
+    assert [t["orderIds"] for t in old["trades"]] == [["b1", "b2", "s2", "s1"]]     # one blended trade
+    j = p.journal(rows, today="2026-12-02", entry_of=owners)
+    by = {t["orderIds"][0]: t for t in j["trades"]}
+    assert set(by) == {"b1", "b2"} and j["open"] == [] and j["unmatched"] == 0
+    assert (by["b1"]["orderIds"], by["b1"]["paid"], by["b1"]["sold"], by["b1"]["pl"]) == (["b1", "s1"], 1.0, 1.5, 49.89)
+    assert (by["b2"]["orderIds"], by["b2"]["paid"], by["b2"]["sold"], by["b2"]["pl"]) == (["b2", "s2"], 2.0, 2.5, 49.89)
+    assert j["trades"][0]["orderIds"][0] == "b1"                                 # e1 closed last: newest first
+
+
+def test_journal_day_total_unchanged_by_entry_books():
+    rows, owners = two_entries()
+    rows += [order(SPY, "BUY", 2, 1.20, T1, 0.10, oid="his-b"),                     # his own trade, same contract
+             order(SPY, "SELL", 2, 1.40, T5, 0.10, oid="his-s"),
+             order(GOOGL, "BUY", 3, 0.35, BUY_AT, 0.14, oid="g1"), order(GOOGL, "SELL", 3, 2.00, SELL1_AT, 0.10, oid="g2")]
+    old = p.journal(rows, today="2026-12-02")
+    new = p.journal(rows, today="2026-12-02", entry_of={**owners, "g1": "e3", "g2": "e3"})
+    assert new["days"] == old["days"] and new["unmatched"] == old["unmatched"] == 0
+    assert round(sum(t["pl"] for t in new["trades"]), 2) == round(sum(d["pl"] for d in old["days"]), 2)
+    assert len(new["trades"]) == 4                  # e1, e2, his own, e3
+
+
+def test_journal_day_total_unchanged_while_one_entry_is_still_held():
+    """Review 2026-12-07: e2 sells while e1 still holds (or e1 is carried overnight). The day's realized P&L stays
+    Webull's own first-in-first-out on the contract (+$150), not e2's own buy price (+$50)."""
+    rows = [order(SPY, "BUY", 1, 1.00, T1, oid="b1"), order(SPY, "BUY", 1, 2.00, T2, oid="b2"),
+            order(SPY, "SELL", 1, 2.50, T3, oid="s2")]
+    owners = {"b1": "e1", "b2": "e2", "s2": "e2"}
+    old = p.journal(rows, today="2026-12-02")
+    new = p.journal(rows, today="2026-12-02", entry_of=owners)
+    assert old["days"][0]["pl"] == 150.0 and new["days"] == old["days"]
+    [t] = new["trades"]
+    assert (t["orderIds"], t["pl"]) == (["b2", "s2"], 50.0)                    # the order's own trade: its own buy
+    next_day = "1796136235657"                                                  # e1 sold the next day at 1.50
+    rows2 = rows + [order(SPY, "SELL", 1, 1.50, next_day, oid="s1")]
+    old2 = p.journal(rows2, today="2026-12-02")
+    new2 = p.journal(rows2, today="2026-12-02", entry_of={**owners, "s1": "e1"})
+    assert len(old2["days"]) == 2 and new2["days"] == old2["days"]
+
+
+def test_his_outside_sale_takes_the_entry_made_last_not_the_one_filled_last():
+    """Review 2026-12-07: A was made first but filled after B. His own Webull sale comes off B (made last), as the
+    engine's newest-first leg order books it, when the entries' made order is given."""
+    rows = [order(SPY, "BUY", 1, 1.20, T1, oid="bB"), order(SPY, "BUY", 1, 1.00, T2, oid="bA"),
+            order(SPY, "SELL", 1, 1.50, T3, oid="his-1")]
+    owners = {"bA": "A", "bB": "B"}
+    j = p.journal(rows, today="2026-12-02", entry_of=owners, entry_rank={"A": 1, "B": 2})
+    [t] = j["trades"]
+    assert t["orderIds"] == ["bB", "his-1"] and t["paid"] == 1.2
+    [still] = j["open"]
+    assert still["paid"] == 1.0
+    # without the made order: by first fill, as before
+    [t0] = p.journal(rows, today="2026-12-02", entry_of=owners)["trades"]
+    assert t0["orderIds"] == ["bA", "his-1"]
+
+
+def test_his_own_sale_of_an_entry_contract_closes_the_newest_entry_first():
+    """He sold 1 in Webull himself ("Closed in Webull"): it comes off the newest entry, as the engine books it."""
+    rows = [order(SPY, "BUY", 1, 1.00, T1, oid="b1"), order(SPY, "BUY", 1, 2.00, T2, oid="b2"),
+            order(SPY, "SELL", 1, 2.50, T3, oid="his-1")]
+    j = p.journal(rows, today="2026-12-02", entry_of={"b1": "e1", "b2": "e2"})
+    [t] = j["trades"]
+    assert (t["orderIds"], t["pl"]) == (["b2", "his-1"], 50.0) and j["unmatched"] == 0
+    [still] = j["open"]
+    assert (still["qty"], still["paid"]) == (1, 1.0)
+
+
+def test_entry_of_may_be_a_function_and_his_own_orders_keep_one_book():
+    rows = googl_day()
+    assert p.journal(rows, today="2026-12-02", entry_of=lambda oid: "") == p.journal(rows, today="2026-12-02")

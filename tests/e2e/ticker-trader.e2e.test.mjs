@@ -600,3 +600,48 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
     });
   });
 }
+
+// 2026-12-07 independent entries ("Same as Webull"): every chart Entry is its own order, its own run (NVDA-CALL,
+// NVDA-CALL-2). Active trades groups the orders of one ticker and side under "NVDA · Call (2)", one card each with
+// its contract and number; Stop on one card stops only that order; the journal has one button for the group.
+const NVDA_SECOND = { ...waiting("NVDA", "CALL"), id: "NVDA-CALL-2", note: "Buying at your $2.10 limit or better on the next price update",
+  armedAt: "2026-11-13T10:30:00-05:00", chart: { entryId: "NVDA-CALL-2-1765000000", contract: "NVDA  261121C00170000", strike: 170,
+    expiry: "2026-11-21", limit: 2.1, qty: 2 } };
+for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
+  e2eTest(`${name}: two orders on NVDA Call are grouped, each its own card; Stop stops only that one`, async () => {
+    const server = fakeServer([SPY_CLOSED, NVDA, NVDA_SECOND]);
+    const fakeReads = { ...server.fakeReads, "GET /api/momx-scanner/ticker-trader/journal": () => ({ json: { ok: true, scope: "all", label: "All tickers",
+      trades: [], startBalance: 10000, balance: 10033 } }) };
+    await withApp({ view: "Bot", ...(viewport ? { viewport } : {}), storage: OPEN_ON_IT, fakeReads, fakeWrites: server.fakeWrites }, async (app) => {
+      const panel = app.page.locator(PANEL);
+      const active = panel.locator("[data-testid='tt-active']");
+      await active.locator("[data-testid='tt-row']").first().waitFor({ timeout: 60_000 });
+      assert.equal((await active.locator("[data-testid='tt-group']").textContent()).trim(), "NVDA · Call (2)");
+      assert.deepEqual(await texts(active.locator("[data-testid='tt-row'] b")),
+        ["NVDA · Call · 170C Nov 21 · #2", "NVDA · Call · 165C Nov 14 · #1"]);
+      // Finished SPY is a group of one: it looks as before.
+      const yours = panel.locator(".tt-card", { has: app.page.locator("h4", { hasText: "YOUR TICKERS" }) });
+      assert.deepEqual(await texts(yours.locator("[data-testid='tt-row'] b")), ["SPY · Put"]);
+      assert.equal((await yours.locator(".tt-card-head .tt-dim").textContent()).trim(), "2 of 1,000 running", "orders count");
+      if (viewport) assert.equal(await overflowsSideways(app.page), false);
+
+      // Stop on order #2: only its id goes; order #1 keeps running.
+      await active.locator("[data-testid='tt-row'][data-run-id='NVDA-CALL-2']").click();
+      const run = panel.locator("[data-testid='tt-run']");
+      await run.waitFor({ timeout: 10_000 });
+      await run.locator("button", { hasText: /^Stop$/ }).click();
+      await run.locator("[data-testid='tt-status']", { hasText: "Stopped" }).waitFor({ timeout: 15_000 });
+      assert.deepEqual(sent(app, STOP), [{ id: "NVDA-CALL-2" }]);
+      assert.equal(server.state.runs.find((r) => r.id === "NVDA-CALL").status, "open", "order #1 untouched");
+
+      // Its journal button opens the group's journal (NVDA-CALL), with one scope button per ticker and side.
+      await run.locator("[data-testid='tt-journal']").click();
+      await panel.locator("[data-testid='tj']").waitFor({ timeout: 10_000 });
+      const journalRead = app.reads.filter((read) => read.path === "/api/momx-scanner/ticker-trader/journal").at(-1);
+      assert.match(journalRead.search, /id=NVDA-CALL(&|$)/);
+      assert.deepEqual(await texts(panel.locator(".tj-scopes button")), ["All tickers", "NVDA Call", "SPY Put"]);
+      assert.equal(await overflowsSideways(app.page), false);
+      assert.deepEqual(app.pageErrors, []);
+    });
+  }, { timeout: 240_000 });
+}

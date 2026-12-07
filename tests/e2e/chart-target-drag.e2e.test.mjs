@@ -198,6 +198,22 @@ e2eTest("desktop: dragging a target moves only it, saves your target, and moves 
     assert.deepEqual(await planLines(chart), before, "a click is not a drag");
     assert.equal(moves(app).length, 2);
     assert.equal(await page.locator('[data-testid="chart-entry-trade"]').count(), 0, "a target is not the Entry");
+
+    // 5) 2026-12-07 independent entries: two running chart orders for AAPL Call. One target drag moves both: one
+    // move-target each with its own id and entryId, and one line for both.
+    const SECOND = { ...RUN, id: "AAPL-CALL-2", chart: { entryId: "AAPL-CALL-2-1765000100", stopStock: 1 } };
+    state.runs = [RUN, SECOND];
+    state.move = (body) => ({ json: { ok: true, run: body.id === SECOND.id ? SECOND : RUN, account: {}, webull: { moved: 1, error: null } } });
+    const again = await mouseDrag(page, chart, 12);
+    assert.equal(again.key, t1.key);
+    mine = await committedTarget(page, chart, t1.price);
+    await page.waitForFunction((sel) => /on all 2 AAPL Call orders/.test(document.querySelector(sel)?.innerText || ""), `${CARD} ${NOTE}`, { timeout: 10_000 });
+    assert.equal((await chart.locator(NOTE).innerText()).trim(),
+      `Target moved to ${mine.price.toFixed(2)} on all 2 AAPL Call orders in the Ticker trader + Webull practice.`);
+    assert.equal(moves(app).length, 4, "two move-target requests for two orders");
+    assert.deepEqual(moves(app).slice(2).map((write) => JSON.parse(write.body)),
+      [{ id: "AAPL-CALL", entryId: RUN.chart.entryId, targetStock: mine.price },
+        { id: "AAPL-CALL-2", entryId: SECOND.chart.entryId, targetStock: mine.price }]);
     noPageErrors(app);
   });
 }, { timeout: 300_000 });

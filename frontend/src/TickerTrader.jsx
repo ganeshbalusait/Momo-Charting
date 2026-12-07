@@ -11,7 +11,7 @@ import { deskCalendar, deskCurve, deskKpis, deskMonthKey } from "./botDesk.js";
 import {
   ALL_SCOPE, DEFAULT_SIZE, JOURNAL_POLL_MS, accountOldNote, accountTiles, oldPriceMark, NOTE_MAX, NOTE_URL, REVIEW_LABEL, REVIEW_URL, SIMULATED_NOTE, SIZE_CHOICES, TICKER_CHIPS,
   TICKER_TRADER_POLL_MS, TICKER_TRADER_URL, nextReadMs, readProblem, breakdownTables, chartLink, cleanTicker, contractLabel, equityDays, failureText, improveItems,
-  journalStats, journalTrades, journalUrl, ladder, money, noteProblem, openGain, quoteWarning, latestTradeFacts, parseSize, tickersDashboard, rowMoney, rowPercent, runLine, runningCount, sortRuns, splitRuns, saveSize, shouldAskReview,
+  journalStats, journalTrades, journalUrl, ladder, money, noteProblem, openGain, quoteWarning, latestTradeFacts, parseSize, tickersDashboard, rowMoney, rowPercent, runLine, runningCount, sortRuns, splitRuns, groupRuns, groupTitle, runGroupKey, runTitle, saveSize, shouldAskReview,
   sideLabel, signedMoney, sizeChip, sizeProblem, statusLabel, targetNote, tickerProblem, timeEt, tone, tradeDetail, tradeRows, winsLabel,
 } from "./tickerTrader.js";
 import "./tickerTrader.css";
@@ -305,7 +305,8 @@ function Journal({ scope, runs, onScope, onBack }) {
         <button type="button" className="tt-back" onClick={onBack}>‹ Ticker trader</button>
       </div>
       <div className="tj-scopes" role="group" aria-label="Which journal">
-        {[{ id: ALL_SCOPE, label: "All tickers" }, ...runs.map((r) => ({ id: r.id, label: `${r.ticker} ${sideLabel(r.side)}` }))].map((s) => (
+        {/* 2026-12-07 independent entries: one journal per ticker and side (its group of orders), not one per order. */}
+        {[{ id: ALL_SCOPE, label: "All tickers" }, ...groupRuns(runs).map((g) => ({ id: g.key, label: `${g.ticker} ${sideLabel(g.side)}` }))].map((s) => (
           <button key={s.id} type="button" aria-pressed={(scope || ALL_SCOPE) === s.id} className={(scope || ALL_SCOPE) === s.id ? "is-on" : ""}
             onClick={() => onScope(s.id)}>{s.label}</button>
         ))}
@@ -485,7 +486,7 @@ function RunView({ run, busy, onBack, onAct, onJournal }) {
       <button type="button" className="tt-chart" data-testid="tt-chart" onClick={() => openAppLink(chartLink(run.ticker))}>
         Open {run.ticker} chart ›
       </button>
-      <button type="button" className="tt-chart" data-testid="tt-journal" onClick={() => onJournal(run.id)}>
+      <button type="button" className="tt-chart" data-testid="tt-journal" onClick={() => onJournal(runGroupKey(run))}>
         Journal and AI review for {run.ticker} ›
       </button>
       <div className="tt-card">
@@ -503,13 +504,14 @@ function RunView({ run, busy, onBack, onAct, onJournal }) {
 }
 
 
-/** One ticker in Active trades or Your tickers. */
-function RunRow({ run, onOpen }) {
+/** One ticker in Active trades or Your tickers. 2026-12-07 independent entries: one row per order; in a group of more
+ *  than one order the title carries the order's contract and number ("NVDA · Call · 190C Dec 19 · #2"). */
+function RunRow({ run, onOpen, groupSize = 1 }) {
   const facts = latestTradeFacts(run);
   return (
-    <button type="button" className="tt-row" data-testid="tt-row" onClick={() => onOpen(run.id)}>
+    <button type="button" className="tt-row" data-testid="tt-row" data-run-id={run.id} onClick={() => onOpen(run.id)}>
       <span className="tt-row-main">
-        <b>{run.ticker} · {sideLabel(run.side)}</b>
+        <b>{runTitle(run, groupSize)}</b>
         {facts ? <span className="tt-row-trade" data-testid="tt-row-trade"><em>{facts.contract}</em><em>{facts.when}</em></span> : null}
         <small>{runLine(run)}</small>
       </span>
@@ -593,6 +595,8 @@ export default function TickerTrader({ initialTicker = "", initialSide = "CALL" 
 
   const runs = doc?.runs || [];
   const split = splitRuns(runs);
+  // Finished orders of one ticker and side (2026-12-07): each row says its contract and number when there are several.
+  const restSizes = new Map(groupRuns(split.rest).map((g) => [g.key, g.runs.length]));
   const shown = openId ? runs.find((r) => r.id === openId) : null;
 
   return (
@@ -615,7 +619,13 @@ export default function TickerTrader({ initialTicker = "", initialSide = "CALL" 
             <div className="tt-card tt-active" data-testid="tt-active">
               <div className="tt-card-head"><h4>ACTIVE TRADES</h4><span className="tt-dim">{split.active.length}</span></div>
               <div className="tt-grid">
-                {split.active.map((run) => <RunRow key={run.id} run={run} onOpen={setOpenId} />)}
+                {/* 2026-12-07 independent entries: the orders of one ticker and side under one header ("NVDA · Call (3)"),
+                    each its own card; a group of one looks as before (no header). */}
+                {groupRuns(split.active).map((group) => [
+                  group.runs.length > 1 ? <span key={`${group.key}:head`} className="tt-dim" data-testid="tt-group"
+                    style={{ gridColumn: "1 / -1", fontWeight: 600 }}>{groupTitle(group)}</span> : null,
+                  ...group.runs.map((run) => <RunRow key={run.id} run={run} onOpen={setOpenId} groupSize={group.runs.length} />),
+                ])}
               </div>
             </div>
           ) : null}
@@ -642,7 +652,7 @@ export default function TickerTrader({ initialTicker = "", initialSide = "CALL" 
             {!doc && !error ? <span className="tt-why" role="status">Loading…</span> : null}
             {runs.length ? <TickersDashboard runs={runs} asOf={doc?.asOf} /> : null}
             <div className="tt-grid">
-            {split.rest.map((run) => <RunRow key={run.id} run={run} onOpen={setOpenId} />)}
+            {split.rest.map((run) => <RunRow key={run.id} run={run} onOpen={setOpenId} groupSize={restSizes.get(runGroupKey(run)) || 1} />)}
             </div>
             {runs.length ? (
               <button type="button" className="tt-chart" data-testid="tt-journal-all" onClick={() => setJournal(ALL_SCOPE)}>

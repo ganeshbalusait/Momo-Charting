@@ -2726,3 +2726,282 @@ def test_a_target_the_stock_was_short_of_at_the_fill_sells_all_when_reached_and_
     # the journal row agrees with itself: his own target marked hit; the +100% option target was not reached
     assert (row["levels"]["targetStock"], row["levels"]["targetStockHit"], row["levels"]["targetHit"]) == (
         106.0, True, False)
+
+
+# ==== 2026-12-07 every chart Entry is its own order: independent legs on one contract ===============
+# Several legs can now share Webull's one netted position. Rule: one fixed order (oldest leg first), and no
+# inference while another leg of the same contract is unsettled (its fill moved this pass, or its buy is
+# at Webull and was not read on this pass).
+
+def held_legs(tmp_path, first=3, second=3):
+    """e1 then e2 on the same contract in Margin, both bought (e1 at 1.00, e2 at 1.20); Webull shows both."""
+    eng, fake, clock, quotes, alerts, (e1, e2) = two_legs(tmp_path)
+    fake.fill_id(MARGIN_ID, e1, first, 1.00)
+    fake.fill_id(MARGIN_ID, e2, second, 1.20)
+    tick(eng, clock)
+    return eng, fake, clock, quotes, alerts, (e1, e2)
+
+
+def unread(fake, oid, error):
+    """Webull's detail for this one order does not answer while error[0] is set."""
+    real = fake.detail
+
+    def detail(aid, order_id):
+        if order_id == oid and error[0] is not None:
+            fake.calls.append(("detail", aid, order_id))
+            raise error[0]
+        return real(aid, order_id)
+    fake.detail = detail
+
+
+def test_two_legs_same_contract_fill_lag_is_not_a_close(tmp_path):
+    """e2 holds 3; e1's buy then fills one at a time over 16 s while Webull's position still shows only e2's 3.
+    Oldest first gives e1 its share, so e2 looked short on every read and was "Closed in Webull"."""
+    eng, fake, clock, quotes, alerts, (e1, e2) = two_legs(tmp_path)
+    fake.fill_id(MARGIN_ID, e2, 3, 1.20)
+    tick(eng, clock)
+    fake.lag(MARGIN_ID, 3)
+    for seconds in (3, 3, 10):
+        fake.fill_id(MARGIN_ID, e1, 1, 1.00)
+        tick(eng, clock, seconds)
+    fake.pos_doc.clear()                              # Webull catches up: 6
+    for seconds in (3, 10, 10):
+        tick(eng, clock, seconds)
+    one, two = leg_of(eng, entry="e1"), leg_of(eng, entry="e2")
+    assert (one["held"], two["held"]) == (3, 3) and (one["outside"], two["outside"]) == (0, 0)
+    assert not [t for t in texts(one) + texts(two) if t.startswith("Closed in Webull")]
+
+
+def test_a_long_lag_with_no_fill_moving_is_still_a_close_with_two_legs(tmp_path):
+    """The hold is only while a leg's fill moves or is unread: a real shortfall still closes (newest leg)."""
+    eng, fake, clock, quotes, alerts, ids = held_legs(tmp_path)
+    fake.lag(MARGIN_ID, 4)
+    confirm(eng, clock)
+    one, two = leg_of(eng, entry="e1"), leg_of(eng, entry="e2")
+    assert (one["held"], two["held"]) == (3, 1) and two["outside"] == 2
+
+
+def test_his_close_hidden_by_a_newer_fill_is_still_found_on_the_newest_leg(tmp_path):
+    """Review 2026-12-07: e1 holds 3 and he sells them in Webull (count 0). Within the 2 reads / 10 s, e2's buy fills
+    3, so the group is held and Webull then shows 3. Oldest first, e2's share is 0 and it never got posSeen: no leg
+    was ever short, both rows showed 3 while Webull held 3. Once e2's fill has stood POS_LAG_SECONDS next to a seen
+    leg, it counts as seen: the shortfall lands on e2 (newest first), proven by his order."""
+    eng, fake, clock, quotes, alerts, (e1, e2) = two_legs(tmp_path)
+    fake.fill_id(MARGIN_ID, e1, 3, 1.00)
+    tick(eng, clock)
+    tick(eng, clock)
+    assert leg_of(eng, entry="e1")["posSeen"] is True
+    fake.pos[MARGIN_ID][SYM] = 0                      # he sold e1's 3 in the Webull app
+    his_sell(fake, 3, price=1.50)
+    tick(eng, clock)                                  # one short read
+    fake.fill_id(MARGIN_ID, e2, 3, 1.10)              # e2 fills: Webull holds 3
+    tick(eng, clock)
+    for seconds in (3, 10, 10, 30, 30, 10):
+        tick(eng, clock, seconds)
+    one, two = leg_of(eng, entry="e1"), leg_of(eng, entry="e2")
+    assert (one["held"], two["held"]) == (3, 0) and two["outside"] == 3
+    assert "Closed in Webull: 3 at $1.50." in texts(two) and not [t for t in texts(one) if "Closed" in t]
+
+
+def test_a_newer_legs_fill_lag_under_pos_lag_seconds_is_not_a_close(tmp_path):
+    """Review 2026-12-07: e1 holds 3 (seen). e2 fills 3 while Webull still shows only e1's 3 for 40 s: e2 is not
+    counted as seen before POS_LAG_SECONDS, so no "Closed in Webull"."""
+    eng, fake, clock, quotes, alerts, (e1, e2) = two_legs(tmp_path)
+    fake.fill_id(MARGIN_ID, e1, 3, 1.00)
+    tick(eng, clock)
+    tick(eng, clock)
+    fake.lag(MARGIN_ID, 3)
+    fake.fill_id(MARGIN_ID, e2, 3, 1.10)
+    for seconds in (3, 10, 10, 10, 7):
+        tick(eng, clock, seconds)
+    fake.pos_doc.clear()                              # Webull catches up: 6
+    for seconds in (3, 10, 10):
+        tick(eng, clock, seconds)
+    one, two = leg_of(eng, entry="e1"), leg_of(eng, entry="e2")
+    assert (one["held"], two["held"]) == (3, 3) and (one["outside"], two["outside"]) == (0, 0)
+    assert not [t for t in texts(one) + texts(two) if t.startswith("Closed in Webull")]
+
+
+def test_outside_close_takes_newest_leg_first(tmp_path):
+    """He sold 4 of the 6 in Webull, one order of his for 2 seen: that proof goes to the newest leg first."""
+    eng, fake, clock, quotes, alerts, ids = held_legs(tmp_path)
+    his_sell(fake, 2, price=1.50)
+    fake.lag(MARGIN_ID, 2)
+    confirm(eng, clock)
+    one, two = leg_of(eng, entry="e1"), leg_of(eng, entry="e2")
+    assert (one["held"], two["held"]) == (2, 0)
+    assert two["outsideCloses"][0] == {**two["outsideCloses"][0], "n": 2, "evidence": True,
+                                       "orders": [{"id": "his-1", "qty": 2, "price": 1.5}]}
+    assert [c["evidence"] for c in two["outsideCloses"]] == [True, False]
+    assert [c["evidence"] for c in one["outsideCloses"]] == [False]
+    assert "Closed in Webull: 3 at $1.50." in texts(two) and "Closed in Webull: 1." in texts(one)
+
+
+def test_unread_new_fill_does_not_undo_inferred_close(tmp_path):
+    """e1 had 2 closed in Webull (inferred). e2's buy then fills 2 at Webull, but its order cannot be read:
+    Webull's 3 are not e1's 2 coming back."""
+    eng, fake, clock, quotes, alerts, (e1, e2) = two_legs(tmp_path)
+    fake.fill_id(MARGIN_ID, e1, 3, 1.00)
+    tick(eng, clock)
+    fake.lag(MARGIN_ID, 1)
+    confirm(eng, clock)
+    assert leg_of(eng, entry="e1")["held"] == 1
+    error = [wp.WebullError(0, "SDK.HttpError", "timed out")]
+    unread(fake, e2, error)
+    fake.pos_doc.clear()
+    fake.pos[MARGIN_ID][SYM] = 1
+    fake.fill_id(MARGIN_ID, e2, 2, 1.10)              # Webull now holds 3: e1's 1 + e2's 2 (not read yet)
+    for seconds in (3, 10, 10):
+        tick(eng, clock, seconds)
+    one = leg_of(eng, entry="e1")
+    assert one["held"] == 1 and not [t for t in texts(one) if t.startswith("Webull shows them again")]
+    error[0] = None                                   # e2's order reads again
+    for seconds in (3, 10, 10):
+        tick(eng, clock, seconds)
+    one, two = leg_of(eng, entry="e1"), leg_of(eng, entry="e2")
+    assert (one["held"], two["held"]) == (1, 2) and two["outside"] == 0
+    assert not [t for t in texts(one) + texts(two) if t.startswith("Webull shows them again")]
+    assert texts(one).count("Closed in Webull: 2.") == 1 and not [t for t in texts(two) if "Closed" in t]
+
+
+def test_cross_check_waits_while_other_leg_unsettled(tmp_path):
+    """e1's buy from yesterday never reached Webull. Today e2 buys 3 and Webull holds them before e2's order
+    is read: e1 must not claim e2's 3. Once e2 is read, e1 is dropped as never sent."""
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+
+    def lost(aid, order):
+        fake.calls.append(("place", aid, order))
+        raise wp.WebullError(0, "SDK.HttpError", "timed out")     # never reached Webull
+    real, fake.place = fake.place, lost
+    eng.work()
+    fake.place = real
+    clock.now = datetime(2026, 12, 2, 10, 0, tzinfo=ET)
+    e1 = wp.client_order_id("e1", "margin", "BUY", 1)
+    error = [wp.WebullError(0, "SDK.HttpError", "timed out")]
+    unread(fake, e1, error)
+    eng.open_trade(dict(SPEC, entryId="e2"))
+    eng.work()                                        # e1 not read (wait); e2's buy goes out
+    e2 = wp.client_order_id("e2", "margin", "BUY", 1)
+    fake.fill_id(MARGIN_ID, e2, 3, 1.00)
+    error[0] = wp.WebullError(404, "NOT_FOUND", "order not found")
+    tick(eng, clock)
+    one, two = leg_of(eng, entry="e1"), leg_of(eng, entry="e2")
+    assert one["held"] == 0 and one["buy"]["status"] == "SENDING" and two["held"] == 3
+    assert not [t for t in texts(one) if "it holds" in t]
+    tick(eng, clock)
+    one, two = leg_of(eng, entry="e1"), leg_of(eng, entry="e2")
+    assert (one["status"], one["closeReason"], one["held"]) == ("cancelled", "Not sent: day ended", 0)
+    assert two["held"] == 3 and len(fake.placed(MARGIN_ID, "BUY")) == 2
+
+
+def test_sale_cap_not_held_back_by_holding_leg(tmp_path):
+    """Webull shows 4 of the 6 (he sold 2, not yet confirmed). Stop on e2: e2 sells its 3, not the 1 that
+    oldest-first sharing would leave it; e1 only holds and sells nothing."""
+    eng, fake, clock, quotes, alerts, ids = held_legs(tmp_path)
+    fake.lag(MARGIN_ID, 4)
+    quotes.bid = 1.30
+    eng.stop_entry("e2")
+    tick(eng, clock)
+    assert [(o["quantity"], o["client_order_id"]) for o in fake.placed(MARGIN_ID, "SELL")] == [
+        ("3", wp.client_order_id("e2", "margin", "SELL", 1))]
+    assert leg_of(eng, entry="e2")["heldBack"] is None
+
+
+def test_two_forced_sales_in_one_pass_never_sell_more_than_webull_holds(tmp_path):
+    eng, fake, clock, quotes, alerts, ids = held_legs(tmp_path)
+    fake.lag(MARGIN_ID, 4)
+    quotes.bid = 1.30
+    eng.stop_entry("e1")
+    eng.stop_entry("e2")
+    tick(eng, clock)
+    sells = fake.placed(MARGIN_ID, "SELL")
+    assert [o["quantity"] for o in sells] == ["3", "1"] and sum(int(o["quantity"]) for o in sells) == 4
+    assert "Not sent: Webull shows 1 of the 3 the app holds. Selling what Webull shows." in texts(
+        leg_of(eng, entry="e2"))
+
+
+def test_no_blended_cost_fallback_with_two_legs(tmp_path):
+    eng, fake, clock, quotes, alerts, (e1, e2) = two_legs(tmp_path)
+    fake.fill_id(MARGIN_ID, e1, 3, None)
+    fake.fill_id(MARGIN_ID, e2, 3, None)
+    fake.lag(MARGIN_ID, 6, cost="1.02")
+    tick(eng, clock)
+    tick(eng, clock)
+    for entry in ("e1", "e2"):
+        leg = leg_of(eng, entry=entry)
+        assert leg["paid"] is None
+        assert texts(leg).count("No fill price from Webull yet: P&L waits for it.") == 1
+        assert not [t for t in texts(leg) if t.startswith("Using Webull's cost")]
+
+
+def test_stop_run_slot_one_does_not_stop_slot_two(tmp_path):
+    """Ticker trader slots: NVDA-CALL, NVDA-CALL-2. Stop on slot 1 never stops slot 2's entry, and back."""
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    for entry in ("NVDA-CALL-1765200000", "NVDA-CALL-2-1765200100", "NVDA-CALL-3-1765200200"):
+        eng.open_trade(dict(SPEC, entryId=entry))
+    eng.stop_run("NVDA-CALL")
+    stopped = {l["entryId"]: l["stopAsked"] for l in eng.view()["legs"]}
+    assert stopped == {"NVDA-CALL-1765200000": True, "NVDA-CALL-2-1765200100": False,
+                       "NVDA-CALL-3-1765200200": False}
+    eng.stop_run("NVDA-CALL-2")
+    stopped = {l["entryId"]: l["stopAsked"] for l in eng.view()["legs"]}
+    assert stopped == {"NVDA-CALL-1765200000": True, "NVDA-CALL-2-1765200100": True,
+                       "NVDA-CALL-3-1765200200": False}
+
+
+def test_the_journal_books_each_entry_on_its_own(tmp_path):
+    """Two entries on one contract: the Bot page journal has one trade per entry, each with its own buy."""
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.view()                                        # the Bot page is open: history is read
+    eng.open_trade(SPEC)
+    eng.open_trade(dict(SPEC, entryId="e2"))
+    eng.work()
+    e1, e2 = (o["client_order_id"] for o in fake.placed(MARGIN_ID, "BUY"))
+    fake.fill_id(MARGIN_ID, e1, 3, 1.00)
+    fake.fill_id(MARGIN_ID, e2, 3, 2.00)
+    tick(eng, clock)
+    quotes.bid = 2.50
+    eng.stop_entry("e2")
+    tick(eng, clock)
+    fake.fill(MARGIN_ID, "SELL", 3, 2.50)
+    tick(eng, clock)
+    stamp = str(int(clock.now.timestamp() * 1000))
+    fake.order_history = lambda aid, a, b: [{**o, "at": stamp} for (acct, _), o in fake.orders.items()
+                                            if acct == aid and o["filled"]]
+    eng.view()
+    tick(eng, clock)
+    j = eng.view()["journal"]["accounts"]["margin"]
+    [trade] = j["trades"]
+    assert (trade["entryId"], trade["paid"], trade["sold"], trade["pl"]) == ("e2", 2.0, 2.5, 150.0)
+    [still] = j["open"]
+    assert (still["qty"], still["paid"]) == (3, 1.0)
+
+
+def test_the_journal_puts_his_outside_sale_on_the_entry_made_last_even_if_it_filled_first(tmp_path):
+    """Review 2026-12-07: A is made first and fills after B. His own sale in Webull comes off B in the journal, the
+    same leg the engine's newest-first order marks "Closed in Webull" (made order, not fill order)."""
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.view()
+    eng.open_trade(SPEC)                                          # A: made first
+    clock.step(5)
+    eng.open_trade(dict(SPEC, entryId="e2", price=1.25))          # B: made 5 s later
+    eng.work()
+    a_id, b_id = (o["client_order_id"] for o in fake.placed(MARGIN_ID, "BUY"))
+    fake.fill_id(MARGIN_ID, b_id, 3, 1.20)                        # B fills first
+    tick(eng, clock)
+    fake.fill_id(MARGIN_ID, a_id, 3, 1.00)                        # A fills later
+    tick(eng, clock)
+    assert [l["entryId"] for l in eng._newest_first(eng._same_contract(eng._legs[0]) + [eng._legs[0]])][0] == "e2"
+    base = int(clock.now.timestamp() * 1000)
+    at = {b_id: base, a_id: base + 60_000}
+    his = {**fake.orders[(MARGIN_ID, a_id)], "id": "his-1", "side": "SELL", "price": 1.50, "at": str(base + 120_000)}
+    fake.order_history = lambda aid, a, b: ([{**o, "at": str(at[o["id"]])} for (acct, _), o in fake.orders.items()
+                                             if acct == aid and o["filled"]] + ([his] if aid == MARGIN_ID else []))
+    eng.view()
+    tick(eng, clock)
+    j = eng.view()["journal"]["accounts"]["margin"]
+    [trade] = j["trades"]
+    assert (trade["paid"], trade["sold"], trade["orderIds"]) == (1.2, 1.5, [b_id, "his-1"])
+    [still] = j["open"]
+    assert (still["qty"], still["paid"]) == (3, 1.0)

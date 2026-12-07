@@ -486,6 +486,10 @@ CHASE_SECONDS = 30.0         # an unfilled sell older than this is cancelled and
 CLIENT_RETRY_SECONDS = 60.0  # after a failed client build
 CLOSE_CHECKS = 2             # reads in a row that must show fewer contracts before "Closed in Webull"
 CLOSE_SECONDS = 10.0         # ... and for at least this long (Webull's position can lag a fill)
+# Review 2026-12-07: a newer leg on a contract an older leg was already seen in counts as seen in Webull's position
+# once its own fill has stood this long, even if the oldest-first share never reached it (his close of the older
+# leg's contracts hidden by this leg's fill). Shorter lags are taken for a late position.
+POS_LAG_SECONDS = 60.0
 NO_BID_SECONDS = 10.0        # a forced sale (Stop / 3:50) waits this long for a fresh bid, then uses the last price
 MAX_REFUSALS = 10            # a sale Webull refuses this many times stops and says so
 STUCK_RETRY_SECONDS = 300.0  # ... but a forced sale (Stop / 3:50) still tries once every 5 minutes
@@ -733,6 +737,16 @@ def _buy_off(leg: Mapping) -> bool:
 
 def _active(leg: Mapping) -> bool:
     return leg.get("status") not in ("closed", "cancelled")
+
+
+def _unsettled(leg: Mapping, read: set | None = None) -> bool:
+    """2026-12-07: its buy is at Webull, not finished, and its fills are not known on this pass (sent with no
+    answer yet, or its order detail not read on this pass). `read`: the order ids read on this pass; None
+    (no pass reads yet) counts every sent, unfinished buy as unsettled."""
+    buy = leg["buy"]
+    if not buy.get("sentAt") or _done(buy):
+        return False
+    return buy["status"] == "SENDING" or read is None or buy["id"] not in read
 
 
 def _et_day(ts: Any) -> str:
@@ -1340,7 +1354,10 @@ class WebullPaper:
             with self._lock:
                 for leg, order, reply in details:
                     self._apply(leg, order, reply, now)
-                short, again = self._sync_positions(busy, positions, now)
+                read = {order["id"] for _leg, order, reply in details      # a reply _apply understood
+                        if isinstance(reply, Mapping) and (_status_word(reply.get("status")) or reply.get("id"))}
+                short, again = self._sync_positions(busy, positions, now, read)
+                short = self._newest_first(short)  # 2026-12-07: his sales in Webull close the newest order first
             for leg in short + [l for l, _ in again]:
                 if leg["account"] not in today:
                     today[leg["account"]] = self._read_today(client, ids[leg["account"]], now)
@@ -1546,14 +1563,19 @@ class WebullPaper:
                     return "followed"
         if order["kind"] != "BUY":
             return "unread" if unread else "none"
+        with self._lock:
+            # 2026-12-07: another leg's buy on this contract is at Webull with its fills not known: Webull's
+            # position may hold its contracts. Wait a pass rather than claim them.
+            if any(_unsettled(l) for l in self._same_contract(leg)):
+                return "unread"
         rows, _known = self._read_positions(client, aid)
         if rows is None:
             return "unread"
         rows = [r for r in rows if isinstance(r, Mapping) and r.get("symbol") == leg["symbol"]]
         have = sum(int(r.get("qty") or 0) for r in rows)
         with self._lock:
-            others = sum(_held(l) for l in self._legs if l is not leg and _active(l)
-                         and l["account"] == leg["account"] and l.get("symbol") == leg["symbol"])
+            group = self._same_contract(leg)
+            others = sum(_held(l) for l in group)
             n = min(int(order["qty"]) - int(order["filled"]), have - others - _held(leg))
             if n <= 0:
                 return "unread" if unread else "none"
@@ -1564,7 +1586,8 @@ class WebullPaper:
             if not leg["sellAll"]:
                 leg["keep"] += n
             cost = next((_num(r.get("cost")) for r in rows if _num(r.get("cost"))), None)
-            if leg.get("paid") is None and cost and cost <= float(leg.get("limit") or 0) * 1.05:
+            if (leg.get("paid") is None and cost and not group      # 2026-12-07: a cost over 2+ legs is blended
+                    and cost <= float(leg.get("limit") or 0) * 1.05):
                 leg["paid"] = order["price"] = round(cost, 2)
             leg.pop("error", None)
             self._event(leg, f"Webull did not confirm the buy, but it holds {n}: following them.", now)
@@ -1739,7 +1762,14 @@ class WebullPaper:
             acct = self._history.get(key) or {}
             orders = list((acct.get("orders") or {}).values())
             held = {p.get("symbol") for p in (self._cards.get(key) or {}).get("positions") or [] if p.get("symbol")}
-            j = webull_pnl.journal(orders, today=today, held=held)
+            # 2026-12-07: our orders booked per entry (several entries can share one contract); his own: ""
+            entry_of = {o["id"]: leg["entryId"] for leg in self._legs if leg.get("account") == key
+                        for o in _orders(leg) if o.get("id")}
+            # Review 2026-12-07: "the newest entry" for his own sale is the leg made last, as _newest_first picks it
+            # (opened, then made order), never the one whose buy happened to fill last
+            entry_rank = {leg["entryId"]: (_epoch(leg.get("openedAt")) or 0.0, i) for i, leg in enumerate(self._legs)
+                          if leg.get("account") == key}
+            j = webull_pnl.journal(orders, today=today, held=held, entry_of=entry_of, entry_rank=entry_rank)
             j = {**j, "trades": tag_outcomes(j["trades"], self._legs, key)}
             days = [d["day"] for d in j["days"]] + [t["openedAt"][:10] for t in j["trades"] + j["open"]]
             accounts[key] = {**j, "readThrough": acct.get("readThrough"), "since": min(days) if days else None}
@@ -1837,18 +1867,28 @@ class WebullPaper:
                 leg["stuck"] = True
                 self._event(leg, "Webull keeps refusing the sale: check Webull.", now)
 
-    def _sync_positions(self, busy: list, positions: Mapping, now: datetime) -> list:
+    def _sync_positions(self, busy: list, positions: Mapping, now: datetime, read: set | None = None) -> list:
         """Webull's own count for each contract, shared out over every leg on that contract in that account.
         Returns the legs whose shortfall has shown on CLOSE_CHECKS reads in a row over at least
         CLOSE_SECONDS, with no new fill in between (Webull's position can lag a fill). A close we only
         inferred (no order of his seen) comes back when Webull shows more than all the legs hold, on the
-        same 2 reads / 10 s, on a pass with no new fill of ours."""
+        same 2 reads / 10 s, on a pass with no new fill of ours.
+        2026-12-07 (every Entry its own order): several legs can share Webull's one position in a contract.
+        While any leg of that contract is unsettled (its fill moved this pass, or its buy is at Webull and was
+        not read on this pass: `read` holds the order ids read), no leg of it counts a short or extra read.
+        A leg's sale cap is what Webull holds that no other leg is already selling."""
         short, again, ts, groups, moved = [], [], now.timestamp(), {}, set()
+        members: dict = {}
+        for leg in busy:
+            if leg.get("accountId") and _active(leg):
+                members.setdefault((leg["account"], leg["symbol"]), []).append(leg)
         for leg in busy:
             if leg["filled"] <= 0 or not leg.get("accountId"):
                 continue
             if leg.get("filledSeen") != leg["filled"] or int(leg.get("soldSeen") or 0) != leg["sold"]:
                 moved.add(id(leg))
+                if leg.get("filledSeen") != leg["filled"] and len(members.get((leg["account"], leg["symbol"]), [])) > 1:
+                    leg["fillMovedAt"] = ts       # review 2026-12-07: when a leg sharing a contract last filled
             leg["filledSeen"], leg["soldSeen"] = leg["filled"], leg["sold"]
             rows, known = positions.get(leg["account"], (None, False))
             if rows is None or not known:            # unknown: keep the last known count, decide nothing
@@ -1860,26 +1900,39 @@ class WebullPaper:
             count = sum(int(r.get("qty") or 0) for r in rows)
             value = sum(_num(r.get("value")) or 0 for r in rows)
             costs = [_num(r.get("cost")) for r in rows if _num(r.get("cost"))]
+            # 2026-12-07: the whole contract (bought legs and legs only buying) waits while any leg is unsettled
+            group = list({id(l): l for l in legs + members.get((account, symbol), [])}.values())
+            hold = len(group) > 1 and any(id(l) in moved or _unsettled(l, read) for l in group)
             for leg in legs:
                 if count > 0 and value > 0:          # Webull's market value is in dollars
                     leg["mark"], leg["markTs"] = round(value / (count * 100), 2), ts
-                if (leg.get("paid") is None and costs and len(legs) == 1
+                if (leg.get("paid") is None and costs and len(legs) == 1 and not hold
                         and costs[0] <= float(leg.get("limit") or 0) * 1.05):
                     leg["paid"] = round(costs[0], 2)      # no fill price from the order: Webull's cost
                     self._event(leg, f"Using Webull's cost ${leg['paid']:.2f} as the price paid.", now)
                     for sell in leg["sells"]:
                         self._book_sale(leg, sell)
+                elif leg.get("paid") is None and costs and len(legs) > 1 and not leg.get("noCostNoted"):
+                    leg["noCostNoted"] = True             # Webull's cost blends every leg: never used for one
+                    self._event(leg, "No fill price from Webull yet: P&L waits for it.", now)
             again += self._maybe_shown_again(legs, count - sum(_held(l) for l in legs),
-                                             any(id(l) in moved for l in legs), now)
-            pool = count
+                                             hold or any(id(l) in moved for l in legs), now)
+            pool, seen_older = count, False
             for leg in legs:
                 held = _held(leg)
                 mine = max(0, min(held, pool))
                 pool -= mine
-                leg["webullQty"] = mine
+                # 2026-12-07: the shortfall is still shared oldest first (poolQty, so it lands on the newest
+                # legs); the sale cap is what Webull holds that no other leg on the contract is selling
+                leg["poolQty"], leg["webullCount"] = mine, count
+                leg["webullQty"] = max(0, min(held, count - sum(_selling(o) for o in self._same_contract(leg))))
                 if mine > 0:
                     leg["posSeen"] = True
-                if held > mine and leg["posSeen"] and id(leg) not in moved:
+                elif (seen_older and not leg["posSeen"] and not hold and id(leg) not in moved
+                      and ts - float(leg.get("fillMovedAt") or 0.0) >= POS_LAG_SECONDS):
+                    leg["posSeen"] = True             # review 2026-12-07: seen next to an older seen leg
+                seen_older = seen_older or bool(leg["posSeen"])
+                if held > mine and leg["posSeen"] and id(leg) not in moved and not hold:
                     leg["shortChecks"] += 1
                     leg["shortSince"] = leg.get("shortSince") or ts
                     if leg["shortChecks"] >= CLOSE_CHECKS and ts - leg["shortSince"] >= CLOSE_SECONDS:
@@ -1958,6 +2011,18 @@ class WebullPaper:
     def _our_ids(self) -> set:
         return {o["id"] for leg in self._legs for o in _orders(leg)}
 
+    def _same_contract(self, leg: Mapping) -> list:
+        """2026-12-07: the other active legs on this leg's contract in its account (Webull nets them into one
+        position)."""
+        return [l for l in self._legs if l is not leg and _active(l) and l["account"] == leg["account"]
+                and l.get("symbol") == leg.get("symbol")]
+
+    def _newest_first(self, legs: list) -> list:
+        """2026-12-07: newest leg first (opened later; same second: made later), so his own sales in Webull
+        close the newest order first, the same leg the oldest-first share left short."""
+        made = {id(l): i for i, l in enumerate(self._legs)}
+        return sorted(legs, key=lambda l: (_epoch(l.get("openedAt")) or 0.0, made.get(id(l), -1)), reverse=True)
+
     def _used_outside(self) -> dict:
         """How many contracts of each of his Webull orders already prove an earlier close."""
         used: dict = {}
@@ -1972,7 +2037,8 @@ class WebullPaper:
         SELL orders on that contract, filled after this trade opened (when their time can be read), each
         order's filled contracts counting once; the rest is inferred and comes back if Webull shows it."""
         held = _held(leg)
-        count = held - int(leg["webullQty"] or 0)
+        # 2026-12-07: its oldest-first share of Webull's count (webullQty is now the sale cap); same for one leg
+        count = held - int(leg.get("poolQty", leg["webullQty"]) or 0)
         seen = leg.get("shortSince")
         leg["shortChecks"], leg["shortSince"] = 0, None
         if count <= 0:
@@ -2109,6 +2175,10 @@ class WebullPaper:
         # position was not read as this contract (12-02: every sale was dropped that way), not that Webull holds none:
         # the app's own count is used and a real "none" comes back as Webull's refusal.
         cap = leg["webullQty"] if leg["webullQty"] is not None and leg.get("posSeen") else held
+        others = self._same_contract(leg)
+        if others and leg["webullQty"] is not None and leg.get("posSeen") and leg.get("webullCount") is not None:
+            # 2026-12-07: another leg on this contract may have sent a sale earlier in this same pass
+            cap = max(0, min(cap, int(leg["webullCount"]) - sum(_selling(o) for o in others)))
         for order in leg["sells"]:
             if _done(order) or order["status"] == "SENDING" or order["cancelAsked"]:
                 continue

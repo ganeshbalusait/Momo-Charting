@@ -354,3 +354,28 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
     });
   });
 }
+
+// 2026-12-07 independent entries: two chart orders on NVDA Call are two runs (NVDA-CALL, NVDA-CALL-2). The journal has
+// ONE button for the ticker and side (scope NVDA-CALL = the group), and its trades come from both orders.
+for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
+  e2eTest(`${name}: the NVDA Call journal is the group of its orders: one scope button, both orders' trades`, async () => {
+    const SECOND_RUN = { ...RUN, id: "NVDA-CALL-2", trades: [{ ...WON, runId: "NVDA-CALL-2" }], tradeCount: 1, wins: 1 };
+    const server = fakeServer({ journal: (scope) => journalDoc(scope, { trades: [{ ...WON, runId: "NVDA-CALL-2" }, STOPPED] }) });
+    const fakeReads = { ...server.fakeReads, [READ]: () => ({ json: { runs: [{ ...RUN, trades: [STOPPED], tradeCount: 1, wins: 0 }, SECOND_RUN, SPY],
+      maxRuns: 10, startBalance: 10000, marketOpen: true, asOf: "2026-11-13T11:20:05-05:00", simulated: true } }) };
+    await withApp({ view: "Bot", ...(viewport ? { viewport } : {}), storage: OPEN_ON_IT, fakeReads, fakeWrites: server.fakeWrites }, async (app) => {
+      const panel = app.page.locator(PANEL);
+      await panel.locator("[data-testid='tt-journal-all']").click({ timeout: 60_000 });
+      const journal = panel.locator("[data-testid='tj']");
+      await journal.locator(".desk-tile").first().waitFor({ timeout: 30_000 });
+      assert.deepEqual(await texts(journal.locator("[aria-label='Which journal'] button")), ["All tickers", "NVDA Call", "SPY Put"],
+        "one button per ticker and side, not per order");
+      await journal.locator("[aria-label='Which journal'] button", { hasText: "NVDA Call" }).click();
+      await journal.locator("h3", { hasText: "Journal · NVDA Call" }).waitFor({ timeout: 15_000 });
+      assert.equal(journalReads(app).at(-1), "NVDA-CALL");
+      assert.equal(await journal.locator("[data-testid='tj-trade']").count(), 2, "both orders' trades");
+      assert.equal(await overflowsSideways(app.page), false);
+      assert.deepEqual(app.pageErrors, []);
+    });
+  }, { timeout: 240_000 });
+}

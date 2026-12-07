@@ -62,6 +62,8 @@ _MOMO = {
 }
 _MOMO_LOCK = _threading.Lock()
 #: The chart Entry route (2026-12-07 review): start_chart + open_trade + set_follow as one step, one tap at a time.
+#: 2026-12-07 every Entry is its own order: it no longer guards "never two buys on one ticker and side"; it serializes
+#: Entries, so each one's cash check sees the one before it.
 _ENTRY_LOCK = _threading.Lock()
 _MOMO_ALERT_CAP = 20
 _MOMO_EVAL_SECONDS = 10.0
@@ -585,6 +587,10 @@ class Handler(BaseHTTPRequestHandler):
                     "live": bool(_en_mid) and ticker_trader.fresh(_en_quote, _tt._clock()),
                     "defaultQty": _tt.default_qty(_en_mid) if _en_mid else None,
                     "busy": _en_info["busy"], "busyText": _en_info["busyText"], "pending": _en_info.get("pending"),
+                    # 2026-12-07 every Entry is its own order: what already runs on this ticker and side (one line
+                    # each in the box), and independent = this worker adds a new order next to them (an older worker
+                    # replaces a waiting one, so the box blocks a second order until the next PC restart)
+                    "entries": _en_info.get("entries") or [], "independent": bool(_en_info.get("independent")),
                     "windowOpen": _en_info["windowOpen"],
                     # 2026-12-07: this worker sells at a dragged target (the chart's Entry box says so, or that the
                     # next PC restart is needed while an older worker still runs)
@@ -987,7 +993,8 @@ class Handler(BaseHTTPRequestHandler):
                     # stock price it is checked against is read fresh here, outside every lock (as GET /entry does).
                     # A move never sells: a stop the stock is already through is refused.
                     _ms_id = str(body.get("id") or "")[:40]
-                    _ms_ticker = _ms_id.rpartition("-")[0]
+                    # 2026-12-07: the run's own ticker, never its id ("NVDA-CALL-2".rpartition gives NVDA-CALL)
+                    _ms_ticker = (_tt.run_of(_ms_id) or {}).get("ticker")
                     _ms_stock = _tt.stock_now(_ms_ticker) if _ms_ticker else None
                     try:
                         _tt_run = _tt.move_stop(_ms_id, body.get("entryId"), body.get("stopStock"),
@@ -1016,7 +1023,7 @@ class Handler(BaseHTTPRequestHandler):
                     # stock price is read fresh here, outside every lock, and a move never sells: a target the stock
                     # is already past is refused.
                     _mt_id = str(body.get("id") or "")[:40]
-                    _mt_ticker = _mt_id.rpartition("-")[0]
+                    _mt_ticker = (_tt.run_of(_mt_id) or {}).get("ticker")      # 2026-12-07: the run's own ticker
                     _mt_target = body.get("targetStock")
                     _mt_stock = _tt.stock_now(_mt_ticker) if _mt_ticker and _mt_target is not None else None
                     try:
@@ -1064,9 +1071,9 @@ class Handler(BaseHTTPRequestHandler):
                             _wb_on = _wb is not None and _wb.mode() != "off"
                         except Exception:  # noqa: BLE001 - no mode read: the simulated trade runs alone
                             _wb_on = False
-                        # Review 2026-12-07: one Entry at a time, from the replace to the Webull legs and
-                        # set_follow. Two taps at once (phone + desktop, two chart boxes) otherwise both
-                        # replace the same pending run and both send a live buy, one followed by nothing.
+                        # Review 2026-12-07: one Entry at a time, from start_chart to the Webull legs and set_follow.
+                        # 2026-12-07 every Entry is its own order: nothing is replaced any more; the lock serializes
+                        # Entries so each one's cash check sees the one before it.
                         # Review 2026-12-07: a target rides this Entry, so a fresh stock price is read first, outside
                         # every lock (as move-target does): a target the stock is already past is refused.
                         _en_target_now = (_tt.stock_now(body.get("ticker"))
@@ -1079,10 +1086,22 @@ class Handler(BaseHTTPRequestHandler):
                                 stop_loss_pct=body.get("stopLossPct"),
                                 # 2026-12-07 drag a target: his dragged target rides the Entry (absent = +100% only)
                                 target_stock=body.get("targetStock"), stock_now=_en_target_now,
-                                # 2026-12-07: a pending Entry (nothing bought) is replaced; its Webull practice legs are
-                                # cancelled in the app inside the Ticker trader's lock (its tick takes the same order).
-                                replace=_wb.replace_entry if _wb is not None else None)
+                                # 2026-12-07 every Entry is its own order (no replace=): a repeat of the same tap
+                                # (clientKey) answers the order it already made and sends nothing again
+                                client_key=body.get("clientKey"))
                             _tt_chart = _tt_run.get("chart") or {}
+                            if _tt_run.get("repeat"):
+                                try:
+                                    _wb_state = _wb.entry_state(_tt_chart.get("entryId")) if _wb is not None else None
+                                    _wb_out = {"mode": _wb.mode() if _wb is not None else None,
+                                               "accounts": ([_wb_state.get("name") or _wb_state.get("account")]
+                                                            if _wb_state else []),
+                                               "error": None if _wb is not None else WEBULL_NOT_RUNNING}
+                                except Exception:  # noqa: BLE001 - a repeat sends nothing either way
+                                    _wb_out = {"mode": None, "accounts": [], "error": None}
+                                self._json(HTTPStatus.OK, {"ok": True, "run": _tt_run, "account": _tt.account(),
+                                                           "webull": _wb_out, "repeat": True})
+                                return
                             if _wb is None:
                                 _wb_out = {"mode": None, "accounts": [], "error": WEBULL_NOT_RUNNING}
                             else:

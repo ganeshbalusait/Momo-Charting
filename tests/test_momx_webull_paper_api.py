@@ -105,10 +105,13 @@ def test_entry_info_gives_the_live_mid_default_contracts_and_destination(tmp_pat
     assert info["mode"] == "margin" and info["destination"] == "Ticker trader + Webull Margin"
     assert stale["live"] is False and stale["mid"] == 1.05          # a stale quote is shown, never called live
     assert broken_status == 200 and broken["live"] is False and broken["mid"] is None and broken["bid"] is None
-    assert info["pending"] is None
-    # 2026-12-07: a run only waiting for its buy is not busy; the box says a new Entry replaces it.
-    assert pending["busy"] is False and pending["busyText"] == ""
-    assert pending["pending"] == {"limit": 1.1, "qty": 3, "contract": CALL}
+    assert info["pending"] is None and info["entries"] == [] and info["independent"] is True
+    # 2026-12-07 every Entry is its own order: a waiting run is listed, never busy, and a new Entry is added next to it
+    assert pending["busy"] is False and pending["busyText"] == "" and pending["pending"] is None
+    assert pending["independent"] is True
+    [waiting] = pending["entries"]
+    assert (waiting["id"], waiting["status"], waiting["limit"], waiting["qty"], waiting["contract"]) == (
+        "NVDA-CALL", "waiting", 1.1, 3, CALL)
     assert bad_status == 400 and "Type a ticker" in bad["error"]
 
 
@@ -132,10 +135,9 @@ def test_entry_trade_starts_the_sim_and_sends_one_buy_to_margin(tmp_path, monkey
     assert [leg["entryId"] for leg in legs] == [run["chart"]["entryId"]]
 
 
-HOLDING = "Already holding NVDA Call in the Ticker trader: stop it first."
-
-
-def test_entry_trade_refused_when_a_run_is_open_sends_nothing_to_webull(tmp_path, monkeypatch, world):
+def test_an_entry_next_to_a_held_run_is_its_own_order_with_its_own_webull_leg(tmp_path, monkeypatch, world):
+    # 2026-12-07 every Entry is its own order (was: refused "Already holding ..."). The held run (no Webull leg) is
+    # untouched; the new Entry is slot 2 with one Webull buy. After 3:50 and on bad input nothing is sent.
     world.trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry="2026-11-20", price=1.1,
                              qty=1, stop_stock=None)
     world.trader.tick()                                             # bought at the 1.10 ask: a held trade
@@ -143,18 +145,21 @@ def test_entry_trade_refused_when_a_run_is_open_sends_nothing_to_webull(tmp_path
     with running_worker(tmp_path, monkeypatch) as worker:
         worker.as_admin(monkeypatch, email=OWNER)
         with running_api(worker_port=worker.port) as api:
-            busy_status, busy = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
-            world.trader.stop("NVDA-CALL")
-            world.trader.tick()                                     # the held trade sells at the fresh bid
+            added_status, added = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+            held = world.trader.run_of("NVDA-CALL")
             world.now = world.now.replace(hour=15, minute=55)
             late_status, late = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
             world.now = world.now.replace(hour=10, minute=0)
             bad_status, bad = api.post(ROUTE + "/entry", dict(BODY, qty=0), headers=ADMIN)
-    assert busy_status == 409 and busy == {"ok": False, "error": HOLDING}
+    assert added_status == 200 and added["ok"] is True
+    assert added["run"]["id"] == "NVDA-CALL-2" and added["run"]["status"] == "waiting"
+    assert added["webull"] == {"mode": "margin", "accounts": ["Margin"], "error": None}
+    assert held["status"] == "open" and held["open"]["qty"] == 1 and not held.get("stopping")
     assert late_status == 409 and late["error"] == ticker_trader.WINDOW_TEXT
     assert bad_status == 400 and bad["ok"] is False
     world.work()
-    assert world.engine.view()["legs"] == [] and world.places() == []
+    assert [leg["entryId"] for leg in world.engine.view()["legs"]] == [added["run"]["chart"]["entryId"]]
+    assert [(o["side"], o["limit_price"], o["quantity"]) for o in world.places()] == [("BUY", "1.10", "3")]
 
 
 def test_switch_to_cash_sends_the_next_trade_to_cash(tmp_path, monkeypatch, world):
@@ -418,6 +423,47 @@ def test_webull_view_carries_the_pl_journal_from_webull_history(tmp_path, monkey
     assert view["journal"]["accounts"]["cash"]["days"] == [] and view["journal"]["error"] is None
 
 
+def test_two_entries_on_one_contract_stop_and_journal_each_order_on_its_own(tmp_path, monkeypatch, world):
+    """2026-12-07 every Entry is its own order: two Entries on the same contract at different limits. Stop on slot 2
+    sells only slot 2's contracts (Webull nets both into one position of 6); the journal has slot 2 as its own trade
+    at its own buy price, and slot 1's 3 still open at theirs."""
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, one = api.post(ROUTE + "/entry", dict(BODY, price=1.10), headers=ADMIN)
+            _, two = api.post(ROUTE + "/entry", dict(BODY, price=1.25), headers=ADMIN)
+            world.work()                                            # both buys go to Webull Margin
+            first, second = (o["client_order_id"] for o in world.places(MARGIN_ID))
+            world.fake.fill_id(MARGIN_ID, first, 3, 1.10)
+            world.fake.fill_id(MARGIN_ID, second, 3, 1.20)
+            world.work()
+            stop_status, _ = api.post(ROUTE + "/stop", {"id": "NVDA-CALL-2"}, headers=ADMIN)
+            world.work()                                            # slot 2's 3 are sold at the 1.00 bid
+            sells = [o for o in world.places(MARGIN_ID) if o["side"] == "SELL"]
+            world.fake.fill_id(MARGIN_ID, sells[0]["client_order_id"], 3, 1.00)
+            stamp = str(int(world.now.timestamp() * 1000))
+            world.fake.order_history = lambda aid, start, end: [
+                {**o, "at": stamp} for (acct, _), o in world.fake.orders.items() if acct == aid and o["filled"]]
+            api.get(ROUTE + "/webull", headers=ADMIN)              # the page is open: history is read
+            world.work()
+            _, view = api.get(ROUTE + "/webull", headers=ADMIN)
+    assert (one["run"]["id"], two["run"]["id"]) == ("NVDA-CALL", "NVDA-CALL-2") and stop_status == 200
+    assert [(o["quantity"], o["client_order_id"]) for o in sells] == [
+        ("3", webull_paper.client_order_id(two["run"]["chart"]["entryId"], "margin", "SELL", 1))]
+    legs = {leg["entryId"]: leg for leg in world.engine._legs}
+    kept, sold = legs[one["run"]["chart"]["entryId"]], legs[two["run"]["chart"]["entryId"]]
+    assert (kept["stopAsked"], kept["held"], kept["status"]) == (False, 3, "open")
+    assert (sold["stopAsked"], sold["held"], sold["status"]) == (True, 0, "closed")
+    margin = view["journal"]["accounts"]["margin"]
+    [trade] = margin["trades"]
+    assert (trade["entryId"], trade["paid"], trade["sold"], trade["pl"]) == (two["run"]["chart"]["entryId"], 1.2, 1.0, -60.0)
+    [still] = margin["open"]
+    assert (still["qty"], still["paid"]) == (3, 1.1)
+    # Review 2026-12-07 (spec 2E): the day's realized P&L stays Webull's own first in, first out on the contract
+    # while the older order still holds (3 sold at 1.00 against the 1.10 lots: -$30), not the order's own -$60.
+    assert [(d["day"], d["pl"]) for d in margin["days"]] == [("2026-12-01", -30.0)]
+
+
 PNL_NODE = """
 const { pnlBreakdowns, pnlScorecard, pnlPickPeriod, pnlWeekTrades } = await import(process.argv[1]);
 let text = ""; for await (const chunk of process.stdin) text += chunk;
@@ -658,44 +704,43 @@ def test_move_stop_on_an_open_followed_trade_moves_the_sim_and_every_webull_leg(
     assert len(sells) == 1 and sells[0]["quantity"] == "3"
 
 
-# ---- 2026-12-07: "I want to trade even it's pending" ---------------------------------------------------------------
-def test_a_second_entry_cancels_the_pending_webull_buy_first_then_replaces_it(tmp_path, monkeypatch, world):
-    # Review 2026-12-07: the 1.05 buy is at Webull, where it can fill before the app reads it. The first tap only
-    # cancels it (409, plain words); once Webull says cancelled, the next tap replaces it. Never two live buys.
+# ---- 2026-12-07 every Entry is its own order ("Same as Webull"): a second Entry is added, never replaces -----------
+def test_a_second_entry_next_to_a_pending_buy_is_a_second_live_buy_and_cancels_nothing(tmp_path, monkeypatch, world):
+    # Was: the first tap cancelled the pending 1.05 buy (409), the next replaced it. Now both are live orders, each
+    # its own run (slot) and its own Webull leg; nothing is cancelled.
     with running_worker(tmp_path, monkeypatch) as worker:
         worker.as_admin(monkeypatch, email=OWNER)
         with running_api(worker_port=worker.port) as api:
             first_status, first = api.post(ROUTE + "/entry", dict(BODY, price=1.05, qty=1), headers=ADMIN)
             world.work()                                            # the 1.05 buy goes to Webull Margin
             _, info = api.get(INFO, headers=ADMIN)
-            wait_status, wait = api.post(ROUTE + "/entry", dict(BODY, price=1.10, qty=2), headers=ADMIN)
-            placed_while_waiting = list(world.places(MARGIN_ID))
-            world.work()                                            # the old buy is cancelled at Webull
-            world.work()
             status, out = api.post(ROUTE + "/entry", dict(BODY, price=1.10, qty=2), headers=ADMIN)
-            world.work()                                            # the new buy is sent
+            world.work()                                            # the new buy is sent; the old one stays
+            world.work()
             _, view = api.get(ROUTE + "/webull", headers=ADMIN)
-    assert first_status == 200 and info["busy"] is False and info["pending"] == {"limit": 1.05, "qty": 1, "contract": CALL}
-    assert wait_status == 409 and wait == {"ok": False, "error": ticker_trader.cancelling_text(1.05)}
-    assert [o["limit_price"] for o in placed_while_waiting] == ["1.05"]       # nothing new sent while it waits
-    assert status == 200 and out["ok"] is True
+            _, after = api.get(INFO, headers=ADMIN)
+    assert first_status == 200 and info["busy"] is False and info["pending"] is None
+    assert [(e["id"], e["status"], e["limit"], e["qty"]) for e in info["entries"]] == [("NVDA-CALL", "waiting", 1.05, 1)]
+    assert status == 200 and out["ok"] is True and "replaced" not in out["run"]
+    assert out["run"]["id"] == "NVDA-CALL-2" and out["webull"] == {"mode": "margin", "accounts": ["Margin"], "error": None}
     old_id, new_id = first["run"]["chart"]["entryId"], out["run"]["chart"]["entryId"]
-    runs = world.trader.snapshot()["runs"]
-    assert len(runs) == 1 and runs[0]["status"] == "waiting" and new_id != old_id
-    assert (runs[0]["chart"]["limit"], runs[0]["chart"]["qty"]) == (1.1, 2)
-    assert out["run"]["replaced"]["text"] == "Replaced your pending $1.05 entry with $1.10."
-    assert out["webull"] == {"mode": "margin", "accounts": ["Margin"], "error": None}
-    legs = {leg["entryId"]: leg for leg in view["legs"] + view.get("history", [])}
-    old = next(l for l in world.engine._legs if l["entryId"] == old_id)
-    assert old["status"] == "cancelled" and old["closeReason"] == "Replaced by your new Entry at $1.10"
-    assert new_id in legs and legs[new_id]["status"] == "buying"
+    runs = {r["id"]: r for r in world.trader.snapshot()["runs"]}
+    assert set(runs) == {"NVDA-CALL", "NVDA-CALL-2"} and all(r["status"] == "waiting" for r in runs.values())
+    assert (runs["NVDA-CALL"]["chart"]["entryId"], runs["NVDA-CALL"]["chart"]["limit"]) == (old_id, 1.05)
+    assert (runs["NVDA-CALL-2"]["chart"]["limit"], runs["NVDA-CALL-2"]["chart"]["qty"]) == (1.1, 2)
+    legs = {leg["entryId"]: leg for leg in view["legs"]}
+    assert legs[old_id]["status"] == "buying" and legs[new_id]["status"] == "buying"
+    assert legs[old_id]["stopAsked"] is False and legs[old_id]["closeReason"] is None
     buys = world.places(MARGIN_ID)
     assert [(o["side"], o["limit_price"], o["quantity"]) for o in buys] == [("BUY", "1.05", "1"), ("BUY", "1.10", "2")]
-    assert [c[0] for c in world.fake.calls].count("cancel") == 1
+    assert "cancel" not in [c[0] for c in world.fake.calls]
+    assert [e["id"] for e in after["entries"]] == ["NVDA-CALL", "NVDA-CALL-2"]
 
 
-def test_a_fill_webull_made_before_the_app_read_it_is_followed_not_dumped(tmp_path, monkeypatch, world):
+def test_a_fill_webull_made_before_the_app_read_it_is_followed_and_the_new_entry_is_added(tmp_path, monkeypatch, world):
     # Review 2026-12-07 (META 1.96): Webull filled the pending buy; the app has not read it when he taps Entry.
+    # Was: refused while the pending buy was cancelled. Now the fill is followed by its own run and the new Entry
+    # is a second order next to it; a third tap is a third order.
     with running_worker(tmp_path, monkeypatch) as worker:
         worker.as_admin(monkeypatch, email=OWNER)
         with running_api(worker_port=worker.port) as api:
@@ -703,24 +748,27 @@ def test_a_fill_webull_made_before_the_app_read_it_is_followed_not_dumped(tmp_pa
             world.work()
             world.fake.fill(MARGIN_ID, "BUY", 1, 1.10)              # at Webull, not read yet
             status, out = api.post(ROUTE + "/entry", dict(BODY, price=1.50), headers=ADMIN)
-            world.work()                                            # the fill is read: kept
+            world.work()                                            # the fill is read: kept; the 1.50 buy goes out
             world.work()
-            world.trader.tick()                                     # the run follows the OLD entry's fill
+            world.trader.tick()                                     # slot 1 follows the OLD entry's fill
             again_status, again = api.post(ROUTE + "/entry", dict(BODY, price=1.50), headers=ADMIN)
-    old_id = first["run"]["chart"]["entryId"]
-    assert status == 409 and out["error"] == ticker_trader.cancelling_text(1.10)
-    assert [(o["side"], o["limit_price"]) for o in world.places(MARGIN_ID)] == [("BUY", "1.10")]   # one buy, no sale
-    assert [l["entryId"] for l in world.engine._legs] == [old_id]
-    leg = world.engine._legs[0]
+    old_id, new_id = first["run"]["chart"]["entryId"], out["run"]["chart"]["entryId"]
+    assert status == 200 and out["run"]["id"] == "NVDA-CALL-2"
+    assert [(o["side"], o["limit_price"]) for o in world.places(MARGIN_ID)] == [("BUY", "1.10"), ("BUY", "1.50")]
+    legs = {l["entryId"]: l for l in world.engine._legs}
+    assert set(legs) == {old_id, new_id, again["run"]["chart"]["entryId"]}
+    leg = legs[old_id]
     assert leg["filled"] == 1 and leg["keep"] == 1 and leg["sellAll"] is False and leg["status"] == "open"
-    run = world.trader.snapshot()["runs"][0]
-    assert run["chart"]["entryId"] == old_id and run["status"] == "open" and run["open"]["entryId"] == old_id
-    assert again_status == 409 and again == {"ok": False, "error": HOLDING}
+    assert legs[new_id]["status"] == "buying" and legs[new_id]["filled"] == 0
+    runs = {r["id"]: r for r in world.trader.snapshot()["runs"]}
+    assert runs["NVDA-CALL"]["status"] == "open" and runs["NVDA-CALL"]["open"]["entryId"] == old_id
+    assert runs["NVDA-CALL-2"]["status"] == "waiting" and runs["NVDA-CALL-2"]["chart"]["entryId"] == new_id
+    assert again_status == 200 and again["run"]["id"] == "NVDA-CALL-3"
 
 
-def test_two_entry_taps_at_once_leave_one_live_buy_followed_by_the_run(tmp_path, monkeypatch, world):
-    # Review 2026-12-07: phone + desktop tap Entry together. Tap B must not slip between A's replace and A's
-    # Webull legs, or A's buy goes live with nothing following or stopping it.
+def test_two_entry_taps_at_once_make_two_orders_each_followed_by_its_own_run(tmp_path, monkeypatch, world):
+    # Review 2026-12-07: phone + desktop tap Entry together. Tap B waits for A's whole Entry (start_chart, Webull legs,
+    # set_follow); now both are orders, each live buy followed by its own run, none cancelled.
     import threading
     import time as _time
     original, out_b = world.engine.open_trade, {}
@@ -742,15 +790,16 @@ def test_two_entry_taps_at_once_leave_one_live_buy_followed_by_the_run(tmp_path,
             world.work()
             world.work()
     assert status_a == 200 and out_b["status"] == 200
-    run = world.trader.snapshot()["runs"][0]
-    live = [l for l in world.engine._legs if webull_paper._active(l)]
-    assert [l["entryId"] for l in live] == [run["chart"]["entryId"]] == [out_b["body"]["run"]["chart"]["entryId"]]
-    assert [(o["side"], o["limit_price"]) for o in world.places(MARGIN_ID)] == [("BUY", "1.20")]
-    old = next(l for l in world.engine._legs if l["entryId"] == out_a["run"]["chart"]["entryId"])
-    assert old["status"] == "cancelled"
+    assert (out_a["run"]["id"], out_b["body"]["run"]["id"]) == ("NVDA-CALL", "NVDA-CALL-2")
+    runs = {r["id"]: r for r in world.trader.snapshot()["runs"]}
+    live = {l["entryId"] for l in world.engine._legs if webull_paper._active(l)}
+    assert live == {runs["NVDA-CALL"]["chart"]["entryId"], runs["NVDA-CALL-2"]["chart"]["entryId"]}
+    assert live == {out_a["run"]["chart"]["entryId"], out_b["body"]["run"]["chart"]["entryId"]}
+    assert sorted((o["side"], o["limit_price"]) for o in world.places(MARGIN_ID)) == [("BUY", "1.05"), ("BUY", "1.20")]
+    assert "cancel" not in [c[0] for c in world.fake.calls]
 
 
-def test_a_second_entry_is_refused_once_webull_bought_the_pending_one(tmp_path, monkeypatch, world):
+def test_a_second_entry_after_webull_bought_the_first_is_added_and_never_touches_it(tmp_path, monkeypatch, world):
     with running_worker(tmp_path, monkeypatch) as worker:
         worker.as_admin(monkeypatch, email=OWNER)
         with running_api(worker_port=worker.port) as api:
@@ -760,12 +809,14 @@ def test_a_second_entry_is_refused_once_webull_bought_the_pending_one(tmp_path, 
             world.work()                                            # Webull's fill is read; the sim has not ticked
             _, info = api.get(INFO, headers=ADMIN)
             status, out = api.post(ROUTE + "/entry", dict(BODY, price=1.50), headers=ADMIN)
-    assert info["busy"] is True and info["busyText"] == HOLDING and info["pending"] is None
-    assert status == 409 and out == {"ok": False, "error": HOLDING}
-    run = world.trader.snapshot()["runs"][0]
+    assert info["busy"] is False and info["busyText"] == "" and info["pending"] is None
+    assert [e["id"] for e in info["entries"]] == ["NVDA-CALL"]
+    assert status == 200 and out["run"]["id"] == "NVDA-CALL-2"
+    run = world.trader.run_of("NVDA-CALL")
     assert run["chart"]["entryId"] == first["run"]["chart"]["entryId"] and run["chart"]["limit"] == 1.1
-    assert [l["entryId"] for l in world.engine._legs] == [first["run"]["chart"]["entryId"]]
-    assert world.engine._legs[0]["stopAsked"] is False
+    assert [l["entryId"] for l in world.engine._legs] == [first["run"]["chart"]["entryId"],
+                                                          out["run"]["chart"]["entryId"]]
+    assert world.engine._legs[0]["stopAsked"] is False and world.engine._legs[0]["sellAll"] is False
 
 
 def test_an_entry_with_his_target_reaches_the_run_and_the_webull_leg_which_sells_there(tmp_path, monkeypatch, world):

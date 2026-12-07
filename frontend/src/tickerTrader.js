@@ -391,16 +391,117 @@ export function chartLink(ticker) {
 export const MOVE_STOP_URL = `${TICKER_TRADER_URL}/move-stop`;
 export const MOVE_STOP_RESTART = "Moving a running stop needs the next PC restart.";
 
-/** The running chart-Entry run of this ticker and side (waiting to buy or open), from the GET list; null when none. */
-export function chartRunFor(doc, ticker, side) {
+/** Every running chart-Entry run (= order) of this ticker and side (waiting to buy or open, not stopping), from the GET
+ *  list, in list order; [] when none. 2026-12-07 independent entries: one ticker and side can hold many orders
+ *  (NVDA-CALL, NVDA-CALL-2, ...), found by the run's own ticker / side fields, never by reading its id (BRK-B-CALL-2).
+ *  A run saved before the fields existed is matched by its id, as before. */
+export function chartRunsFor(doc, ticker, side) {
   const name = String(ticker || "").trim().toUpperCase();
   const which = String(side || "").toUpperCase() === "PUT" ? "PUT" : "CALL";
   const runs = Array.isArray(doc?.runs) ? doc.runs : [];
-  const run = runs.find((r) => r?.id === `${name}-${which}`) || null;
-  if (!run || !name || !run.chart || typeof run.chart !== "object" || run.stopping) return null;
-  if (run.open && run.open.mode && run.open.mode !== "chart") return null;
-  const running = run.status === "waiting" || run.status === "open" || Boolean(run.open);
-  return running ? run : null;
+  if (!name) return [];
+  const ours = (run) => (run.ticker
+    ? String(run.ticker).toUpperCase() === name && (String(run.side || "").toUpperCase() === "PUT" ? "PUT" : "CALL") === which
+    : run.id === `${name}-${which}`);
+  return runs.filter((run) => {
+    if (!run || !ours(run) || !run.chart || typeof run.chart !== "object" || run.stopping) return false;
+    if (run.open && run.open.mode && run.open.mode !== "chart") return false;
+    return run.status === "waiting" || run.status === "open" || Boolean(run.open);
+  });
+}
+
+/** The first running chart-Entry run of this ticker and side, or null (the single-run finder, kept for old callers). */
+export function chartRunFor(doc, ticker, side) {
+  return chartRunsFor(doc, ticker, side)[0] || null;
+}
+
+/** The one chart line after a Stop or Target drag that moved `ok` of `total` orders (2026-12-07 independent entries).
+ *  kind "stop" | "target"; price null = his target removed. `firstError`: the first refusal's own words. extra: `who`
+ *  ("NVDA Call"), `webullMoved` (Webull practice moved it too) and `webullError` (Webull's first complaint). */
+export function movedManyText(kind, ok, total, at, firstError, { who = "", webullMoved = true, webullError = "" } = {}) {
+  const what = kind === "target"
+    ? (at === null ? "Target removed" : `Target moved to ${price(at)}`)
+    : `Stop moved to ${price(at)}`;
+  if (!(ok > 0)) return String(firstError || failureText(0, null));
+  const orders = `${who ? `${who} ` : ""}orders`;
+  if (ok < total) return `${what} on ${ok} of ${total} ${orders}. Not moved: ${firstError}`;
+  const where = total > 1 ? `${what} on all ${total} ${orders} in the Ticker trader` : `${what} in the Ticker trader`;
+  const error = String(webullError || "").trim();
+  if (error) return `${where}. Webull practice: ${error}`;
+  return webullMoved ? `${where} + Webull practice.` : `${where}.`;
+}
+
+/** The chart's one line {text, ok} from the replies ({status, body}) of a drag's move requests, one per order. One
+ *  order reads exactly as before (moveStopText / moveTargetText); many say how many moved. null for no replies. */
+export function moveManyNote(kind, replies, at, who = "") {
+  const list = Array.isArray(replies) ? replies : [];
+  if (!list.length) return null;
+  const textOf = kind === "target" ? moveTargetText : moveStopText;
+  const good = (r) => r.status >= 200 && r.status < 300 && r.body?.ok !== false;
+  if (list.length === 1) return { text: textOf(list[0].status, list[0].body, at), ok: good(list[0]) };
+  const done = list.filter(good);
+  const failed = list.find((r) => !good(r));
+  const webullError = done.map((r) => (typeof r.body?.webull?.error === "string" ? r.body.webull.error.trim() : "")).find(Boolean) || "";
+  const webullMoved = done.some((r) => Number(r.body?.webull?.moved) > 0);
+  const text = movedManyText(kind, done.length, list.length, at, failed ? textOf(failed.status, failed.body, at) : "",
+    { who, webullMoved, webullError });
+  return { text, ok: done.length === list.length };
+}
+
+// ---- One ticker and side, many orders (2026-12-07 independent entries) ----------------------------------------------
+const sideKey = (side) => (String(side || "").toUpperCase() === "PUT" ? "PUT" : "CALL");
+
+/** "NVDA-CALL": the group of a run, from its ticker and side fields. */
+export function runGroupKey(run) {
+  if (!run?.ticker) return String(run?.id || "");          // a run saved without its fields: its own group
+  return `${String(run.ticker).toUpperCase()}-${sideKey(run.side)}`;
+}
+
+/** The order's number in its group: 1 for NVDA-CALL, 2 for NVDA-CALL-2; null when the id is not of its group. */
+export function orderSlot(run) {
+  const key = runGroupKey(run);
+  const id = String(run?.id || "");
+  if (id === key) return 1;
+  const rest = id.startsWith(`${key}-`) ? id.slice(key.length + 1) : "";
+  return /^\d+$/.test(rest) ? Number(rest) : null;
+}
+
+/** "190C Dec 19": a contract as the order cards say it ({strike, expiry, side}); "" without a strike. */
+export function shortContract(contract, side) {
+  const strike = Number(contract?.strike);
+  if (!contract || !(strike > 0)) return "";
+  const text = Number.isInteger(strike) ? String(strike) : strike.toFixed(2).replace(/0$/, "");
+  const when = dayLabel(contract.expiry);
+  return `${text}${sideKey(contract.side || side) === "PUT" ? "P" : "C"}${when ? ` ${when}` : ""}`;
+}
+
+/** The runs grouped by ticker and side, [{key, ticker, side, runs}]: groups by their newest activity, and the orders
+ *  inside a group newest first (sortRuns' order). */
+export function groupRuns(runs) {
+  const groups = new Map();
+  for (const run of sortRuns(runs)) {
+    const key = runGroupKey(run);
+    if (!groups.has(key)) groups.set(key, { key, ticker: String(run.ticker || "").toUpperCase(), side: sideKey(run.side), runs: [] });
+    groups.get(key).runs.push(run);
+  }
+  return [...groups.values()];
+}
+
+/** "NVDA · Call (3)": a group's header, the count of its orders; no count for one. */
+export function groupTitle(group) {
+  const n = group?.runs?.length || 0;
+  return `${group?.ticker || ""} · ${sideLabel(group?.side)}${n > 1 ? ` (${n})` : ""}`;
+}
+
+/** A card's title: "NVDA · Call" as before; in a group of more than one, with its contract and number
+ *  ("NVDA · Call · 190C Dec 19 · #2"). */
+export function runTitle(run, groupSize = 1) {
+  const base = `${run?.ticker || ""} · ${sideLabel(run?.side)}`;
+  if (!(groupSize > 1)) return base;
+  const held = run?.open && typeof run.open === "object" ? run.open : null;
+  const contract = shortContract(held || run?.chart, run?.side);
+  const slot = orderSlot(run);
+  return `${base}${contract ? ` · ${contract}` : ""}${slot ? ` · #${slot}` : ""}`;
 }
 
 /** The option the running chart trade holds (the open trade's), or the one it waits to buy; "" when none. */

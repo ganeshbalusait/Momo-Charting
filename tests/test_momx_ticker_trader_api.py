@@ -692,3 +692,154 @@ def test_an_entry_whose_target_the_stock_is_already_past_is_refused_through_the_
     assert status == 200 and started["run"]["chart"]["targetStock"] == 103.5
     assert engine.view()["legs"][0]["targetStock"] == 103.5
     assert fake.calls == []
+
+
+# ---- 2026-12-07 every chart Entry is its own order (his "Same as Webull") ----
+# Each Entry is its own run (NVDA-CALL, NVDA-CALL-2, ...) and its own Webull practice leg; nothing is replaced or
+# refused for being busy. Webull is a fake (FakeWebull) and the routes send it nothing.
+
+ENTRY_BODY = {"ticker": "NVDA", "side": "CALL", "contract": CALL, "strike": 104, "expiry": "2026-11-20",
+              "price": 1.10, "qty": 3, "stopStock": 95.0}
+CALL_105 = "NVDA  261120C00105000"
+
+
+def _webull(tmp_path, monkeypatch, trader):
+    from momx import webull_paper
+    from test_momx_webull_paper import FakeWebull
+    fake = FakeWebull()
+    engine = webull_paper.WebullPaper(tmp_path / "momx_webull_paper", client=fake, clock=trader._clock)
+    monkeypatch.setattr(webull_paper, "_ENGINES", [engine])
+    return fake, engine
+
+
+def test_entry_twice_same_contract_makes_two_orders_and_two_webull_legs(tmp_path, monkeypatch, trader):
+    fake, engine = _webull(tmp_path, monkeypatch, trader)
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            first = api.post(ROUTE + "/entry", ENTRY_BODY, headers=ADMIN)
+            second = api.post(ROUTE + "/entry", {**ENTRY_BODY, "price": 1.05, "qty": 2}, headers=ADMIN)
+    assert first[0] == 200 and second[0] == 200
+    one, two = first[1]["run"], second[1]["run"]
+    assert (one["id"], two["id"]) == ("NVDA-CALL", "NVDA-CALL-2")
+    assert two["chart"]["entryId"].startswith("NVDA-CALL-2-") and "replaced" not in two
+    assert (two["chart"]["limit"], two["chart"]["qty"]) == (1.05, 2)
+    assert second[1]["webull"] == {"mode": "margin", "accounts": ["Margin"], "error": None}
+    legs = engine.view()["legs"]
+    assert sorted(leg["entryId"] for leg in legs) == sorted([one["chart"]["entryId"], two["chart"]["entryId"]])
+    assert trader.chart_run("NVDA-CALL")["limit"] == 1.1                    # the first order is untouched
+    assert fake.calls == []
+
+
+def test_entry_different_strike_and_qty_next_to_held(tmp_path, monkeypatch, trader):
+    trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry="2026-11-20", price=1.1, qty=1,
+                       stop_stock=None)
+    trader.tick()                                                           # bought at the 1.10 ask: a held trade
+    assert trader.run_of("NVDA-CALL")["status"] == "open"
+    fake, engine = _webull(tmp_path, monkeypatch, trader)
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            status, out = api.post(ROUTE + "/entry", {**ENTRY_BODY, "contract": CALL_105, "strike": 105, "price": 0.80,
+                                                      "qty": 5}, headers=ADMIN)
+    assert status == 200 and out["run"]["id"] == "NVDA-CALL-2" and out["run"]["status"] == "waiting"
+    assert (out["run"]["chart"]["contract"], out["run"]["chart"]["qty"]) == (CALL_105, 5)
+    assert trader.run_of("NVDA-CALL")["open"]["held"] == 1
+    assert [leg["entryId"] for leg in engine.view()["legs"]] == [out["run"]["chart"]["entryId"]]
+    assert fake.calls == []
+
+
+def test_get_entry_lists_running_orders_independent_true(tmp_path, monkeypatch, trader):
+    _webull(tmp_path, monkeypatch, trader)
+    info_url = ROUTE + "/entry?ticker=NVDA&side=CALL&contract=" + CALL.replace(" ", "%20")
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, empty = api.get(info_url, headers=ADMIN)
+            api.post(ROUTE + "/entry", ENTRY_BODY, headers=ADMIN)
+            api.post(ROUTE + "/entry", {**ENTRY_BODY, "price": 0.90, "qty": 1}, headers=ADMIN)
+            status, info = api.get(info_url, headers=ADMIN)
+    assert empty["independent"] is True and empty["entries"] == [] and empty["busy"] is False
+    assert status == 200 and info["independent"] is True and info["busy"] is False and info["pending"] is None
+    assert [(e["id"], e["status"], e["limit"], e["qty"]) for e in info["entries"]] == [
+        ("NVDA-CALL", "waiting", 1.1, 3), ("NVDA-CALL-2", "waiting", 0.9, 1)]
+    assert info["entries"][1]["contract"] == CALL and info["entries"][1]["entryId"].startswith("NVDA-CALL-2-")
+
+
+def test_move_stop_each_slot_by_id_through_api(tmp_path, monkeypatch, trader):
+    _, engine = _webull(tmp_path, monkeypatch, trader)
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, one = api.post(ROUTE + "/entry", ENTRY_BODY, headers=ADMIN)
+            _, two = api.post(ROUTE + "/entry", {**ENTRY_BODY, "price": 1.0}, headers=ADMIN)
+            moved = [api.post(ROUTE + "/move-stop", {"id": out["run"]["id"], "entryId": out["run"]["chart"]["entryId"],
+                                                      "stopStock": 98.5, "stopValue": None}, headers=ADMIN)
+                     for out in (one, two)]
+            target = api.post(ROUTE + "/move-target", {"id": "NVDA-CALL-2", "entryId": two["run"]["chart"]["entryId"],
+                                                        "targetStock": 103.0}, headers=ADMIN)
+            through = api.post(ROUTE + "/move-stop", {"id": "NVDA-CALL-2", "entryId": two["run"]["chart"]["entryId"],
+                                                       "stopStock": 100.5}, headers=ADMIN)
+            missing = api.post(ROUTE + "/move-stop", {"id": "NVDA-CALL-3", "entryId": "x", "stopStock": 98.0},
+                               headers=ADMIN)
+    # The stock price is read for slot 2's own ticker (NVDA), not for "NVDA-CALL" (its id cut at the last dash).
+    assert [m[0] for m in moved] == [200, 200] and [m[1]["webull"]["moved"] for m in moved] == [1, 1]
+    assert [m[1]["run"]["id"] for m in moved] == ["NVDA-CALL", "NVDA-CALL-2"]
+    assert target[0] == 200 and target[1]["run"]["chart"]["targetStock"] == 103.0
+    assert "targetStock" not in trader.chart_run("NVDA-CALL")
+    assert through == (409, {"ok": False, "error": "NVDA is at 100.00, under that stop: it would sell at once. "
+                                                   "Use Stop to sell now."})
+    assert missing == (404, {"ok": False, "error": "No running chart trade for that ticker."})
+    assert sorted(leg["stopStock"] for leg in engine.view()["legs"]) == [98.5, 98.5]
+
+
+def test_stop_slot_two_keeps_slot_one_and_its_leg(tmp_path, monkeypatch, trader):
+    _, engine = _webull(tmp_path, monkeypatch, trader)
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, one = api.post(ROUTE + "/entry", ENTRY_BODY, headers=ADMIN)
+            _, two = api.post(ROUTE + "/entry", ENTRY_BODY, headers=ADMIN)
+            status, stopped = api.post(ROUTE + "/stop", {"id": "NVDA-CALL-2"}, headers=ADMIN)
+    assert status == 200 and stopped["run"]["id"] == "NVDA-CALL-2"
+    legs = {leg["entryId"]: leg for leg in engine.view()["legs"]}
+    assert legs[two["run"]["chart"]["entryId"]]["stopAsked"] is True
+    assert legs[one["run"]["chart"]["entryId"]]["stopAsked"] is False
+    assert trader.run_of("NVDA-CALL")["status"] == "waiting" and not trader.run_of("NVDA-CALL").get("stopping")
+
+
+def test_client_key_repeat_through_api_is_one_order(tmp_path, monkeypatch, trader):
+    fake, engine = _webull(tmp_path, monkeypatch, trader)
+    body = {**ENTRY_BODY, "clientKey": "8d0f6c1e-tap"}
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            first = api.post(ROUTE + "/entry", body, headers=ADMIN)
+            again = api.post(ROUTE + "/entry", body, headers=ADMIN)
+            bad = api.post(ROUTE + "/entry", {**ENTRY_BODY, "clientKey": "k" * 41}, headers=ADMIN)
+    assert first[0] == 200 and "repeat" not in first[1]
+    assert again[0] == 200 and again[1]["repeat"] is True and again[1]["run"]["id"] == "NVDA-CALL"
+    assert again[1]["run"]["chart"]["entryId"] == first[1]["run"]["chart"]["entryId"]
+    assert again[1]["webull"] == {"mode": "margin", "accounts": ["Margin"], "error": None}
+    assert bad[0] == 400
+    assert [r["id"] for r in trader.snapshot()["runs"]] == ["NVDA-CALL"]
+    assert len(engine.view()["legs"]) == 1 and fake.calls == []
+
+
+def test_client_key_repeat_past_its_target_through_api_gets_its_order_back(tmp_path, monkeypatch, trader):
+    """Review 2026-12-07: the reply to a tap with a target was lost and NVDA has since passed that target. The retry
+    (same clientKey) gets its order back as a repeat, not "already past your target", and nothing is sent again."""
+    fake, engine = _webull(tmp_path, monkeypatch, trader)
+    body = {**ENTRY_BODY, "targetStock": 103.0, "clientKey": "tap-with-target"}
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            first = api.post(ROUTE + "/entry", body, headers=ADMIN)
+            monkeypatch.setattr(trader, "stock_now", lambda _ticker: 103.5)      # NVDA has traded past 103
+            again = api.post(ROUTE + "/entry", body, headers=ADMIN)
+            fresh = api.post(ROUTE + "/entry", {**body, "clientKey": "a-new-tap"}, headers=ADMIN)
+    assert first[0] == 200 and first[1]["run"]["chart"]["targetStock"] == 103.0
+    assert again[0] == 200 and again[1]["repeat"] is True
+    assert again[1]["run"]["chart"]["entryId"] == first[1]["run"]["chart"]["entryId"]
+    assert fresh[0] == 409 and "already past your target" in fresh[1]["error"]       # a new tap is still checked
+    assert [r["id"] for r in trader.snapshot()["runs"]] == ["NVDA-CALL"] and len(engine.view()["legs"]) == 1

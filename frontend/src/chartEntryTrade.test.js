@@ -3,12 +3,12 @@ import test from "node:test";
 import {
   chainCellSide, chainEntryResult,
   ENTRY_URL, chainMid, chainPriceNote, entryBlock, entryContractLabel, entryDestination, entryDoneText,
-  entryPendingText, entryTradeQuestion, entryTradeRequest, labelAt, tradeWindowOpen,
-  REPLACE_LIMIT_MS, REPLACE_TIMEOUT_TEXT, cancellingText, cancellingWaitText, entryPending, entryRunId, entryRunOf,
-  isCancellingReply, pendingLineText, replaceFilledText, replaceStep,
-  CLOSE_UNKNOWN_TEXT, CLOSE_WAIT_TEXT, RUNS_READ_TIMEOUT_MS, closeStep, closedReplyStep, readRunsDoc, runStopping,
-  stopTakenAfterCloseText, isOldBusyReply, entryTradeWaiting, addRestartText,
+  entryTradeQuestion, entryTradeRequest, labelAt, tradeWindowOpen,
+  CLOSE_UNKNOWN_TEXT, CLOSE_WAIT_TEXT, closeStep, closedReplyStep, entryTradeWaiting,
+  SECOND_ORDER_RESTART_TEXT, secondOrderRestartText, entryRunningLines, entryOrderSuffix, entryGoLabel, isAlreadyReply,
+  newClientKey, entryClientKey, entryNeedsCheck, entryCheckStep, ENTRY_CHECK_FAILED_TEXT,
 } from "./chartEntryTrade.js";
+import * as chartEntryTrade from "./chartEntryTrade.js";
 
 const boxes = { entry: { x: 10, y: 100, w: 120, h: 14 }, target: { x: 10, y: 40, w: 140, h: 14 } };
 
@@ -113,39 +113,138 @@ test("where the trade goes, by the Bot page switch", () => {
   assert.equal(entryDestination(null), "Ticker trader + Webull (per the Bot page switch)");
 });
 
-test("Trade is blocked outside the window or while that ticker and side is already running", () => {
+test("Trade is blocked outside the window; the old worker's running order waits for the restart", () => {
   const open = et(10, 0);
-  assert.equal(entryBlock({ windowOpen: true, busy: false }, open), "");
-  assert.equal(entryBlock({ windowOpen: false, busy: false }, open), "Trades are taken 9:30 to 3:50 PM ET.");
-  assert.equal(entryBlock({ windowOpen: true, busy: false }, et(16, 0)), "Trades are taken 9:30 to 3:50 PM ET.");
-  assert.equal(entryBlock({ windowOpen: true, busy: true, busyText: "Already in the Ticker trader, stop it first" }, open),
-    "Already in the Ticker trader, stop it first");
+  assert.equal(entryBlock({ windowOpen: true, busy: false }, open, "AAPL", "CALL"), "");
+  assert.equal(entryBlock({ windowOpen: false, busy: false }, open, "AAPL", "CALL"), "Trades are taken 9:30 to 3:50 PM ET.");
+  assert.equal(entryBlock({ windowOpen: true, busy: false }, et(16, 0), "AAPL", "CALL"), "Trades are taken 9:30 to 3:50 PM ET.");
+  // 2026-12-07 independent entries: the running (old) worker would refuse or REPLACE a second order on the side, so
+  // any running order there (busy, or pending) keeps Trade off with the restart line, never the old refusal.
+  const restart = "AAPL Call already has an order running. A second order next to it starts after the next PC restart.";
+  assert.equal(entryBlock({ windowOpen: true, busy: true, busyText: "Already in the Ticker trader, stop it first" }, open, "AAPL", "CALL"),
+    restart);
+  assert.equal(entryBlock({ windowOpen: true, busy: true, pending: null,
+    busyText: "Already holding AAPL Call in the Ticker trader: stop it first." }, open, "aapl", "call"), restart);
   // The read failed: only the clock decides; the server checks again on Trade.
-  assert.equal(entryBlock(null, open), "");
-  assert.equal(entryBlock(null, et(9, 0)), "Trades are taken 9:30 to 3:50 PM ET.");
+  assert.equal(entryBlock(null, open, "AAPL", "CALL"), "");
+  assert.equal(entryBlock(null, et(9, 0), "AAPL", "CALL"), "Trades are taken 9:30 to 3:50 PM ET.");
 });
 
-test("a pending buy on that ticker and side is an info line and Trade stays enabled (2026-12-07)", () => {
+// 2026-12-07 ("Same as Webull"): every Entry is its own order. The new worker's read says `independent`; then only
+// the window, bad input or a send in flight stop Trade, never what already runs on the ticker and side.
+test("the new worker never blocks Trade for orders already running; the old worker's pending buy does", () => {
   const open = et(10, 0);
-  const pending = { windowOpen: true, busy: false, busyText: "",
-    pending: { limit: 1.96, qty: 1, contract: "META  261207C00667500" } };
-  assert.equal(entryBlock(pending, open), "");
-  assert.equal(entryPendingText(pending), "Replaces your pending entry at $1.96 (1).");
-  assert.equal(entryPendingText({ ...pending, pending: { limit: 2, qty: 3 } }), "Replaces your pending entry at $2.00 (3).");
-  assert.equal(entryPendingText({ ...pending, pending: { limit: 1.5, qty: null } }), "Replaces your pending entry at $1.50.");
-  // A Ticker-page buy waiting for its pick has no limit of its own.
-  assert.equal(entryPendingText({ ...pending, pending: { limit: null, qty: null, contract: null } }),
-    "Replaces your pending Ticker trader buy.");
-  // Holding a trade: still blocked, and no pending line.
-  const holding = { windowOpen: true, busy: true, pending: null,
-    busyText: "Already holding META Call in the Ticker trader: stop it first." };
-  assert.equal(entryBlock(holding, open), "Already holding META Call in the Ticker trader: stop it first.");
-  assert.equal(entryPendingText(holding), "");
-  assert.equal(entryPendingText({ ...holding, pending: { limit: 1.96, qty: 1 } }), "");
-  // Nothing pending, or the read failed: no line.
-  assert.equal(entryPendingText({ windowOpen: true, busy: false, pending: null }), "");
-  assert.equal(entryPendingText({ windowOpen: true, busy: false }), "");
-  assert.equal(entryPendingText(null), "");
+  const entries = [{ id: "AAPL-CALL", status: "waiting", strike: 230, expiry: "2026-12-05", limit: 1.96, qty: 1 }];
+  assert.equal(entryBlock({ windowOpen: true, independent: true, busy: false, pending: null, entries }, open, "AAPL", "CALL"), "");
+  // Even a stray busy / pending from the new worker does not block (it always sends false / null).
+  assert.equal(entryBlock({ windowOpen: true, independent: true, busy: true, busyText: "x", pending: { limit: 1 } }, open, "AAPL", "CALL"), "");
+  assert.equal(entryBlock({ windowOpen: false, independent: true, entries }, open, "AAPL", "CALL"), "Trades are taken 9:30 to 3:50 PM ET.");
+  assert.equal(entryBlock({ windowOpen: true, independent: true, entries }, et(15, 55), "AAPL", "CALL"), "Trades are taken 9:30 to 3:50 PM ET.");
+  // Old worker (no `independent`): a pending buy on the side would be REPLACED there, so it waits for the restart.
+  const pending = { windowOpen: true, busy: false, busyText: "", pending: { limit: 1.96, qty: 1, contract: "META  261207C00667500" } };
+  assert.equal(entryBlock(pending, open, "META", "PUT"),
+    "META Put already has an order running. A second order next to it starts after the next PC restart.");
+  assert.equal(entryBlock({ windowOpen: true, busy: false, pending: null }, open, "META", "PUT"), "", "nothing running: goes through");
+  assert.equal(SECOND_ORDER_RESTART_TEXT, "already has an order running. A second order next to it starts after the next PC restart.");
+  assert.equal(secondOrderRestartText("nvda", "CALL"), `NVDA Call ${SECOND_ORDER_RESTART_TEXT}`);
+  assert.equal(secondOrderRestartText("", "PUT"), `This ticker and side ${SECOND_ORDER_RESTART_TEXT}`);
+});
+
+test("the box lists what already runs on the ticker and side, one line each, and says the new one is added", () => {
+  const info = { ok: true, independent: true, entries: [
+    { id: "NVDA-CALL", status: "waiting", contract: "NVDA  261219C00190000", strike: 190, expiry: "2026-12-19", limit: 3.1, qty: 2, held: null, entry: null },
+    { id: "NVDA-CALL-2", status: "open", contract: "NVDA  261219C00185000", strike: 185, expiry: "2026-12-19", limit: 2.9, qty: 1, held: 1, entry: 2.85 },
+    { id: "NVDA-CALL-3", status: "stopping", strike: 187.5, expiry: "2026-12-19", limit: 2, qty: 3, held: 2, entry: 2.05 },
+  ] };
+  assert.deepEqual(entryRunningLines(info, "NVDA", "CALL"), {
+    header: "Already running on NVDA Call: 3 orders. This one is added; nothing is cancelled.",
+    lines: ["Waiting · 190C Dec 19 · 2 @ $3.10", "Holding · 185C Dec 19 · 1 @ $2.85", "Stopping · 187.5C Dec 19 · 2 @ $2.05"],
+  });
+  const one = entryRunningLines({ ...info, entries: [info.entries[0]] }, "NVDA", "CALL");
+  assert.equal(one.header, "Already running on NVDA Call: 1 order. This one is added; nothing is cancelled.");
+  assert.deepEqual(entryRunningLines({ ok: true, independent: true, entries: [
+    { status: "waiting", strike: 600, expiry: "2026-12-12", limit: 1.5, qty: 4 }] }, "SPY", "PUT").lines, ["Waiting · 600P Dec 12 · 4 @ $1.50"]);
+  // A Ticker-page buy still picking its contract: what is known, nothing made up.
+  assert.deepEqual(entryRunningLines({ ok: true, independent: true, entries: [{ status: "waiting", strike: null, expiry: null, limit: null, qty: null }] },
+    "SPY", "PUT").lines, ["Waiting"]);
+  // Nothing running, the old worker's read, or no read: no list.
+  assert.equal(entryRunningLines({ ...info, entries: [] }, "NVDA", "CALL"), null);
+  assert.equal(entryRunningLines({ ok: true, busy: true, entries: info.entries }, "NVDA", "CALL"), null);
+  assert.equal(entryRunningLines(null, "NVDA", "CALL"), null);
+});
+
+test("after a send: the order number from the run id, and Place another", () => {
+  assert.equal(entryOrderSuffix("NVDA-CALL-2", "NVDA", "CALL"), " (order #2)");
+  assert.equal(entryOrderSuffix("NVDA-CALL-13", "nvda", "call"), " (order #13)");
+  assert.equal(entryOrderSuffix("NVDA-CALL", "NVDA", "CALL"), "", "slot 1 says nothing");
+  // The ticker carries a dash (BRK-B): the number comes after the whole group, never a guess.
+  assert.equal(entryOrderSuffix("BRK-B-PUT-2", "BRK-B", "PUT"), " (order #2)");
+  assert.equal(entryOrderSuffix("BRK-B-PUT", "BRK-B", "PUT"), "");
+  assert.equal(entryOrderSuffix("NVDA-PUT-2", "NVDA", "CALL"), "", "another side: nothing claimed");
+  assert.equal(entryOrderSuffix("NVDA-CALL-x", "NVDA", "CALL"), "");
+  assert.equal(entryOrderSuffix(undefined, "NVDA", "CALL"), "");
+  assert.equal(entryGoLabel({ sending: true }), "Sending...");
+  assert.equal(entryGoLabel({ reading: true }), "Checking…");
+  assert.equal(entryGoLabel({ placed: true }), "Place another");
+  assert.equal(entryGoLabel({}), "Trade");
+});
+
+test("every tap sends its own client key; a retry of an unanswered tap reuses it", () => {
+  const a = newClientKey();
+  const b = newClientKey();
+  assert.equal(typeof a, "string");
+  assert.ok(a.length > 8 && a.length <= 36, a);
+  assert.notEqual(a, b);
+  // No crypto.randomUUID (a page over plain http): still a key.
+  assert.ok(newClientKey({}).length > 8);
+  const sent = { ticker: "NVDA", side: "CALL", contract: "NVDA  261219C00190000", price: 3.1, qty: 2 };
+  // Fresh tap: a new key. The same request again after NO answer (status 0): the same key, so the server takes it once.
+  const first = entryClientKey(null, sent, () => "k1");
+  assert.deepEqual(first, { key: "k1", body: JSON.stringify(sent) });
+  assert.equal(entryClientKey(first, { ...sent }, () => "k2").key, "k1");
+  // Any change (another price, count or contract) is a new order with a new key.
+  assert.equal(entryClientKey(first, { ...sent, price: 3.2 }, () => "k3").key, "k3");
+});
+
+test("a 409 'Already ...' refusal is told apart from every other refusal", () => {
+  assert.equal(isAlreadyReply(409, { ok: false, error: "Already in the Ticker trader, stop it first." }), true);
+  assert.equal(isAlreadyReply(409, { ok: false, error: "Already holding AAPL Call in the Ticker trader: stop it first." }), true);
+  assert.equal(isAlreadyReply(409, { ok: false, error: "AAPL Call already has 20 orders running. Stop one first." }), false);
+  assert.equal(isAlreadyReply(200, { ok: true, error: "Already in the Ticker trader, stop it first." }), false);
+  assert.equal(isAlreadyReply(409, null), false);
+  assert.equal(isAlreadyReply(0, null), false);
+  // Review 2026-12-07: the old worker's replace answers are the restart block too, never "tap Trade again".
+  assert.equal(isAlreadyReply(409, { ok: false, error: "Cancelling your pending $1.96 buy at Webull first... Tap Trade again in a few seconds." }), true);
+  assert.equal(isAlreadyReply(409, { ok: false, error: "Your pending Entry went to Webull practice, which is not running: stop it first." }), true);
+});
+
+test("review 2026-12-07: a Trade goes to a worker not known to take many orders only after a fresh read says it may", () => {
+  const open = Date.UTC(2026, 11, 7, 15, 0);           // 10:00 ET
+  const ok = { ok: true, windowOpen: true, busy: false, pending: null };
+  // The new worker said so: no re-read.
+  assert.equal(entryNeedsCheck({ ...ok, independent: true }), false);
+  // Read failed, still reading, or the old worker: re-read first.
+  assert.equal(entryNeedsCheck({ ok: false }), true);
+  assert.equal(entryNeedsCheck(null), true);
+  assert.equal(entryNeedsCheck(ok), true);
+  // The fresh read decides.
+  assert.deepEqual(entryCheckStep({ ...ok, independent: true }, open, "NVDA", "CALL"), { go: true, text: "" });
+  assert.deepEqual(entryCheckStep(ok, open, "NVDA", "CALL"), { go: true, text: "" });
+  assert.deepEqual(entryCheckStep({ ...ok, busy: true }, open, "NVDA", "CALL"),
+    { go: false, text: secondOrderRestartText("NVDA", "CALL") });
+  assert.deepEqual(entryCheckStep({ ...ok, pending: { limit: 1.96 } }, open, "NVDA", "CALL"),
+    { go: false, text: secondOrderRestartText("NVDA", "CALL") });
+  assert.deepEqual(entryCheckStep({ ok: false }, open, "NVDA", "CALL"), { go: false, text: ENTRY_CHECK_FAILED_TEXT });
+  assert.deepEqual(entryCheckStep(null, open, "NVDA", "CALL"), { go: false, text: ENTRY_CHECK_FAILED_TEXT });
+  assert.match(ENTRY_CHECK_FAILED_TEXT, /nothing was sent/);
+});
+
+test("the replace bridge is gone: nothing in the box can cancel or replace a running order", () => {
+  for (const name of ["REPLACE_POLL_MS", "REPLACE_RETRY_MS", "REPLACE_LIMIT_MS", "REPLACE_TIMEOUT_TEXT", "entryPending",
+    "entryPendingText", "pendingLineText", "cancellingText", "cancellingWaitText", "isCancellingReply", "replaceStep",
+    "replaceFilledText", "runStopping", "readRunsDoc", "addRestartText", "isOldBusyReply", "stopTakenAfterCloseText"]) {
+    assert.equal(Object.prototype.hasOwnProperty.call(chartEntryTrade, name), false, name);
+  }
 });
 
 test("the sent line names the contract, contracts, price and where it went", () => {
@@ -245,146 +344,17 @@ test("a dragged stop's loss is worked out from its option value and clamped to 5
   }
 });
 
-// 2026-12-07 bridge: the worker running until the next PC restart is the old code (busy for a pending run).
-const waitingRun = { id: "AAPL-CALL", ticker: "AAPL", side: "CALL", status: "waiting", open: null, stopping: false,
-  chart: { limit: 0.15, qty: 2, contract: "AAPL  261207C00230000", follow: true } };
-const oldBusy = { ok: true, windowOpen: true, busy: true, busyText: "Already in the Ticker trader, stop it first." };
-
-test("pending: the new worker's read, or the old worker's busy plus a waiting run in the Ticker trader list", () => {
-  assert.equal(entryRunId("aapl", "call"), "AAPL-CALL");
-  assert.equal(entryRunId("META", "PUT"), "META-PUT");
-  assert.equal(entryRunOf({ runs: [waitingRun] }, "AAPL", "CALL"), waitingRun);
-  assert.equal(entryRunOf({ runs: [waitingRun] }, "AAPL", "PUT"), null);
-  // New worker.
-  const fresh = { ok: true, busy: false, pending: { limit: 1.96, qty: 1, contract: "AAPL  261207C00230000" } };
-  assert.deepEqual(entryPending(fresh, null, "AAPL", "CALL"),
-    { limit: 1.96, qty: 1, contract: "AAPL  261207C00230000", legacy: false, runId: "AAPL-CALL" });
-  assert.equal(entryPending({ ok: true, busy: false, pending: null }, { runs: [waitingRun] }, "AAPL", "CALL"), null);
-  // Old worker: busy, and the list shows the run only waiting.
-  assert.deepEqual(entryPending(oldBusy, { runs: [waitingRun] }, "AAPL", "CALL"),
-    { limit: 0.15, qty: 2, contract: "AAPL  261207C00230000", legacy: true, runId: "AAPL-CALL" });
-  assert.equal(pendingLineText(entryPending(oldBusy, { runs: [waitingRun] }, "AAPL", "CALL")),
-    "Replaces your pending entry at $0.15 (2).");
-  // Already stopping (a cancel on its way): still pending, Trade waits for it.
-  assert.equal(entryPending(oldBusy, { runs: [{ ...waitingRun, stopping: true }] }, "AAPL", "CALL")?.legacy, true);
-  // A Ticker-page run waiting for its pick (no chart): pending without a price.
-  const tickerPage = entryPending(oldBusy, { runs: [{ ...waitingRun, chart: null }] }, "AAPL", "CALL");
-  assert.equal(pendingLineText(tickerPage), "Replaces your pending Ticker trader buy.");
-  // Holding a trade, another side only, no list (the read failed) or a failed entry read: not pending.
-  assert.equal(entryPending(oldBusy, { runs: [{ ...waitingRun, status: "open", open: { held: 2 } }] }, "AAPL", "CALL"), null);
-  assert.equal(entryPending(oldBusy, { runs: [{ ...waitingRun, open: { held: 2 } }] }, "AAPL", "CALL"), null);
-  assert.equal(entryPending(oldBusy, { runs: [{ ...waitingRun, id: "AAPL-PUT" }] }, "AAPL", "CALL"), null);
-  assert.equal(entryPending(oldBusy, null, "AAPL", "CALL"), null);
-  assert.equal(entryPending({ ok: false }, { runs: [waitingRun] }, "AAPL", "CALL"), null);
-  assert.equal(entryPending(null, { runs: [waitingRun] }, "AAPL", "CALL"), null);
-});
-
-test("the new worker's cancelling refusal is retried; its holding refusal is not", () => {
-  const cancelling = "Cancelling your pending $0.15 buy at Webull first, so it cannot fill twice. "
-    + "Tap Trade again in a few seconds. If it fills first, it is kept and followed.";
-  assert.equal(isCancellingReply(409, { ok: false, error: cancelling }), true);
-  assert.equal(isCancellingReply(409, { ok: false, error: "Already holding AAPL Call in the Ticker trader: stop it first." }), false);
-  assert.equal(isCancellingReply(409, { ok: false, error: "Already in the Ticker trader, stop it first." }), false);
-  assert.equal(isCancellingReply(200, { ok: true, error: cancelling }), false);
-  assert.equal(isCancellingReply(409, null), false);
-  assert.equal(isCancellingReply(0, null), false);
-  assert.equal(cancellingWaitText(cancelling), "Cancelling your pending $0.15 buy at Webull first, so it cannot fill twice. "
-    + "If it fills first, it is kept and followed. Sending yours as soon as Webull confirms…");
-  assert.equal(cancellingText(0.15), "Cancelling your pending $0.15 buy…");
-  assert.equal(cancellingText(null), "Cancelling your pending buy…");
-  assert.equal(replaceFilledText(0.15, false), "Your $0.15 buy filled before it could be cancelled: you hold it now. Nothing new sent.");
-  assert.match(replaceFilledText(0.15, true), /^Your \$0\.15 buy filled before it could be cancelled: the Stop sent for it sells it\. Nothing new sent\./);
-  assert.equal(REPLACE_TIMEOUT_TEXT, "Webull has not confirmed the cancel yet. Try Trade again in a moment.");
-});
-
-test("while the old worker cancels: filled aborts, waiting or stopping waits, stopped or idle sends, 45 s times out", () => {
-  const list = (run) => ({ runs: [run] });
-  assert.equal(replaceStep(list({ ...waitingRun, status: "open", open: { held: 2 } }), "AAPL-CALL", 3000), "filled");
-  assert.equal(replaceStep(list({ ...waitingRun, open: { held: 2 }, stopping: true }), "AAPL-CALL", 3000), "filled");
-  assert.equal(replaceStep(list(waitingRun), "AAPL-CALL", 1500), "wait");
-  assert.equal(replaceStep(list({ ...waitingRun, stopping: true }), "AAPL-CALL", 1500), "wait");
-  assert.equal(replaceStep(list({ ...waitingRun, status: "stopped" }), "AAPL-CALL", 1500), "send");
-  assert.equal(replaceStep(list({ ...waitingRun, status: "idle" }), "AAPL-CALL", 1500), "send");
-  assert.equal(replaceStep({ runs: [] }, "AAPL-CALL", 1500), "send", "no run at all: nothing pending");
-  assert.equal(replaceStep(list({ ...waitingRun, stopping: true }), "AAPL-CALL", REPLACE_LIMIT_MS), "timeout");
-  assert.equal(REPLACE_LIMIT_MS, 45000);
-  // A failed list read never sends on a guess.
-  assert.equal(replaceStep(null, "AAPL-CALL", 1500), "wait");
-  assert.equal(replaceStep(null, "AAPL-CALL", REPLACE_LIMIT_MS), "timeout");
-  // Filled wins even after the time is up: never a second buy.
-  assert.equal(replaceStep(list({ ...waitingRun, status: "open", open: { held: 1 } }), "AAPL-CALL", REPLACE_LIMIT_MS), "filled");
-});
-
-// 2026-12-07 review fixes on the replace bridge.
-test("new worker: busy while Webull already bought (pending key, null) is a hold, never an old-worker pending buy", () => {
-  const holding = { ok: true, windowOpen: true, busy: true, pending: null,
-    busyText: "Already holding AAPL Call in the Ticker trader: stop it first." };
-  // The run is still "waiting" (open not set until the next follow tick): no Stop may be offered for it.
-  assert.equal(entryPending(holding, { runs: [waitingRun] }, "AAPL", "CALL"), null);
-  assert.equal(entryPending({ ...holding, busyText: "Already in the Ticker trader, stop it first." },
-    { runs: [waitingRun] }, "AAPL", "CALL"), null, "any new-worker read (pending key present) is a real hold");
-  // So the red holding text stays and Trade stays off.
-  assert.match(entryBlock(holding, Date.UTC(2026, 11, 9, 15, 0)), /^Already holding AAPL Call/);
-  // The old worker's read has no pending key: still the legacy path.
-  assert.equal(entryPending(oldBusy, { runs: [waitingRun] }, "AAPL", "CALL")?.legacy, true);
-});
-
-test("a buy that filled while its Stop was already on the way is being sold, not held", () => {
-  const filledStopping = { runs: [{ ...waitingRun, status: "open", open: { held: 2 }, stopping: true }] };
-  const filledPlain = { runs: [{ ...waitingRun, status: "open", open: { held: 2 }, stopping: false }] };
-  assert.equal(replaceStep(filledStopping, "AAPL-CALL", 0), "filled");
-  assert.equal(runStopping(filledStopping, "AAPL-CALL"), true);
-  assert.equal(runStopping(filledPlain, "AAPL-CALL"), false);
-  assert.equal(runStopping({ runs: [] }, "AAPL-CALL"), false);
-  assert.equal(runStopping(null, "AAPL-CALL"), false);
-  assert.match(replaceFilledText(0.15, runStopping(filledStopping, "AAPL-CALL")), /the Stop sent for it sells it/);
-  assert.match(replaceFilledText(0.15, runStopping(filledPlain, "AAPL-CALL")), /you hold it now/);
-});
-
-test("a Ticker trader list read that hangs counts as failed after its own time limit", async () => {
-  assert.equal(RUNS_READ_TIMEOUT_MS, 10000);
-  const hung = () => new Promise(() => {});
-  const started = Date.now();
-  assert.equal(await readRunsDoc("/x", new AbortController().signal, { fetchImpl: hung, timeoutMs: 50 }), null);
-  assert.ok(Date.now() - started < 2000, "ended by its own timer");
-  // The box's own abort still ends it at once.
-  const box = new AbortController();
-  const pendingRead = readRunsDoc("/x", box.signal, { fetchImpl: hung, timeoutMs: 60_000 });
-  box.abort();
-  assert.equal(await pendingRead, null);
-  // A fetch that honours its signal is aborted by the timer too.
-  let aborted = false;
-  const honours = (url, init) => new Promise((resolve, reject) => init.signal.addEventListener("abort", () => {
-    aborted = true; reject(new Error("aborted"));
-  }));
-  assert.equal(await readRunsDoc("/x", new AbortController().signal, { fetchImpl: honours, timeoutMs: 20 }), null);
-  assert.equal(aborted, true);
-  // A good read is the list; anything else is null.
-  const reply = (ok, body) => async () => ({ ok, json: async () => body });
-  assert.deepEqual(await readRunsDoc("/x", null, { fetchImpl: reply(true, { runs: [waitingRun] }) }), { runs: [waitingRun] });
-  assert.equal(await readRunsDoc("/x", null, { fetchImpl: reply(true, { runs: null }) }), null);
-  assert.equal(await readRunsDoc("/x", null, { fetchImpl: reply(false, { runs: [] }) }), null);
-  assert.equal(await readRunsDoc("/x", null, { fetchImpl: async () => { throw new Error("down"); } }), null);
-});
-
-test("Cancel while an Entry or Stop is on its way waits for that answer and says what happened", () => {
+// 2026-12-07 independent entries: the box sends only Entries now (never a Stop), so only the Entry's answer is read.
+test("Cancel while an Entry is on its way waits for that answer and says what happened", () => {
   assert.equal(closeStep(true, false), "wait", "first Cancel with a request on its way waits");
   assert.equal(closeStep(true, true), "close", "second Cancel closes at once");
   assert.equal(closeStep(false, false), "close", "nothing on its way: close");
   assert.match(CLOSE_WAIT_TEXT, /Cancel again to close now.$/);
   // The Entry was taken: it is shown as sent (never a silent order).
-  assert.equal(closedReplyStep("entry", 200, { ok: true }), "done");
-  assert.equal(closedReplyStep("entry", 409, { ok: false, error: "Cancelling your pending $0.15 buy" }), "close");
-  assert.equal(closedReplyStep("entry", 400, { ok: false }), "close");
-  assert.equal(closedReplyStep("entry", 0, null), "unknown");
-  // The old buy's Stop was taken: he is told it is being cancelled and nothing new went.
-  assert.equal(closedReplyStep("stop", 200, { ok: true }), "stopped");
-  assert.equal(closedReplyStep("stop", 200, null), "stopped");
-  assert.equal(closedReplyStep("stop", 200, { ok: false }), "close");
-  assert.equal(closedReplyStep("stop", 500, null), "close");
-  assert.equal(closedReplyStep("stop", 0, null), "unknown");
-  assert.equal(stopTakenAfterCloseText(0.15), "Your pending $0.15 buy is being cancelled (its Stop went before Cancel). Nothing new sent.");
-  assert.equal(stopTakenAfterCloseText(null), "Your pending buy is being cancelled (its Stop went before Cancel). Nothing new sent.");
+  assert.equal(closedReplyStep(200, { ok: true }), "done");
+  assert.equal(closedReplyStep(409, { ok: false, error: "Already in the Ticker trader, stop it first." }), "close");
+  assert.equal(closedReplyStep(400, { ok: false }), "close");
+  assert.equal(closedReplyStep(0, null), "unknown");
   assert.match(CLOSE_UNKNOWN_TEXT, /may have gone through/);
 });
 
@@ -394,15 +364,6 @@ test("Trade waits for the box's read before it can go", () => {
   assert.equal(entryTradeWaiting(null), true);
   assert.equal(entryTradeWaiting({ ok: false }), false);
   assert.equal(entryTradeWaiting({ ok: true, busy: true }), false);
-});
-
-test("the running worker's busy refusal is told apart from every other refusal", () => {
-  assert.equal(isOldBusyReply(409, { ok: false, error: "Already in the Ticker trader, stop it first." }), true);
-  assert.equal(isOldBusyReply(409, { ok: false, error: "Already holding AAPL Call in the Ticker trader: stop it first." }), false);
-  assert.equal(isOldBusyReply(409, { ok: false, error: "Cancelling your pending $0.15 buy at Webull first." }), false);
-  assert.equal(isOldBusyReply(200, { ok: true, error: "Already in the Ticker trader, stop it first." }), false);
-  assert.equal(isOldBusyReply(409, null), false);
-  assert.equal(isOldBusyReply(0, null), false);
 });
 
 // 2026-12-07 drag a target: an Entry tapped while his dragged target is set sends it (targetStock), so the new trade
@@ -423,9 +384,14 @@ test("the Entry sends his dragged target, and only that", async () => {
   assert.equal(entryTargetText(null, { ok: true }), "");
 });
 
-// 2026-12-07 ("Don't cancel it. Keep adding"): a waiting entry is never cancelled from the box. The running worker
-// cannot add to it, so Trade is off with this line until the next PC restart.
-test("a waiting entry is kept, and adding to it waits for the restart", () => {
-  assert.equal(addRestartText(0.55), "Your $0.55 entry is still waiting and is kept. Adding contracts to it starts after the next PC restart.");
-  assert.equal(addRestartText(null), "Your entry is still waiting and is kept. Adding contracts to it starts after the next PC restart.");
+
+test("review 2026-12-07: the running-orders list shows one order per line, in the info colour", async () => {
+  const { readFileSync } = await import("node:fs");
+  const box = readFileSync(new URL("./EntryTradeBox.jsx", import.meta.url), "utf8");
+  const css = readFileSync(new URL("./chartTimeMachine.css", import.meta.url), "utf8");
+  assert.match(box, /<div className="chart-entry-running" data-testid="chart-entry-running">/);
+  // Each line is its own block (inline <small>s ran together: "...$3.10Holding · ..."); the header is info blue.
+  assert.match(css, /\.chart-entry-trade \.chart-entry-running \{[^}]*display: grid;/);
+  assert.match(css, /\.chart-entry-trade \.chart-entry-running small \{[^}]*display: block;/);
+  assert.match(css, /\.chart-entry-trade \.chart-entry-running p \{[^}]*color: #9fd8ff;/);
 });

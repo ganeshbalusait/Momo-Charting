@@ -41,7 +41,7 @@ import { freshRoiPlan, readRoiCarry, roiCarryFrom, roiCarryFromPlans, roiPlanOnA
 import TradeCheck from "./TradeCheck.jsx";
 import { useCanTrade } from "./featureAccess.js";
 import {
-  MOVE_STOP_URL, MOVE_TARGET_URL, TICKER_TRADER_URL, chartRunFor, moveStopRequest, moveStopText, moveTargetRequest, moveTargetText,
+  MOVE_STOP_URL, MOVE_TARGET_URL, TICKER_TRADER_URL, chartRunsFor, moveManyNote, moveStopRequest, moveTargetRequest, sideLabel,
 } from "./tickerTrader.js";
 
 // How long the one line under the plan ("Stop moved to 189.40 in the Ticker trader + Webull practice.") stays.
@@ -297,59 +297,62 @@ export default function ChartProjectRoiCard({
   }, [seriesRef, seriesVersion, lineSet]);
   useEffect(() => () => { if (autoscaleRef) autoscaleRef.current = []; }, [autoscaleRef]);
 
-  // A stop drag moved the plan's stop: a running chart-Entry trade of this ticker and side follows it (2026-12-06).
-  // Only for an account that trades; one GET of the Ticker trader list, then one POST move-stop when a run is found.
-  // `contract`: the card's option at the release. Its option stop price goes only to a run holding that same contract
-  // (review 2026-12-06); a run on another strike or expiry gets the stock stop only.
-  const sendRunningStop = async (name, side, priced, contract) => {
-    if (!canTradeRef.current || !priced) return;
-    let run = null;
+  // The running chart-Entry orders of this ticker and side (2026-12-07 independent entries: one per Entry), from one
+  // GET of the Ticker trader list; null when the read failed.
+  const readRunningOrders = async (name, side) => {
     try {
       const res = await fetch(TICKER_TRADER_URL, { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) });
-      if (!res.ok) return;
-      run = chartRunFor(await res.json(), name, side);
+      if (!res.ok) return null;
+      return chartRunsFor(await res.json(), name, side);
     } catch {
-      return;
+      return null;
     }
-    const body = moveStopRequest(run, priced, contract);
-    if (!body) return;
-    let status = 0;
-    let reply = null;
-    try {
-      const res = await fetch(MOVE_STOP_URL, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
-      status = res.status;
-      reply = await res.json().catch(() => null);
-    } catch { /* No answer: said below. */ }
-    if (tickerRef.current === name) setStopNote({ text: moveStopText(status, reply, body.stopStock), ok: status >= 200 && status < 300 && reply?.ok !== false });
+  };
+  // The move requests of one drag, one per order, one after another (the worker takes them in turn anyway); each
+  // reply {status, body}, status 0 = no answer.
+  const postMoves = async (url, bodies) => {
+    const replies = [];
+    for (const body of bodies) {
+      let status = 0;
+      let reply = null;
+      try {
+        const res = await fetch(url, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+        status = res.status;
+        reply = await res.json().catch(() => null);
+      } catch { /* No answer: said below. */ }
+      replies.push({ status, body: reply });
+    }
+    return replies;
+  };
+
+  // A stop drag moved the plan's stop: the running chart-Entry trades of this ticker and side follow it (2026-12-06;
+  // 2026-12-07 every one of them, each with its own entryId, said in one line). Only for an account that trades; one
+  // GET of the Ticker trader list, then one POST move-stop per order found.
+  // `contract`: the card's option at the release. Its option stop price goes only to an order holding that same
+  // contract (review 2026-12-06); one on another strike or expiry gets the stock stop only.
+  const sendRunningStop = async (name, side, priced, contract) => {
+    if (!canTradeRef.current || !priced) return;
+    const runs = await readRunningOrders(name, side);
+    const bodies = (runs || []).map((run) => moveStopRequest(run, priced, contract)).filter(Boolean);
+    if (!bodies.length) return;
+    const note = moveManyNote("stop", await postMoves(MOVE_STOP_URL, bodies), bodies[0].stopStock, `${name} ${sideLabel(side)}`);
+    if (note && tickerRef.current === name) setStopNote(note);
   };
   const sendRunningStopRef = useRef(sendRunningStop);
   sendRunningStopRef.current = sendRunningStop;
 
-  // A target drag (or "↺ auto", targetStock null) moved his target: a running chart-Entry trade of this ticker and side
-  // sells everything there (2026-12-07, "Also sell at my target"). Same as the stop: one GET of the Ticker trader list,
-  // then one POST move-target when a run is found, and the reply in the one line under the plan.
+  // A target drag (or "↺ auto", targetStock null) moved his target: the running chart-Entry trades of this ticker and
+  // side sell everything there (2026-12-07, "Also sell at my target"; every order of the side, each its own request).
+  // Same as the stop: one GET of the Ticker trader list, then one POST move-target per order, and the replies in the
+  // one line under the plan.
   const sendRunningTarget = async (name, side, targetStock) => {
     if (!canTradeRef.current) return;
-    let run = null;
-    try {
-      const res = await fetch(TICKER_TRADER_URL, { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) });
-      if (!res.ok) return;
-      run = chartRunFor(await res.json(), name, side);
-    } catch {
-      return;
-    }
-    const body = moveTargetRequest(run, targetStock);
-    if (!body) return;
-    let status = 0;
-    let reply = null;
-    try {
-      const res = await fetch(MOVE_TARGET_URL, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
-      status = res.status;
-      reply = await res.json().catch(() => null);
-    } catch { /* No answer: said below. */ }
-    if (tickerRef.current === name) setStopNote({ text: moveTargetText(status, reply, body.targetStock), ok: status >= 200 && status < 300 && reply?.ok !== false });
+    const runs = await readRunningOrders(name, side);
+    const bodies = (runs || []).map((run) => moveTargetRequest(run, targetStock)).filter(Boolean);
+    if (!bodies.length) return;
+    const note = moveManyNote("target", await postMoves(MOVE_TARGET_URL, bodies), bodies[0].targetStock, `${name} ${sideLabel(side)}`);
+    if (note && tickerRef.current === name) setStopNote(note);
   };
   // The slider or a typed target replaces his dragged target (review 2026-12-07): off a running chart trade too, so it
   // never sells all at a price the card stopped showing. Read from the saved plan, so a slider's many steps send once.

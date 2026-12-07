@@ -163,6 +163,34 @@ e2eTest("desktop: dragging the Stop moves it, saves your stop, and moves a runni
     assert.equal((await stopLine(chart)).price, line.price, "a click is not a drag");
     assert.equal(moves(app).length, 2);
     assert.equal(await page.locator('[data-testid="chart-entry-trade"]').count(), 0, "the Stop is not the Entry");
+
+    // 4) 2026-12-07 independent entries: two running chart orders for AAPL Call (NVDA-CALL style slots 1 and 2). One
+    // drag moves both: one move-stop each with its own id and entryId, one after another, and one line for both.
+    const SECOND = { ...RUN, id: "AAPL-CALL-2", status: "open", open: { mode: "chart" }, chart: { entryId: "AAPL-CALL-2-1765000100", stopStock: 1 } };
+    state.runs = [RUN, SECOND];
+    state.move = (body) => ({ json: { ok: true, run: body.id === SECOND.id ? SECOND : RUN, account: {}, webull: { moved: 1, error: null } } });
+    previous = line.price;
+    await mouseDrag(page, chart, -6);
+    line = await committedStop(page, chart, previous);
+    await page.waitForFunction((sel) => /on all 2 AAPL Call orders/.test(document.querySelector(sel)?.innerText || ""), `${CARD} ${NOTE}`, { timeout: 10_000 });
+    assert.equal((await chart.locator(NOTE).innerText()).trim(),
+      `Stop moved to ${line.price.toFixed(2)} on all 2 AAPL Call orders in the Ticker trader + Webull practice.`);
+    assert.equal(moves(app).length, 4, "two move-stop requests for two orders");
+    const both = moves(app).slice(2).map((write) => JSON.parse(write.body));
+    assert.deepEqual(both.map((b) => [b.id, b.entryId, b.stopStock]),
+      [["AAPL-CALL", RUN.chart.entryId, line.price], ["AAPL-CALL-2", SECOND.chart.entryId, line.price]]);
+
+    // One of them refused: the line says how many moved and why the other did not.
+    state.move = (body) => (body.id === SECOND.id
+      ? { status: 409, json: { ok: false, error: "A newer Entry is running on AAPL Call." } }
+      : { json: { ok: true, run: RUN, account: {}, webull: { moved: 1, error: null } } });
+    previous = line.price;
+    await mouseDrag(page, chart, 6);
+    line = await committedStop(page, chart, previous);
+    await page.waitForFunction((sel) => /on 1 of 2 AAPL Call orders/.test(document.querySelector(sel)?.innerText || ""), `${CARD} ${NOTE}`, { timeout: 10_000 });
+    assert.equal((await chart.locator(NOTE).innerText()).trim(),
+      `Stop moved to ${line.price.toFixed(2)} on 1 of 2 AAPL Call orders. Not moved: A newer Entry is running on AAPL Call.`);
+    assert.equal(moves(app).length, 6);
     noPageErrors(app);
   });
 }, { timeout: 300_000 });
