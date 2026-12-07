@@ -64,10 +64,10 @@ e2eTest("Peter, next to the MOS buttons, shows the star sheet for the quality co
   await withApp({ view: VIEW, fakeReads: reads() }, async (app) => {
     const p = app.page;
     await p.getByTestId("long-term-row-AAPL").waitFor({ timeout: 90_000 });
-    // third button of the same switch, right after the two MOS buttons
+    // third button of the same switch, right after the two MOS buttons (VCP joined after it 2026-12-06)
     assert.deepEqual(
       await p.locator(".long-term-switch button").evaluateAll((els) => els.map((el) => el.innerText.trim())),
-      ["50% MOS", "30% MOS", "Peter"],
+      ["50% MOS", "30% MOS", "Peter", "VCP"],
     );
     await p.getByTestId("long-term-peter").click();
     await p.getByTestId("long-term-lynch-list").waitFor({ timeout: 20_000 });

@@ -1,24 +1,18 @@
-// VCP Daily / Weekly list and the VCP plan on the chart, end to end
-// (2026-12-05). Ganesh: "Can we build like this for VCP scanner?" ... "In
-// chart I will get the vcp entry target and exit?" ... "Go".
-// The list is a fixture (fakeReads) so nothing depends on the market; the
-// chart specs answer the chart's candles with a fixed daily tape and
-// GET /api/momx-scanner/chart-pattern with a VCP on that tape.
+// The VCP plan on the chart, end to end (2026-12-05). Ganesh: "Can we build
+// like this for VCP scanner?" ... "In chart I will get the vcp entry target
+// and exit?" ... "Go". The chart specs answer the chart's candles with a fixed
+// daily tape and GET /api/momx-scanner/chart-pattern with a VCP on that tape.
+// The VCP list itself moved to the Long Term page on 2026-12-06 ("Move it to
+// long term and use our watchlist tickers"): its specs are in
+// long-term-vcp.e2e.test.mjs.
 
 import assert from "node:assert/strict";
 
-import { PHONE, e2eTest, overflowsSideways, withApp } from "./harness.mjs";
-import { STAMP, boardReads, boardReady } from "./scanner-board-fixtures.mjs";
+import { PHONE, e2eTest, overflowsSideways } from "./harness.mjs";
 import { card, openIndicators, studyCheckbox, waitForTape, withCharts } from "./charts-core.helpers.mjs";
 import { chartAggregationBucketTime } from "../../frontend/src/chartAggregation.js";
 
-const VIEW = "MomX Scanner";
-const BLOCK = "[data-testid='momx-vcp']";
 const PATTERN = "GET /api/momx-scanner/chart-pattern";
-
-const entry = (name, count, { builtIn = true, derived = false, ...extra } = {}) => ({
-  name, count, builtAt: STAMP, warming: false, builtIn, derived, ...extra,
-});
 
 function setup(overrides = {}) {
   return {
@@ -34,150 +28,6 @@ function setup(overrides = {}) {
     ...overrides,
   };
 }
-
-function vcpLists(active, tf = "Daily", { market = true } = {}) {
-  const weekly = tf === "Weekly";
-  return {
-    active,
-    maxLists: 6,
-    lists: [
-      entry("Mag7", 10),
-      entry("Watchlist", 370),
-      entry(`VCP ${tf}`, weekly ? 1 : 2, {
-        derived: true,
-        vcp: true,
-        timeframe: tf,
-        timeframes: ["Daily", "Weekly"],
-        market: {
-          ok: market,
-          symbols: {
-            SPY: { close: 681.2, ema: 640.4, above: market, period: "2026-11" },
-            QQQ: { close: 612.9, ema: 571.3, above: market, period: "2026-11" },
-          },
-        },
-        vcpSetups: weekly ? {
-          RTX: setup({ pivot: 180.5, entry: 180.51, close: 176.2, distancePct: -2.4, baseBars: 14, exitMaLabel: "10-week", stop: 166.06, target2R: 209.4, target20: 216.6, exitMa: 170.3 }),
-        } : {
-          NVDA: setup({ status: "breakout", pivot: 160.5, entry: 160.51, close: 166.4, distancePct: 3.7, breakoutPeriod: "2026-12-03", todayVolumeRatio: 1.9, stop: 147.66, target2R: 186.2, target20: 192.6, exitMa: 151.2 }),
-          DAL: setup(),
-          WRBY: setup({ trendOk: false, status: "forming", pivot: 18.4, entry: 18.41, close: 16.9, distancePct: -8.2, stop: 16.93, target2R: 21.36, target20: 22.08, exitMa: 17.1 }),
-        },
-      }),
-    ],
-  };
-}
-
-const storage = (active) => ({ "momx.scanner.activeList": active, "momx-auto-cards-on": "0" });
-const reads = (active, tf, options) => boardReads({ lists: () => vcpLists(active, tf, options) });
-const rowTexts = async (page) => (await page.locator(`${BLOCK} [data-testid='momx-vcp-row']`).allInnerTexts())
-  .map((text) => text.replace(/\s+/g, " ").trim());
-
-e2eTest("the VCP Daily list shows the market filter, stage counts and each setup's entry, stop, targets and exit", async () => {
-  await withApp({ view: VIEW, storage: storage("VCP Daily"), fakeReads: reads("VCP Daily") }, async (app) => {
-    await boardReady(app.page);
-    const block = app.page.locator(BLOCK);
-    await block.waitFor({ timeout: 10_000 });
-    assert.equal((await block.locator("[data-testid='momx-vcp-market']").innerText()).trim(), "Market filter: GREEN");
-    const head = (await block.locator(".momx-vcp-head").innerText()).replace(/\s+/g, " ");
-    assert.match(head, /1 breakout 1 near pivot 0 forming 1 shape only/);
-    const rows = await rowTexts(app.page);
-    assert.equal(rows.length, 3);
-    assert.match(rows[0], /^NVDA Breakout Dec 3 13\.2 → 7\.1 → 4\.1/);
-    assert.match(rows[1], /^DAL Near pivot .*85\.33 pivot 85\.32 .*79\.86 .*96\.26 2R · \+20% 102\.38 close < 50-day 80\.95/);
-    assert.match(rows[2], /^WRBY Forming/);
-    // The shape-only setup sits under its own heading, below the members.
-    assert.match(await block.locator("tbody.is-shape .momx-vcp-group").innerText(), /Shape only/);
-    assert.equal(await block.locator("tbody.is-shape [data-testid='momx-vcp-row']").count(), 1);
-    assert.match(await block.locator(".momx-breakout-note").innerText(), /Minervini trend template/);
-    // The same chart dropdown as the Breakout lists: Daily / Weekly.
-    const dropdown = app.page.locator("[data-testid='momx-ema-tf']");
-    assert.equal(await dropdown.inputValue(), "Daily");
-    assert.deepEqual(await dropdown.locator("option").allInnerTexts(), ["Daily", "Weekly"]);
-    assert.equal((await app.page.locator("label[for='momx-ema-tf']").innerText()).trim(), "Chart:");
-    assert.ok(app.reads.some((read) => read.path === "/api/momx-scanner" && /list=VCP(\+|%20)Daily/.test(read.search)));
-    assert.deepEqual(app.pageErrors, []);
-  });
-});
-
-e2eTest("a RED market filter says to halve size or wait", async () => {
-  await withApp({ view: VIEW, storage: storage("VCP Daily"), fakeReads: reads("VCP Daily", "Daily", { market: false }) }, async (app) => {
-    await boardReady(app.page);
-    const badge = app.page.locator(`${BLOCK} [data-testid='momx-vcp-market']`);
-    await badge.waitFor({ timeout: 10_000 });
-    assert.equal((await badge.innerText()).trim(), "Market filter: RED");
-    assert.match(await app.page.locator(`${BLOCK} .momx-vcp-market-detail`).innerText(), /Half size, or wait/);
-    assert.deepEqual(app.pageErrors, []);
-  });
-});
-
-e2eTest("the Chart dropdown switches VCP Daily to VCP Weekly", async () => {
-  let tf = "Daily";
-  const fakeReads = boardReads({ lists: () => vcpLists(`VCP ${tf}`, tf) });
-  const fakeWrites = { "POST /api/momx-scanner/ema-timeframe": () => {
-    tf = "Weekly";
-    return { json: { ok: true, list: "VCP Weekly", previous: "VCP Daily", active: "VCP Weekly" } };
-  } };
-  await withApp({ view: VIEW, storage: storage("VCP Daily"), fakeReads, fakeWrites }, async (app) => {
-    await boardReady(app.page);
-    const dropdown = app.page.locator("[data-testid='momx-ema-tf']");
-    await dropdown.waitFor({ timeout: 10_000 });
-    await dropdown.selectOption("Weekly");
-    await app.page.waitForFunction(() => document.querySelector(".momx-listbtn-name")?.textContent.trim() === "VCP Weekly", null, { timeout: 15_000 });
-    const sent = app.writes.filter((write) => write.path === "/api/momx-scanner/ema-timeframe");
-    assert.equal(sent.length, 1);
-    assert.deepEqual(JSON.parse(sent[0].body), { vcp: true, timeframe: "Weekly" });
-    await app.page.waitForFunction(() => /RTX/.test(document.querySelector("[data-testid='momx-vcp']")?.textContent || ""), null, { timeout: 10_000 });
-    const rows = await rowTexts(app.page);
-    assert.equal(rows.length, 1);
-    assert.match(rows[0], /^RTX Near pivot .*14-wk base .*close < 10-week 170\.30/);
-    assert.match(await app.page.locator(`${BLOCK} .momx-breakout-note`).innerText(), /Weekly VCP/);
-    assert.equal(await app.page.locator(".momx-ema-tf-error").count(), 0);
-    assert.deepEqual(app.pageErrors, []);
-  });
-});
-
-e2eTest("an empty VCP list says so", async () => {
-  const lists = () => {
-    const doc = vcpLists("VCP Daily");
-    doc.lists[2] = { ...doc.lists[2], count: 0, vcpSetups: {} };
-    return doc;
-  };
-  await withApp({ view: VIEW, storage: storage("VCP Daily"), fakeReads: boardReads({ lists }) }, async (app) => {
-    await boardReady(app.page);
-    const empty = app.page.locator(`${BLOCK} [data-testid='momx-vcp-empty']`);
-    await empty.waitFor({ timeout: 10_000 });
-    assert.equal((await empty.innerText()).trim(), "No daily VCP setups on the Watchlist right now.");
-    assert.deepEqual(app.pageErrors, []);
-  });
-});
-
-e2eTest("on a phone the VCP table scrolls inside itself and the page never scrolls sideways", async () => {
-  await withApp({ view: VIEW, viewport: PHONE, storage: storage("VCP Daily"), fakeReads: reads("VCP Daily") }, async (app) => {
-    await boardReady(app.page);
-    const block = app.page.locator(BLOCK);
-    await block.waitFor({ timeout: 10_000 });
-    for (const selector of ["[data-testid='momx-vcp-market']", ".momx-vcp-scroll", ".momx-breakout-note", "[data-testid='momx-ema-tf']"]) {
-      const box = await app.page.locator(selector).first().boundingBox();
-      assert.ok(box && box.x >= 0 && box.x + box.width <= PHONE.width + 1, `${selector} at ${JSON.stringify(box)} is cut off`);
-    }
-    const ticker = await block.locator("[data-testid='momx-vcp-ticker']").first().boundingBox();
-    assert.ok(ticker && ticker.x >= 0 && ticker.x + ticker.width <= PHONE.width, "the first ticker is on screen");
-    assert.equal(await overflowsSideways(app.page), false);
-    assert.deepEqual(app.pageErrors, []);
-  });
-});
-
-e2eTest("clicking a VCP ticker opens it on the Daily chart", async () => {
-  await withApp({ view: VIEW, storage: storage("VCP Daily"), fakeReads: reads("VCP Daily") }, async (app) => {
-    await boardReady(app.page);
-    const ticker = app.page.locator(`${BLOCK} [data-testid='momx-vcp-ticker']`, { hasText: "DAL" });
-    await ticker.waitFor({ timeout: 10_000 });
-    await ticker.click();
-    await app.page.waitForFunction(() => [...document.querySelectorAll("section.oi-finder-chart-card")]
-      .some((node) => node.dataset.chartSymbol === "DAL" && node.dataset.chartTimeframe === "D"), null, { timeout: 60_000, polling: 500 });
-    assert.deepEqual(app.pageErrors, []);
-  });
-}, { timeout: 180_000 });
 
 // ---- the chart -------------------------------------------------------------
 // A fixed daily tape (no live feed needed): a 230-session rise from 50 to 100,

@@ -7,7 +7,6 @@
 //   {vcp: true, timeframe, timeframes, market, vcpSetups: {SYM: setup}}
 // and on GET /api/momx-scanner/chart-pattern?symbol=X  {vcp: {Daily, Weekly}}.
 import { chartPatternTimeframe, periodBucketTime } from "./chartPattern.js";
-import { isUsEquityHolidayDate } from "./chartFutureTime.js";
 
 export const VCP_STATUS = Object.freeze({
   "breakout-live": { label: "Breakout (live)", tone: "breakout" },
@@ -97,6 +96,10 @@ export function vcpRows(meta) {
       target2R: money(setup.target2R),
       target20: money(setup.target20),
       exit: setup.exitMa ? `close < ${setup.exitMaLabel || "50-day"} ${money(setup.exitMa)}` : "",
+      exitLabel: setup.exitMaLabel || (weekly ? "10-week" : "50-day"),
+      exitMa: money(setup.exitMa),
+      name: typeof setup.name === "string" ? setup.name.trim() : "",
+      breakoutWhen: when,
       dry: setup.volumeDry === true,
       volumeRatio: Number.isFinite(num(setup.volumeRatio)) ? `${num(setup.volumeRatio).toFixed(2)}×` : "",
       breakoutVolume: volume(setup.breakoutVolume),
@@ -114,14 +117,132 @@ export function vcpRows(meta) {
   });
 }
 
-export function vcpCounts(rows) {
+// ---------------------------------------------------------------------------
+// chips and cards (2026-12-06)
+// ---------------------------------------------------------------------------
+// Ganesh, pointing at the Rule #1 chips "BUY 2 | LEAPS 4 | LEAP SETUP 0 |
+// WAIT 19 | AVOID 305 | No data 1" and its cards: "do it like this in vcp".
+// One chip per group, in this order; the tones are the Rule #1 page's own
+// (long-term-tile / long-term-pill is-<tone>): green, blue, amber, purple,
+// red, grey.
+export const VCP_GROUP_ORDER = Object.freeze(["breakout", "near", "forming", "shape", "failed", "none"]);
+export const VCP_GROUP_INFO = Object.freeze({
+  breakout: { label: "BREAKOUT", tone: "buy", title: "Closed above the pivot on volume, trend template passes" },
+  near: { label: "NEAR PIVOT", tone: "leaps", title: "Within reach of the pivot (or testing it), trend template passes" },
+  forming: { label: "FORMING", tone: "wait", title: "The base is still tightening, trend template passes" },
+  shape: { label: "SHAPE ONLY", tone: "setup", title: "The VCP shape is there but the trend template fails: watch, don't buy" },
+  failed: { label: "FAILED", tone: "avoid", title: "Broke out, then fell back under the pivot or the stop" },
+  none: { label: "No setup", tone: "muted", title: "Watchlist tickers with no VCP setup right now" },
+});
+
+// Which chip a row belongs to. FAILED wins over everything; then a failing
+// trend template makes any other setup SHAPE ONLY.
+export function vcpGroupOf(row) {
+  if (!row) return null;
+  if (row.status === "failed") return "failed";
+  if (!row.trendOk) return "shape";
+  if (row.status === "breakout" || row.status === "breakout-live") return "breakout";
+  if (row.status === "near" || row.status === "testing") return "near";
+  if (row.status === "forming") return "forming";
+  return null;
+}
+
+// {counts: {breakout, near, forming, shape, failed, none}, groups: {key: rows},
+// sorted: every setup, breakout first ... failed last (server order kept
+// inside a group)}. "none" = Watchlist tickers without a setup, never below 0.
+export function vcpGroups(rows, watchlistCount) {
   const list = Array.isArray(rows) ? rows : [];
-  const members = list.filter((row) => row.trendOk);
+  const groups = { breakout: [], near: [], forming: [], shape: [], failed: [], none: [] };
+  list.forEach((row) => {
+    const key = vcpGroupOf(row);
+    if (key) groups[key].push(row);
+  });
+  const setups = VCP_GROUP_ORDER.reduce((sum, key) => sum + (key === "none" ? 0 : groups[key].length), 0);
+  const watchlist = Number(watchlistCount);
+  const counts = Object.fromEntries(VCP_GROUP_ORDER.map((key) => [key, groups[key].length]));
+  counts.none = Number.isFinite(watchlist) && watchlist > 0 ? Math.max(0, Math.round(watchlist) - setups) : 0;
+  const sorted = VCP_GROUP_ORDER.flatMap((key) => groups[key]);
+  return { counts, groups, sorted, setups };
+}
+
+// The cards a chip shows: null (no chip) = every setup in order.
+export function vcpFilter(grouped, group) {
+  if (!grouped) return [];
+  if (group && VCP_GROUP_INFO[group]) return grouped.groups[group] || [];
+  return grouped.sorted || [];
+}
+
+// The chip choice is kept for the visit with the chart it was made on, so a
+// Daily / Weekly switch (here or from another screen) shows every setup again.
+export function vcpActiveGroup(choice, timeframe) {
+  if (!choice || typeof choice !== "object" || !VCP_GROUP_INFO[choice.group]) return null;
+  return choice.timeframe === timeframe ? choice.group : null;
+}
+
+// Tapping a chip: the same chip again shows every setup.
+export function vcpNextChoice(current, group, timeframe) {
+  return current === group ? null : { group, timeframe };
+}
+
+// What one card says (the old table's columns, as lines).
+export function vcpCard(row, timeframe) {
+  const group = vcpGroupOf(row) || "none";
+  const info = VCP_GROUP_INFO[group];
+  const status = VCP_STATUS[row.status] || { label: "" };
+  const when = row.breakoutWhen || "";
+  let pill = info.label;
+  // Where the close sits against the pivot (the old table's Close column).
+  // Below: "2.1% away". At or above: "+0.8%". The server's testing and
+  // breakout rows always close above the pivot, so the card has to say so
+  // (review 2026-12-06: "don't drop information the table had").
+  const d = Number.isFinite(row.distanceValue) ? row.distanceValue : null;
+  const away = d != null && d < 0 ? `${Math.abs(d).toFixed(1)}% away` : "";
+  const above = d != null && d >= 0 ? `+${d.toFixed(1)}%` : "";
+  const offPivot = away || above;
+  const versusPivot = d == null ? "" : d >= 0 ? `${above} above pivot` : `${Math.abs(d).toFixed(1)}% below pivot`;
+  if (group === "breakout" || group === "failed") {
+    if (group === "breakout") pill += row.status === "breakout-live" ? " (LIVE)" : when ? ` ${when}` : "";
+    else pill += when ? ` ${when}` : "";
+    if (versusPivot) pill += ` · ${versusPivot}`;
+  } else if (group === "shape") {
+    pill += ` · ${status.label.toLowerCase()}${offPivot ? ` ${offPivot}` : ""}`;
+  } else if (row.status === "testing") {
+    pill += ` · testing${offPivot ? ` ${offPivot}` : ""}`;
+  } else if (away) {
+    pill += ` ${away}`;
+  } else if (versusPivot) {
+    pill += ` ${versusPivot}`;
+  }
+  if (row.extended) pill += " · extended";
+  const entry = [
+    row.entry ? `Entry $${row.entry}` : "",
+    row.stop ? `Stop $${row.stop}${row.stopPct ? ` (−${row.stopPct})` : ""}` : "",
+  ].filter(Boolean).join(" · ");
+  const targets = [
+    row.target2R ? `2R $${row.target2R}` : "",
+    row.target20 ? `+20% $${row.target20}` : "",
+  ].filter(Boolean).join(" · ");
+  const base = [
+    row.pivot ? `Pivot $${row.pivot}` : "",
+    row.count ? `${row.count} pullback${row.count === 1 ? "" : "s"} ${row.contractions}%` : "",
+    row.base,
+  ].filter(Boolean).join(" · ");
+  const volumeBits = [
+    row.volumeRatio ? `Volume ${row.dry ? "dry " : ""}${row.volumeRatio}` : "",
+    row.todayVolume ? `today ${row.todayVolume}` : row.breakoutVolume ? `breakout needs ${row.breakoutVolume}` : "",
+    row.rs ? `RS ${row.rs}` : "",
+  ].filter(Boolean).join(" · ");
   return {
-    breakout: members.filter((row) => row.tone === "breakout").length,
-    near: members.filter((row) => row.status === "near" || row.status === "testing").length,
-    forming: members.filter((row) => row.status === "forming").length,
-    shape: list.filter((row) => !row.trendOk).length,
+    group,
+    tone: info.tone,
+    pill,
+    tf: timeframe === "Weekly" ? "W" : "D",
+    price: row.close ? `$${row.close}` : "",
+    entry,
+    targets,
+    exit: row.exitMa ? `Exit close < ${row.exitLabel} $${row.exitMa}` : "",
+    base,
+    volume: volumeBits,
   };
 }
 
@@ -153,93 +274,78 @@ export function vcpNote(meta) {
 }
 
 // ---------------------------------------------------------------------------
-// the saved scan (scripts/vcp_snapshot.py, 2026-12-06)
+// where the list lives (2026-12-06)
 // ---------------------------------------------------------------------------
-// Ganesh, away from the PC: "Vcp should see" / "I don't see it on app". The
-// scanner worker on the PC was started before the VCP code and can only be
-// restarted from an admin prompt there, so its lists have no VCP entry. The
-// script runs the same refresh in its own process and writes the two entries,
-// in the worker's own shape, to /vcp-snapshot.json. The panel offers them as a
-// "saved scan" ONLY while the worker's lists have no VCP entry: once the
-// worker serves VCP itself, the live list is the only one shown.
+// Ganesh: "Vcp scanner move to long term next to peter" / "Move it to long
+// term and use our watchlist tickers", and asked whether it should leave the
+// MomX list picker: "Yes, move it". The scanner worker still computes it as a
+// derived list ("VCP Daily" / "VCP Weekly") on the Watchlist and serves it on
+// GET /api/momx-scanner/lists; the Long Term page shows it (VcpPanel.jsx) and
+// the MomX picker no longer offers it.
 
-export const VCP_SNAPSHOT_URL = "/vcp-snapshot.json";
+export const VCP_LISTS_URL = "/api/momx-scanner/lists";
+export const VCP_TIMEFRAME_URL = "/api/momx-scanner/ema-timeframe";
+export const VCP_TIMEFRAMES = Object.freeze(["Daily", "Weekly"]);
+export const WATCHLIST_LIST = "Watchlist";
 
-const TIMEFRAME_SET = new Set(["Daily", "Weekly"]);
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const DAY_MS = 86_400_000;
-
-// The snapshot's Daily / Weekly entries, or [] while the scanner has VCP
-// itself, or when the file is missing / not a snapshot (the preview server
-// answers a missing file with index.html).
-export function vcpSavedEntries(snapshot, lists) {
-  if (Array.isArray(lists) && lists.some(isVcpList)) return [];
-  const entries = snapshot && typeof snapshot === "object" && Array.isArray(snapshot.lists) ? snapshot.lists : [];
-  const seen = new Set();
-  return entries
-    .filter((entry) => (
-      entry && typeof entry === "object" && entry.vcp === true && typeof entry.name === "string"
-      && TIMEFRAME_SET.has(entry.timeframe) && entry.vcpSetups && typeof entry.vcpSetups === "object"
-      && !seen.has(entry.timeframe) && seen.add(entry.timeframe)
-    ))
-    .map((entry) => ({
-      ...entry,
-      saved: true,
-      timeframes: ["Daily", "Weekly"].filter((tf) => entries.some((other) => other && other.vcp === true && other.timeframe === tf)),
-      savedAt: typeof snapshot.savedAt === "string" ? snapshot.savedAt : null,
-      periods: snapshot.periods && typeof snapshot.periods === "object" ? snapshot.periods : {},
-    }));
+// "VCP Daily" / "vcp weekly" -> true (the server's list names, any case).
+export function isVcpListName(name) {
+  return /^\s*vcp\s+(daily|weekly)\s*$/i.test(String(name || ""));
 }
 
-function etParts(ms) {
-  const parts = {};
-  new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", hourCycle: "h23",
-  }).formatToParts(new Date(ms)).forEach((part) => { parts[part.type] = Number(part.value); });
-  return parts;
+// The MomX WATCHLISTS picker's lists: every list but the VCP one.
+export function pickerLists(items) {
+  const list = Array.isArray(items) ? items : [];
+  return list.filter((item) => item && !isVcpList(item) && !isVcpListName(item.name));
 }
 
-// NYSE half-days close at 1:00 PM ET: the day after Thanksgiving, and
-// December 24 / July 3 when they are trading days.
-export function closeHourET(ymd) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd || ""));
-  if (!match) return 16;
-  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
-  if (weekday === 0 || weekday === 6 || isUsEquityHolidayDate(ymd)) return 16;
-  if ((month === 12 && day === 24) || (month === 7 && day === 3)) return 13;
-  if (month === 11) {
-    const firstThursday = 1 + ((4 - new Date(Date.UTC(year, 10, 1)).getUTCDay() + 7) % 7);
-    if (day === firstThursday + 22) return 13; // Thanksgiving (4th Thursday) + 1
+// A saved MomX choice that points at a VCP list opens the Watchlist instead.
+export function storedListChoice(name) {
+  return isVcpListName(name) ? WATCHLIST_LIST : name;
+}
+
+// Which list the MomX board opens, from the picker's lists (VCP already
+// taken out): the one on screen, else the saved one, else the server's
+// active one; a VCP choice anywhere in that chain falls back to the Watchlist.
+export function chooseActiveList({ current = null, stored = null, active = null, items = [] } = {}) {
+  const list = Array.isArray(items) ? items : [];
+  const known = (name) => typeof name === "string" && list.some((item) => item && item.name === name);
+  for (const name of [current, stored, active]) {
+    if (known(name)) return name;
+    if (isVcpListName(name) && known(WATCHLIST_LIST)) return WATCHLIST_LIST;
   }
-  return 16;
+  return list.length > 0 ? list[0].name : null;
 }
 
-// The day (YYYY-MM-DD) of the last session whose close (4:00 PM ET, 1:00 PM on
-// a half-day) has passed: weekends and NYSE full-day holidays
-// (chartFutureTime.js) are skipped.
-export function lastCloseDate(nowMs) {
-  const p = etParts(nowMs);
-  let day = Date.UTC(p.year, p.month - 1, p.day);
-  const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
-  const closed = (ms) => [0, 6].includes(new Date(ms).getUTCDay()) || isUsEquityHolidayDate(iso(ms));
-  if (closed(day) || p.hour < closeHourET(iso(day))) day -= DAY_MS;
-  while (closed(day)) day -= DAY_MS;
-  return iso(day);
+// What the Long Term VCP view needs from the lists reply:
+// {meta (the VCP entry or null), timeframe, watchlistCount, asOf}.
+export function vcpFromLists(payload) {
+  const items = payload && Array.isArray(payload.lists) ? payload.lists : [];
+  const meta = items.find((item) => item && isVcpList(item)) || null;
+  const watchlist = items.find((item) => item && item.name === WATCHLIST_LIST) || null;
+  const count = Number(watchlist && watchlist.count);
+  return {
+    meta,
+    timeframe: meta && VCP_TIMEFRAMES.includes(meta.timeframe) ? meta.timeframe : null,
+    watchlistCount: Number.isFinite(count) && count > 0 ? count : null,
+    asOf: meta ? (meta.asOf || meta.builtAt || null) : null,
+  };
 }
 
-// Alpaca's free bars run about 15 minutes behind: a daily bar read before
-// 4:16 PM ET on its own day is still being filled.
-const BAR_DELAY_MS = 16 * 60_000;
-
-function dayLabel(period) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(period || ""));
-  if (!match) return "";
-  const weekday = WEEKDAYS[new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))).getUTCDay()];
-  return `${weekday} ${shortDate(period)}`;
+// The chart a VCP ticker opens on: the list's own Daily / Weekly.
+export function vcpChartTimeframe(meta) {
+  return meta && meta.timeframe === "Weekly" ? "W" : "D";
 }
 
-function savedLabel(iso) {
+export function vcpScopeLine(watchlistCount) {
+  const count = Number(watchlistCount);
+  return Number.isFinite(count) && count > 0
+    ? `Scans your Watchlist (${count} tickers)`
+    : "Scans your Watchlist";
+}
+
+// "Fri Dec 4 4:15 PM ET", or "" for a missing / bad time.
+export function vcpAsOfLabel(iso) {
   const ms = Date.parse(String(iso || ""));
   if (!Number.isFinite(ms)) return "";
   return new Intl.DateTimeFormat("en-US", {
@@ -247,29 +353,10 @@ function savedLabel(iso) {
   }).format(new Date(ms)).replace(/,/g, "") + " ET";
 }
 
-// What the saved scan is and how old: {stale, partial, short, title, detail}.
-// partial = saved while its last daily bar was still being filled (during the
-// session): it says "mid-session", not "close", and is stale once that day
-// closes. Otherwise stale = its last daily bar is older than the last close.
-export function vcpSavedStatus(entry, nowMs = Date.now()) {
-  const daily = entry && entry.periods && /^\d{4}-\d{2}-\d{2}$/.test(String(entry.periods.Daily || ""))
-    ? String(entry.periods.Daily) : "";
-  const bars = dayLabel(daily);
-  const saved = savedLabel(entry && entry.savedAt);
-  const savedMs = Date.parse(String((entry && entry.savedAt) || ""));
-  const partial = Boolean(daily) && Number.isFinite(savedMs) && daily > lastCloseDate(savedMs - BAR_DELAY_MS);
-  const last = lastCloseDate(nowMs);
-  const stale = Boolean(daily) && (daily < last || (partial && daily <= last));
-  const kind = partial ? "mid-session" : "close";
-  const when = bars ? `bars to ${bars} ${kind}` : "bar date unknown";
-  return {
-    stale,
-    partial,
-    short: `saved scan · ${bars ? `${bars.split(" ")[0]} ${kind}` : "date unknown"}${stale ? " (old)" : ""}`,
-    title: `${stale ? "Saved scan, older than the last close" : "Saved scan"} — ${when}${saved ? `, saved ${saved}` : ""}`,
-    detail: "The scanner on the PC has not loaded the VCP list yet, so this is a scan saved with the same rules. "
-      + "The live list takes its place by itself once the scanner restarts; the VCP plan on the chart comes with it.",
-  };
+// The Long Term page's view buttons (50% MOS | 30% MOS | Peter | VCP): one
+// view at a time. "mos" is the Rule #1 table.
+export function longTermViewState(choice) {
+  return { peter: choice === "peter", vcp: choice === "vcp" };
 }
 
 // ---------------------------------------------------------------------------

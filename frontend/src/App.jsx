@@ -32169,7 +32169,7 @@ function TradingWorkspace({ authUser, onLogout }) {
           <section className="long-term-view" data-testid="long-term-view">
             <LongTermPanel
               isAdmin={Boolean(authUser?.isAdmin)}
-              onChart={(symbol) => { setMobileChartSection("chart"); openChartSignalChart(symbol, "D", "long-term"); }}
+              onChart={(symbol, timeframe = "D") => { setMobileChartSection("chart"); openChartSignalChart(symbol, timeframe, "long-term"); }}
             />
           </section>
         )}

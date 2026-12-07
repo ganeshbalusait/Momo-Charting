@@ -57,6 +57,8 @@ import TechnicalCard from "./TechnicalCard.jsx";
 import { analystCard } from "./analystGauge.js";
 import { technicalCard } from "./miniEventChart.js";
 import { technicalData } from "./chatReport.js";
+import VcpPanel from "./VcpPanel.jsx";
+import { longTermViewState } from "./vcp.js";
 
 const POLL_MS = 30000;
 // A rows request that has not answered in this long is stuck, not slow (the
@@ -757,7 +759,7 @@ function LynchCard({ row, sheet, reason, open, onToggle, onChart }) {
 // that are too old; the rows request runs at once on return.
 export const LONG_TERM_SESSION = {
   data: null, acceptedAt: 0, tile: null, query: "", openSym: null, details: {}, leaps: {},
-  peter: false, peterTile: null, peterScope: null,
+  peter: false, peterTile: null, peterScope: null, vcp: false, vcpGroup: null,
 };
 
 // A chat link to one company: search for it, open its row, and clear the tile so
@@ -767,7 +769,7 @@ const longTermLinkListeners = new Set();
 export function openLongTermTicker(symbol) {
   const wanted = String(symbol || "").trim().toUpperCase();
   if (!wanted) return;
-  Object.assign(LONG_TERM_SESSION, { query: wanted, openSym: wanted, tile: null, peter: false });
+  Object.assign(LONG_TERM_SESSION, { query: wanted, openSym: wanted, tile: null, peter: false, vcp: false });
   longTermLinkListeners.forEach((listener) => listener(wanted));
 }
 
@@ -798,10 +800,22 @@ export default function LongTermPanel({ isAdmin = false, onChart = () => {} }) {
   // Peter's best when it has a company, else on Quality. Nothing here reads Warren's verdict
   // ("Peter one don't mixed with Warren", 11-20).
   const [pickedScope, setPeterScope] = useState(() => (LYNCH_SCOPES.includes(S.peterScope) ? S.peterScope : null));
+  // VCP view (2026-12-06, "Vcp scanner move to long term next to peter"): the
+  // scanner's VCP list on the Watchlist (VcpPanel.jsx) in place of the table.
+  // Kept for this visit like Peter; its Daily / Weekly is saved on the server.
+  const [vcp, setVcp] = useState(() => !!S.vcp);
+  // The VCP chip he tapped ({group, timeframe} | null = every setup), kept for
+  // the visit like the view itself; a Daily / Weekly switch clears it.
+  const [vcpGroup, setVcpGroup] = useState(() => S.vcpGroup || null);
+  const chooseView = useCallback((choice) => {
+    const next = longTermViewState(choice);
+    setPeter(next.peter);
+    setVcp(next.vcp);
+  }, []);
   // keep the session copy current (cheap: references, no copies)
   useEffect(() => {
-    Object.assign(LONG_TERM_SESSION, { data, acceptedAt, tile: prefs.tile, query, openSym, details, leaps, peter, peterTile, peterScope: pickedScope });
-  }, [data, acceptedAt, prefs.tile, query, openSym, details, leaps, peter, peterTile, pickedScope]);
+    Object.assign(LONG_TERM_SESSION, { data, acceptedAt, tile: prefs.tile, query, openSym, details, leaps, peter, peterTile, peterScope: pickedScope, vcp, vcpGroup });
+  }, [data, acceptedAt, prefs.tile, query, openSym, details, leaps, peter, peterTile, pickedScope, vcp, vcpGroup]);
   const [clock, setClock] = useState(() => Date.now());
   const wrapRef = useRef(null);
   const phone = useIsPhone();
@@ -815,12 +829,12 @@ export default function LongTermPanel({ isAdmin = false, onChart = () => {} }) {
     const onLink = (wanted) => {
       setQuery(wanted);
       setOpenSym(wanted);
-      setPeter(false);
+      chooseView("mos");
       updatePrefs({ tile: null });
     };
     longTermLinkListeners.add(onLink);
     return () => longTermLinkListeners.delete(onLink);
-  }, [updatePrefs]);
+  }, [chooseView, updatePrefs]);
 
   // Save prefs after they change (not inside the state updater, which React
   // may run twice). The first render only read them, so it is skipped.
@@ -1107,7 +1121,9 @@ export default function LongTermPanel({ isAdmin = false, onChart = () => {} }) {
   const hasRows = guarded.length > 0;
 
   let body;
-  if (!current && !failed) {
+  if (vcp) {
+    body = <VcpPanel onChart={onChart} group={vcpGroup} onGroup={setVcpGroup} />;
+  } else if (!current && !failed) {
     body = <div className="long-term-empty">Loading Long Term…</div>;
   } else if (!hasRows && refreshing) {
     body = (
@@ -1292,13 +1308,17 @@ export default function LongTermPanel({ isAdmin = false, onChart = () => {} }) {
         <div className="long-term-title">
           <h2>Long Term</h2>
           <p className="long-term-sub">
-            {peter ? "Peter Lynch screen" : <>Rule #1 / Buffett screen · {meta.scored ?? DASH} scored of {meta.universe ?? DASH}</>} · filings refreshed {formatEtStamp(meta.refreshedAt)}
-            {refreshing ? <span className="long-term-live"> · refreshing {refreshing.done ?? 0}/{refreshing.total ?? "?"}…</span> : null}
-            {meta.deferredUntil ? <span className="long-term-warn"> · Refresh deferred to {meta.deferredUntil}</span> : null}
-            {failed ? <span className="long-term-warn"> · update failed, retrying</span> : null}
-            {feedStale ? <span className="long-term-warn" data-testid="long-term-stale"> · prices stale, reconnecting…</span> : null}
+            {vcp ? "VCP screen · Minervini trend template + volatility contraction" : <>{peter ? "Peter Lynch screen" : <>Rule #1 / Buffett screen · {meta.scored ?? DASH} scored of {meta.universe ?? DASH}</>} · filings refreshed {formatEtStamp(meta.refreshedAt)}</>}
+            {!vcp && refreshing ? <span className="long-term-live"> · refreshing {refreshing.done ?? 0}/{refreshing.total ?? "?"}…</span> : null}
+            {!vcp && meta.deferredUntil ? <span className="long-term-warn"> · Refresh deferred to {meta.deferredUntil}</span> : null}
+            {!vcp && failed ? <span className="long-term-warn"> · update failed, retrying</span> : null}
+            {!vcp && feedStale ? <span className="long-term-warn" data-testid="long-term-stale"> · prices stale, reconnecting…</span> : null}
           </p>
-          {peter ? (
+          {vcp ? (
+            <p className="long-term-note" data-testid="long-term-vcp-note">
+              Watchlist stocks in an uptrend whose pullbacks keep getting smaller. Buy only a close above the pivot. A checklist, not advice.
+            </p>
+          ) : peter ? (
             <p className="long-term-note" data-testid="long-term-lynch-note">
               Only quality companies: ones that earn $20 or more a year on every $100 put into the business. A checklist, not advice.
             </p>
@@ -1313,11 +1333,11 @@ export default function LongTermPanel({ isAdmin = false, onChart = () => {} }) {
               <button
                 key={m}
                 type="button"
-                aria-pressed={!peter && mos === m}
+                aria-pressed={!peter && !vcp && mos === m}
                 data-testid={`long-term-mos-${m}`}
                 title={`${m}% margin of safety`}
                 onClick={() => {
-                  setPeter(false);
+                  chooseView("mos");
                   if (mos !== m) {
                     setOpenSym(null);
                     updatePrefs({ mos: m });
@@ -1334,14 +1354,26 @@ export default function LongTermPanel({ isAdmin = false, onChart = () => {} }) {
               title="Peter Lynch's star sheet for the quality companies"
               onClick={() => {
                 setOpenSym(null);
-                setPeter(true);
+                chooseView("peter");
               }}
             >
               Peter
             </button>
+            <button
+              type="button"
+              aria-pressed={vcp}
+              data-testid="long-term-vcp"
+              title="VCP: Watchlist stocks in a volatility contraction pattern (Minervini)"
+              onClick={() => {
+                setOpenSym(null);
+                chooseView("vcp");
+              }}
+            >
+              VCP
+            </button>
           </div>
           </WithInfo>
-          <input
+          {vcp ? null : <input
             type="search"
             className="long-term-search"
             data-testid="long-term-search"
@@ -1349,8 +1381,8 @@ export default function LongTermPanel({ isAdmin = false, onChart = () => {} }) {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             aria-label="Search tickers"
-          />
-          {isAdmin ? (
+          />}
+          {isAdmin && !vcp ? (
             <>
               <button
                 type="button"
@@ -1430,8 +1462,8 @@ export default function LongTermPanel({ isAdmin = false, onChart = () => {} }) {
           </div>
         </>
       ) : null}
-      {peter ? null : <TilesInfo />}
-      <div className="long-term-tiles" role="group" aria-label="Filter by signal" hidden={peter}>
+      {peter || vcp ? null : <TilesInfo />}
+      <div className="long-term-tiles" role="group" aria-label="Filter by signal" hidden={peter || vcp}>
         {TILES.map((t) => {
           const count = counts[t] || 0;
           const active = prefs.tile === t;
@@ -1455,10 +1487,12 @@ export default function LongTermPanel({ isAdmin = false, onChart = () => {} }) {
 
       {body}
 
-      <footer className="long-term-footer" data-testid="long-term-footer">
-        <p><span>ETFs, no company filings:</span> {etfs.length ? etfs.join(", ") : DASH}</p>
-        <p><span>No SEC filings:</span> {noFilings.length ? noFilings.join(", ") : DASH}</p>
-      </footer>
+      {vcp ? null : (
+        <footer className="long-term-footer" data-testid="long-term-footer">
+          <p><span>ETFs, no company filings:</span> {etfs.length ? etfs.join(", ") : DASH}</p>
+          <p><span>No SEC filings:</span> {noFilings.length ? noFilings.join(", ") : DASH}</p>
+        </footer>
+      )}
     </div>
   );
 }

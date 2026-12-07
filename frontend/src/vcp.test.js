@@ -4,8 +4,10 @@ import test from "node:test";
 import { chartAggregationBucketTime } from "./chartAggregation.js";
 import { chartTimeframeKey, timeframeRequest } from "./monthlyBreakout.js";
 import {
-  VCP_SNAPSHOT_URL, buildVcpOverlay, closeHourET, isVcpList, lastCloseDate, mergeOverlays, money, vcpCounts, vcpEmpty, vcpMarket,
-  vcpNote, vcpRows, vcpSavedEntries, vcpSavedStatus,
+  VCP_LISTS_URL, VCP_TIMEFRAMES, VCP_TIMEFRAME_URL, buildVcpOverlay, chooseActiveList, isVcpList, isVcpListName,
+  longTermViewState, mergeOverlays, money, pickerLists, storedListChoice, vcpAsOfLabel, vcpChartTimeframe,
+  vcpEmpty, vcpFromLists, vcpMarket, vcpNote, vcpRows, vcpScopeLine,
+  VCP_GROUP_INFO, VCP_GROUP_ORDER, vcpActiveGroup, vcpCard, vcpFilter, vcpGroupOf, vcpGroups, vcpNextChoice,
 } from "./vcp.js";
 
 const DAY = 1440;
@@ -112,18 +114,6 @@ test("the weekly list says weeks", () => {
   assert.equal(vcpEmpty({ timeframe: "Weekly" }), "No weekly VCP setups on the Watchlist right now.");
 });
 
-test("counts: members by stage; shape-only setups counted apart", () => {
-  const rows = vcpRows(meta({
-    A: setup({ status: "breakout" }),
-    B: setup({ status: "near" }),
-    C: setup({ status: "testing" }),
-    D: setup({ status: "forming" }),
-    E: setup({ status: "near", trendOk: false }),
-  }));
-  assert.deepEqual(vcpCounts(rows), { breakout: 1, near: 2, forming: 1, shape: 1 });
-  assert.deepEqual(vcpCounts(null), { breakout: 0, near: 0, forming: 0, shape: 0 });
-});
-
 test("market filter badge: green, red, or waiting", () => {
   const green = vcpMarket({ market: { ok: true, symbols: { SPY: { close: 680, ema: 640, above: true } } } });
   assert.equal(green.tone, "green");
@@ -199,177 +189,204 @@ test("mergeOverlays joins the breakout pattern and the VCP plan", () => {
 });
 
 // ---------------------------------------------------------------------------
-// the saved scan (scripts/vcp_snapshot.py, 2026-12-06)
+// the list moved to Long Term (2026-12-06, "Move it to long term and use our
+// watchlist tickers"; off the MomX picker: "Yes, move it")
 // ---------------------------------------------------------------------------
 
-// The file as the script writes it: the worker's two list entries.
-function snapshot(overrides = {}) {
-  const entry = (tf, setups) => ({
-    name: `VCP ${tf}`, count: Object.values(setups).filter((s) => s.trendOk).length, builtIn: true, derived: true,
-    vcp: true, saved: true, timeframe: tf, timeframes: ["Daily", "Weekly"], vcpSetups: setups,
-    market: { ok: false, symbols: { SPY: { close: 728.08, ema: 730.75, above: false, period: "2026-12" } } },
-  });
-  return {
-    savedAt: "2026-12-06T13:09:45+00:00",
-    periods: { Monthly: "2026-12", Weekly: "2026-11-30", Daily: "2026-12-04" },
-    watchlistCount: 370,
-    lists: [
-      entry("Daily", { DAL: setup(), WRBY: setup({ trendOk: false, status: "testing" }) }),
-      entry("Weekly", { RTX: setup({ trendOk: false, timeframe: "Weekly" }) }),
-    ],
-    ...overrides,
-  };
+const LISTS = [
+  { name: "Mag7", count: 10 },
+  { name: "Watchlist", count: 370 },
+  { name: "Monthly Bull Breakout", breakout: "up", count: 4 },
+  meta({ DAL: setup() }, { count: 1, asOf: "2026-12-04T21:15:00+00:00", builtAt: "2026-12-04T21:20:00+00:00" }),
+];
+
+test("the MomX picker never offers the VCP list, by flag or by name", () => {
+  assert.deepEqual(pickerLists(LISTS).map((item) => item.name), ["Mag7", "Watchlist", "Monthly Bull Breakout"]);
+  assert.deepEqual(pickerLists([{ name: "vcp weekly" }, { name: "VCP Daily" }, { name: "Watchlist" }]).map((i) => i.name), ["Watchlist"]);
+  assert.deepEqual(pickerLists(null), []);
+  assert.deepEqual(pickerLists([null, { name: "Mag7" }]).map((i) => i.name), ["Mag7"]);
+});
+
+test("VCP list names are recognised in any case; other lists are not", () => {
+  for (const name of ["VCP Daily", "VCP Weekly", "vcp daily", " VCP  Weekly "]) assert.equal(isVcpListName(name), true, name);
+  for (const name of ["VCP", "VCP Monthly", "My VCP Daily", "Watchlist", "", null, undefined]) assert.equal(isVcpListName(name), false, String(name));
+});
+
+test("a saved MomX choice on a VCP list opens the Watchlist", () => {
+  assert.equal(storedListChoice("VCP Daily"), "Watchlist");
+  assert.equal(storedListChoice("VCP Weekly"), "Watchlist");
+  assert.equal(storedListChoice("Mag7"), "Mag7");
+  assert.equal(storedListChoice(null), null);
+});
+
+test("the MomX board's list: on screen, saved, server active; any VCP choice falls back to the Watchlist", () => {
+  const items = pickerLists(LISTS);
+  assert.equal(chooseActiveList({ current: "Mag7", stored: "Watchlist", items }), "Mag7");
+  assert.equal(chooseActiveList({ current: null, stored: "Monthly Bull Breakout", active: "Mag7", items }), "Monthly Bull Breakout");
+  assert.equal(chooseActiveList({ current: "VCP Daily", stored: "Mag7", items }), "Watchlist");
+  assert.equal(chooseActiveList({ stored: "VCP Weekly", active: "Mag7", items }), "Watchlist");
+  assert.equal(chooseActiveList({ active: "VCP Daily", items }), "Watchlist", "the server's active VCP list too");
+  assert.equal(chooseActiveList({ stored: "Gone", active: "Mag7", items }), "Mag7");
+  assert.equal(chooseActiveList({ stored: "Gone", items }), "Mag7", "else the first list");
+  // No Watchlist on the server: the first list, never a VCP list.
+  assert.equal(chooseActiveList({ stored: "VCP Daily", items: [{ name: "Mag7" }] }), "Mag7");
+  assert.equal(chooseActiveList({ items: [] }), null);
+});
+
+test("Long Term reads the VCP entry, its chart, the Watchlist size and the as-of time from the lists reply", () => {
+  const view = vcpFromLists({ lists: LISTS });
+  assert.equal(view.meta.name, "VCP Daily");
+  assert.equal(view.timeframe, "Daily");
+  assert.equal(view.watchlistCount, 370);
+  assert.equal(view.asOf, "2026-12-04T21:15:00+00:00", "the newest bar time, not the build time");
+  const noBars = vcpFromLists({ lists: [{ ...LISTS[3], asOf: null }] });
+  assert.equal(noBars.asOf, "2026-12-04T21:20:00+00:00", "build time when there is no bar time");
+  assert.equal(noBars.watchlistCount, null);
+  const none = vcpFromLists({ lists: LISTS.slice(0, 3) });
+  assert.deepEqual(none, { meta: null, timeframe: null, watchlistCount: 370, asOf: null });
+  assert.deepEqual(vcpFromLists(null), { meta: null, timeframe: null, watchlistCount: null, asOf: null });
+  assert.equal(vcpFromLists({ lists: [meta({}, { timeframe: "Weekly" })] }).timeframe, "Weekly");
+});
+
+test("a VCP ticker opens the list's own chart; the switch posts {vcp, timeframe}", () => {
+  assert.equal(vcpChartTimeframe(meta({})), "D");
+  assert.equal(vcpChartTimeframe(meta({}, { timeframe: "Weekly" })), "W");
+  assert.equal(vcpChartTimeframe(null), "D");
+  assert.deepEqual(VCP_TIMEFRAMES, ["Daily", "Weekly"]);
+  assert.equal(VCP_LISTS_URL, "/api/momx-scanner/lists");
+  assert.equal(VCP_TIMEFRAME_URL, "/api/momx-scanner/ema-timeframe");
+  assert.deepEqual(timeframeRequest(meta({}, { timeframe: "Weekly" }), "Daily"), { vcp: true, timeframe: "Daily" });
+});
+
+test("the scope line names the Watchlist and its size", () => {
+  assert.equal(vcpScopeLine(370), "Scans your Watchlist (370 tickers)");
+  assert.equal(vcpScopeLine(null), "Scans your Watchlist");
+  assert.equal(vcpScopeLine(0), "Scans your Watchlist");
+});
+
+test("the as-of time reads in ET with the day", () => {
+  assert.equal(vcpAsOfLabel("2026-12-04T21:15:00+00:00"), "Fri Dec 4 4:15 PM ET");
+  assert.equal(vcpAsOfLabel(""), "");
+  assert.equal(vcpAsOfLabel("junk"), "");
+  assert.equal(vcpAsOfLabel(null), "");
+});
+
+test("Long Term shows one view at a time: MOS table, Peter or VCP", () => {
+  assert.deepEqual(longTermViewState("vcp"), { peter: false, vcp: true });
+  assert.deepEqual(longTermViewState("peter"), { peter: true, vcp: false });
+  assert.deepEqual(longTermViewState("mos"), { peter: false, vcp: false });
+});
+
+// ---- chips and cards ("do it like this in vcp", 2026-12-06) -----------------
+
+function stageRows() {
+  return vcpRows(meta({
+    FORM: setup({ status: "forming", distancePct: -8.2 }),
+    LIVE: setup({ status: "breakout-live", distancePct: 1.2, breakoutPeriod: "2026-12-04" }),
+    SHAPE: setup({ status: "near", trendOk: false, distancePct: -3 }),
+    DONE: setup({ status: "breakout", distancePct: 3.7, breakoutPeriod: "2026-12-03" }),
+    FAILS: setup({ status: "failed", trendOk: false, distancePct: -4.5, breakoutPeriod: "2026-11-20" }),
+    NEAR: setup({ status: "near", distancePct: -2.1 }),
+    TEST: setup({ status: "testing", distancePct: 0.4 }), // testing = closed above the pivot (momx/vcp.py)
+  }));
 }
 
-// 2026-12 is EST (UTC-5).
-const et = (iso) => Date.parse(`${iso}-05:00`);
-
-test("the saved scan is a static file next to index.html", () => {
-  assert.equal(VCP_SNAPSHOT_URL, "/vcp-snapshot.json");
+test("chips: the order and the Rule #1 tones (green, blue, amber, purple, red, grey)", () => {
+  assert.deepEqual([...VCP_GROUP_ORDER], ["breakout", "near", "forming", "shape", "failed", "none"]);
+  assert.deepEqual(VCP_GROUP_ORDER.map((key) => VCP_GROUP_INFO[key].label), ["BREAKOUT", "NEAR PIVOT", "FORMING", "SHAPE ONLY", "FAILED", "No setup"]);
+  assert.deepEqual(VCP_GROUP_ORDER.map((key) => VCP_GROUP_INFO[key].tone), ["buy", "leaps", "wait", "setup", "avoid", "muted"]);
 });
 
-test("the saved scan offers its Daily and Weekly entries while the scanner has no VCP list", () => {
-  const lists = [{ name: "Mag7" }, { name: "Watchlist" }, { name: "Monthly Bull Breakout", breakout: "up" }];
-  const entries = vcpSavedEntries(snapshot(), lists);
-  assert.deepEqual(entries.map((e) => [e.name, e.timeframe, e.count]), [["VCP Daily", "Daily", 1], ["VCP Weekly", "Weekly", 0]]);
-  for (const e of entries) {
-    assert.equal(e.saved, true);
-    assert.equal(isVcpList(e), true);
-    assert.equal(e.savedAt, "2026-12-06T13:09:45+00:00");
-    assert.equal(e.periods.Daily, "2026-12-04");
-    assert.deepEqual(e.timeframes, ["Daily", "Weekly"]);
-  }
-  // The panel's own helpers read a saved entry exactly like a live one.
-  assert.deepEqual(vcpRows(entries[0]).map((r) => [r.symbol, r.trendOk]), [["DAL", true], ["WRBY", false]]);
-  assert.equal(vcpMarket(entries[0]).title, "Market filter: RED");
+test("a row's chip: FAILED beats everything, then a failing trend template makes it SHAPE ONLY", () => {
+  const byName = Object.fromEntries(stageRows().map((row) => [row.symbol, vcpGroupOf(row)]));
+  assert.deepEqual(byName, { FORM: "forming", LIVE: "breakout", SHAPE: "shape", DONE: "breakout", FAILS: "failed", NEAR: "near", TEST: "near" });
+  assert.equal(vcpGroupOf({ status: "failed", trendOk: true }), "failed");
+  assert.equal(vcpGroupOf({ status: "breakout", trendOk: false }), "shape");
+  assert.equal(vcpGroupOf(null), null);
 });
 
-test("the saved scan is never offered once the scanner serves VCP itself", () => {
-  const lists = [{ name: "Mag7" }, { name: "VCP Daily", vcp: true, timeframe: "Daily", vcpSetups: {} }];
-  assert.deepEqual(vcpSavedEntries(snapshot(), lists), []);
+test("counts per chip, and No setup = Watchlist size minus the setups, never below 0", () => {
+  const rows = stageRows();
+  assert.deepEqual(vcpGroups(rows, 370).counts, { breakout: 2, near: 2, forming: 1, shape: 1, failed: 1, none: 363 });
+  assert.equal(vcpGroups(rows, 5).counts.none, 0, "a Watchlist smaller than the list is 0, not negative");
+  assert.equal(vcpGroups(rows, null).counts.none, 0, "unknown Watchlist size is 0");
+  assert.equal(vcpGroups(rows, 370).setups, 7);
+  assert.deepEqual(vcpGroups(null, 10).counts, { breakout: 0, near: 0, forming: 0, shape: 0, failed: 0, none: 10 });
 });
 
-test("a missing, broken or foreign file offers nothing", () => {
-  assert.deepEqual(vcpSavedEntries(null, []), []);
-  assert.deepEqual(vcpSavedEntries("<!doctype html>", []), []);
-  assert.deepEqual(vcpSavedEntries({ lists: "nope" }, []), []);
-  const junk = { lists: [null, { name: "VCP Monthly", vcp: true, timeframe: "Monthly", vcpSetups: {} },
-    { name: "VCP Daily", vcp: true, timeframe: "Daily" }, { name: 7, vcp: true, timeframe: "Daily", vcpSetups: {} }] };
-  assert.deepEqual(vcpSavedEntries(junk, []), []);
+test("every setup sorted breakout, near pivot, forming, shape only, failed; server order kept inside a chip", () => {
+  const grouped = vcpGroups(stageRows(), 370);
+  assert.deepEqual(grouped.sorted.map((row) => row.symbol), ["LIVE", "DONE", "NEAR", "TEST", "FORM", "SHAPE", "FAILS"]);
+  assert.deepEqual(vcpFilter(grouped, null).map((row) => row.symbol), grouped.sorted.map((row) => row.symbol));
+  assert.deepEqual(vcpFilter(grouped, "near").map((row) => row.symbol), ["NEAR", "TEST"]);
+  assert.deepEqual(vcpFilter(grouped, "shape").map((row) => row.symbol), ["SHAPE"]);
+  assert.deepEqual(vcpFilter(grouped, "none"), [], "No setup has no cards");
+  assert.deepEqual(vcpFilter(grouped, "bogus").length, 7, "an unknown chip shows all");
+  assert.deepEqual(vcpFilter(null, "near"), []);
 });
 
-test("a saved scan with only one chart offers only that chart, once", () => {
-  const doc = snapshot();
-  doc.lists = [doc.lists[0], { ...doc.lists[0], count: 9 }];
-  const entries = vcpSavedEntries(doc, []);
-  assert.equal(entries.length, 1);
-  assert.equal(entries[0].count, 1);
-  assert.deepEqual(entries[0].timeframes, ["Daily"]);
+test("tapping a chip filters, the same chip again shows all, and a Daily / Weekly switch resets it", () => {
+  const choice = vcpNextChoice(null, "near", "Daily");
+  assert.deepEqual(choice, { group: "near", timeframe: "Daily" });
+  assert.equal(vcpActiveGroup(choice, "Daily"), "near");
+  assert.equal(vcpNextChoice("near", "near", "Daily"), null, "tap again: all");
+  assert.deepEqual(vcpNextChoice("near", "failed", "Daily"), { group: "failed", timeframe: "Daily" });
+  assert.equal(vcpActiveGroup(choice, "Weekly"), null, "chosen on Daily, the Weekly list shows all");
+  assert.equal(vcpActiveGroup(null, "Daily"), null);
+  assert.equal(vcpActiveGroup({ group: "nope", timeframe: "Daily" }, "Daily"), null);
 });
 
-test("the last close is the last weekday 4 PM ET that has passed", () => {
-  assert.equal(lastCloseDate(et("2026-12-05T12:00:00")), "2026-12-04"); // Saturday -> Friday
-  assert.equal(lastCloseDate(et("2026-12-06T08:00:00")), "2026-12-04"); // Sunday -> Friday
-  assert.equal(lastCloseDate(et("2026-12-07T01:00:00")), "2026-12-04"); // Monday before the open
-  assert.equal(lastCloseDate(et("2026-12-07T15:59:00")), "2026-12-04"); // Monday, a minute before the close
-  assert.equal(lastCloseDate(et("2026-12-07T16:00:00")), "2026-12-07"); // Monday at the close
-  assert.equal(lastCloseDate(et("2026-12-08T09:30:00")), "2026-12-07"); // Tuesday morning
-  assert.equal(lastCloseDate(et("2026-12-06T23:30:00")), "2026-12-04"); // Sunday night (UTC is Monday)
+test("a card says what the old table said: pill, entry/stop, targets, exit, pullbacks, volume, RS", () => {
+  const rows = Object.fromEntries(stageRows().map((row) => [row.symbol, row]));
+  const near = vcpCard(rows.NEAR, "Daily");
+  assert.equal(near.tone, "leaps");
+  assert.equal(near.pill, "NEAR PIVOT 2.1% away");
+  assert.equal(near.tf, "D");
+  assert.equal(near.price, "$96.00");
+  assert.equal(near.entry, "Entry $97.90 · Stop $90.06 (−8.0%)");
+  assert.equal(near.targets, "2R $113.58 · +20% $117.48");
+  assert.equal(near.exit, "Exit close < 50-day $92.40");
+  assert.equal(near.base, "Pivot $97.89 · 3 pullbacks 14.0 → 6.1 → 4.0% · 39-day base");
+  assert.equal(near.volume, "Volume dry 0.62× · breakout needs 1.4M · RS 88");
+  assert.equal(vcpCard(rows.DONE, "Daily").pill, "BREAKOUT Dec 3 · +3.7% above pivot");
+  assert.equal(vcpCard(rows.LIVE, "Daily").pill, "BREAKOUT (LIVE) · +1.2% above pivot");
+  assert.equal(vcpCard(rows.FORM, "Daily").pill, "FORMING 8.2% away");
+  assert.equal(vcpCard(rows.SHAPE, "Daily").pill, "SHAPE ONLY · near pivot 3.0% away");
+  assert.equal(vcpCard(rows.SHAPE, "Daily").tone, "setup");
+  assert.equal(vcpCard(rows.FAILS, "Daily").pill, "FAILED Nov 20 · 4.5% below pivot");
+  assert.equal(vcpCard(rows.FAILS, "Daily").tone, "avoid");
+  assert.equal(vcpCard(rows.NEAR, "Weekly").tf, "W");
 });
 
-test("the saved scan says what it is and turns amber once older than the last close", () => {
-  const entry = vcpSavedEntries(snapshot(), [])[0];
-  const weekend = vcpSavedStatus(entry, et("2026-12-06T09:00:00"));
-  assert.equal(weekend.stale, false);
-  assert.equal(weekend.short, "saved scan · Fri close");
-  assert.equal(weekend.title, "Saved scan — bars to Fri Dec 4 close, saved Sun Dec 6 8:09 AM ET");
-  assert.match(weekend.detail, /has not loaded the VCP list yet/);
-  assert.match(weekend.detail, /takes its place by itself once the scanner restarts/);
-  // Monday during the session: Friday's close is still the last close.
-  assert.equal(vcpSavedStatus(entry, et("2026-12-07T11:00:00")).stale, false);
-  const old = vcpSavedStatus(entry, et("2026-12-07T16:30:00"));
-  assert.equal(old.stale, true);
-  assert.equal(old.short, "saved scan · Fri close (old)");
-  assert.match(old.title, /^Saved scan, older than the last close — bars to Fri Dec 4 close/);
+test("a card keeps the table's distance to the pivot: testing and breakout rows say how far ABOVE it they closed", () => {
+  const rows = Object.fromEntries(stageRows().map((row) => [row.symbol, row]));
+  // A trend-passing testing row is not dressed up as one still below the pivot.
+  assert.equal(vcpCard(rows.TEST, "Daily").pill, "NEAR PIVOT · testing +0.4%");
+  assert.notEqual(vcpCard(rows.TEST, "Daily").pill, vcpCard(rows.NEAR, "Daily").pill.replace(/ 2\.1% away$/, ""));
+  const [shapeTest, aapl, extended, flat, blank] = vcpRows(meta({
+    WRBY: setup({ status: "testing", trendOk: false, distancePct: 0.6 }),
+    AAPL: setup({ status: "testing", distancePct: 0.8 }),
+    NVDA: setup({ status: "breakout", distancePct: 6.2, extended: true, breakoutPeriod: "2026-12-03" }),
+    ZERO: setup({ status: "breakout-live", distancePct: 0 }),
+    NODIST: setup({ status: "breakout", distancePct: null, breakoutPeriod: "2026-12-03" }),
+  }));
+  assert.equal(vcpCard(shapeTest, "Daily").pill, "SHAPE ONLY · testing pivot +0.6%");
+  assert.equal(vcpCard(aapl, "Daily").pill, "NEAR PIVOT · testing +0.8%");
+  assert.equal(vcpCard(extended, "Daily").pill, "BREAKOUT Dec 3 · +6.2% above pivot · extended");
+  assert.equal(vcpCard(flat, "Daily").pill, "BREAKOUT (LIVE) · +0.0% above pivot");
+  assert.equal(vcpCard(blank, "Daily").pill, "BREAKOUT Dec 3", "no distance from the server: nothing made up");
+  assert.doesNotMatch(JSON.stringify([shapeTest, aapl, extended, flat, blank].map((row) => vcpCard(row, "Daily"))), /NaN|undefined/);
 });
 
-test("a saved scan without dates still reads cleanly", () => {
-  const status = vcpSavedStatus({ periods: {}, savedAt: null }, et("2026-12-06T09:00:00"));
-  assert.equal(status.stale, false);
-  assert.equal(status.short, "saved scan · date unknown");
-  assert.equal(status.title, "Saved scan — bar date unknown");
-});
-
-test("NYSE holidays are not closes: Christmas, New Year's Day and Good Friday are skipped", async () => {
-  const { isUsEquityHolidayDate } = await import("./chartFutureTime.js");
-  assert.equal(isUsEquityHolidayDate("2026-12-25"), true);
-  assert.equal(isUsEquityHolidayDate("2026-11-26"), true); // Thanksgiving
-  assert.equal(isUsEquityHolidayDate("2026-12-24"), false);
-  assert.equal(isUsEquityHolidayDate("not a date"), false);
-  assert.equal(lastCloseDate(et("2026-12-25T17:00:00")), "2026-12-24"); // Christmas (Friday) evening
-  assert.equal(lastCloseDate(et("2026-12-28T10:00:00")), "2026-12-24"); // the Monday after, before the close
-  assert.equal(lastCloseDate(Date.parse("2027-01-01T17:00:00-05:00")), "2026-12-31"); // New Year's Day
-  assert.equal(lastCloseDate(Date.parse("2027-03-26T18:00:00-04:00")), "2027-03-25"); // Good Friday 2027 (EDT)
-  // A scan from Christmas Eve's close is not "old" on Christmas Day.
-  const entry = vcpSavedEntries(snapshot({ periods: { Daily: "2026-12-24" }, savedAt: "2026-12-24T22:00:00+00:00" }), [])[0];
-  assert.equal(vcpSavedStatus(entry, et("2026-12-25T18:00:00")).stale, false);
-  assert.equal(vcpSavedStatus(entry, et("2026-12-28T16:30:00")).stale, true);
-});
-
-test("a scan saved during the session says mid-session, and is old once that day closes", () => {
-  // Monday 11:05 AM ET: the Monday bar is still being filled.
-  const entry = vcpSavedEntries(snapshot({ periods: { Daily: "2026-12-07" }, savedAt: "2026-12-07T16:05:00+00:00" }), [])[0];
-  const during = vcpSavedStatus(entry, et("2026-12-07T15:00:00"));
-  assert.equal(during.partial, true);
-  assert.equal(during.stale, false);
-  assert.equal(during.short, "saved scan · Mon mid-session");
-  assert.equal(during.title, "Saved scan — bars to Mon Dec 7 mid-session, saved Mon Dec 7 11:05 AM ET");
-  const after = vcpSavedStatus(entry, et("2026-12-07T16:30:00"));
-  assert.equal(after.stale, true);
-  assert.equal(after.short, "saved scan · Mon mid-session (old)");
-  // Saved at 4:10 PM ET: the free bars are ~15 minutes behind, still filling.
-  const late = vcpSavedEntries(snapshot({ periods: { Daily: "2026-12-07" }, savedAt: "2026-12-07T21:10:00+00:00" }), [])[0];
-  assert.equal(vcpSavedStatus(late, et("2026-12-07T21:00:00")).partial, true);
-  // Saved at 4:20 PM ET: that is the close.
-  const closed = vcpSavedEntries(snapshot({ periods: { Daily: "2026-12-07" }, savedAt: "2026-12-07T21:20:00+00:00" }), [])[0];
-  const status = vcpSavedStatus(closed, et("2026-12-07T21:30:00"));
-  assert.equal(status.partial, false);
-  assert.equal(status.stale, false);
-  assert.equal(status.short, "saved scan · Mon close");
-  // The weekend scan of Friday's bars is a close, not mid-session.
-  assert.equal(vcpSavedStatus(vcpSavedEntries(snapshot(), [])[0], et("2026-12-06T09:00:00")).partial, false);
-});
-
-test("a malformed bar date is treated as unknown, not compared as text", () => {
-  const entry = vcpSavedEntries(snapshot({ periods: { Daily: "Dec 4" } }), [])[0];
-  const status = vcpSavedStatus(entry, et("2026-12-09T17:00:00"));
-  assert.equal(status.stale, false);
-  assert.equal(status.short, "saved scan · date unknown");
-});
-
-test("half-days close at 1 PM: a scan saved that afternoon is the close, not mid-session", () => {
-  assert.equal(closeHourET("2026-11-27"), 13); // the day after Thanksgiving
-  assert.equal(closeHourET("2026-12-24"), 13); // Christmas Eve, a Thursday
-  assert.equal(closeHourET("2027-07-02"), 16); // July 3 2027 is a Saturday: no half-day
-  assert.equal(closeHourET("2026-07-03"), 16); // July 3 2026 is the observed July 4 holiday
-  assert.equal(closeHourET("2026-12-04"), 16);
-  assert.equal(closeHourET("junk"), 16);
-  assert.equal(lastCloseDate(et("2026-11-27T13:30:00")), "2026-11-27");
-  assert.equal(lastCloseDate(et("2026-11-27T12:30:00")), "2026-11-25"); // Thanksgiving skipped
-  // Saved at 2 PM ET on the day after Thanksgiving: the final bar.
-  const friday = vcpSavedEntries(snapshot({ periods: { Daily: "2026-11-27" }, savedAt: "2026-11-27T19:00:00+00:00" }), [])[0];
-  for (const at of ["2026-11-27T15:00:00", "2026-11-27T17:00:00", "2026-11-28T10:00:00", "2026-11-30T09:00:00"]) {
-    const status = vcpSavedStatus(friday, et(at));
-    assert.equal(status.partial, false, at);
-    assert.equal(status.stale, false, at);
-    assert.equal(status.short, "saved scan · Fri close", at);
-  }
-  assert.equal(vcpSavedStatus(friday, et("2026-11-30T16:30:00")).stale, true);
-  // Christmas Eve 2:30 PM ET: fresh through Christmas and the weekend.
-  const eve = vcpSavedEntries(snapshot({ periods: { Daily: "2026-12-24" }, savedAt: "2026-12-24T19:30:00+00:00" }), [])[0];
-  assert.equal(vcpSavedStatus(eve, et("2026-12-25T12:00:00")).stale, false);
-  assert.equal(vcpSavedStatus(eve, et("2026-12-27T12:00:00")).short, "saved scan · Thu close");
-  // Saved at 12:30 PM on a half-day: still being filled.
-  const noon = vcpSavedEntries(snapshot({ periods: { Daily: "2026-11-27" }, savedAt: "2026-11-27T17:30:00+00:00" }), [])[0];
-  assert.equal(vcpSavedStatus(noon, et("2026-11-27T12:45:00")).partial, true);
+test("a card leaves out what the data does not have, never shows $0 or NaN", () => {
+  const [row] = vcpRows(meta({ X: setup({ rs: null, volumeRatio: null, breakoutVolume: null, stopPct: null, exitMa: null, target20: null }) }));
+  const card = vcpCard(row, "Weekly");
+  assert.equal(card.entry, "Entry $97.90 · Stop $90.06");
+  assert.equal(card.targets, "2R $113.58");
+  assert.equal(card.exit, "");
+  assert.equal(card.volume, "");
+  assert.doesNotMatch(JSON.stringify(card), /NaN|\$0\b|undefined/);
+  const [named] = vcpRows(meta({ Y: setup({ name: " Delta Air Lines ", exitMaLabel: "10-week" }) }, { timeframe: "Weekly" }));
+  assert.equal(named.name, "Delta Air Lines");
+  assert.equal(vcpCard(named, "Weekly").exit, "Exit close < 10-week $92.40");
 });

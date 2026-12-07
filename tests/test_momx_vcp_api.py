@@ -161,3 +161,68 @@ def test_chart_pattern_route_sends_the_vcp_plan(tmp_path, monkeypatch, vcp_scrat
     assert plan["status"] == "near" and len(plan["contractions"]) == 3
     assert {"entry", "stop", "target2R", "target20", "exitMa", "baseStart"} <= set(plan)
     assert body["vcp"]["Weekly"] is None
+
+
+# ---- the Long Term page's VCP view (2026-12-06) ---------------------------
+# Ganesh: "Vcp scanner move to long term next to peter" / "Move it to long term
+# and use our watchlist tickers". The Long Term page reads the same lists reply
+# through the app server (api_server proxies /api/momx-scanner to the worker)
+# and switches Daily / Weekly with the same POST, without touching the MomX
+# board's own list.
+
+def _seed_watchlist_for_both():
+    """running_api() points MOMX_UNIVERSE_PATH (read by the worker, which runs
+    in this same process) at its own scratch file: seed the Watchlist there."""
+    import os
+    from pathlib import Path
+
+    path = Path(os.environ["MOMX_UNIVERSE_PATH"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"lists": {"Watchlist": list(DAILY)}}))
+
+
+def test_long_term_reads_the_watchlist_vcp_list_through_the_app_server(tmp_path, monkeypatch, vcp_scratch):
+    from api_harness import running_api
+
+    with running_worker(tmp_path, monkeypatch) as worker, running_api(worker_port=worker.port) as api:
+        _seed_watchlist_for_both()
+        ema_touch.refresh(list(DAILY))
+        status, body = api.get(LISTS)
+    assert status == 200, body
+    entries = {item["name"]: item for item in body["lists"]}
+    vcp_entry = entries["VCP Daily"]
+    # What VcpPanel.jsx reads (vcp.js vcpFromLists): the VCP entry and the Watchlist's size.
+    assert vcp_entry["vcp"] is True and vcp_entry["timeframe"] == "Daily"
+    assert list(vcp_entry["vcpSetups"]) == ["VCPX", "NEAR"]
+    assert set(vcp_entry["vcpSetups"]) <= set(DAILY), "only Watchlist tickers are scanned"
+    assert vcp_entry["market"]["ok"] is True
+    assert "asOf" in vcp_entry and "builtAt" in vcp_entry
+    assert entries["Watchlist"]["count"] == len(DAILY)
+    # What each Long Term VCP card shows (vcp.js vcpGroups / vcpCard) comes through the app server.
+    for setup in vcp_entry["vcpSetups"].values():
+        for field in ("status", "trendOk", "close", "distancePct", "pivot", "entry", "stop", "stopPct",
+                      "target2R", "target20", "exitMa", "exitMaLabel", "contractions", "baseBars",
+                      "volumeRatio", "breakoutVolume", "rs"):
+            assert field in setup, field
+        assert isinstance(setup["trendOk"], bool)
+
+
+def test_long_term_weekly_switch_goes_through_the_app_server_and_leaves_the_momx_list_alone(tmp_path, monkeypatch, vcp_scratch):
+    from api_harness import running_api
+
+    with running_worker(tmp_path, monkeypatch) as worker, running_api(worker_port=worker.port) as api:
+        _seed_watchlist_for_both()
+        ema_touch.refresh(list(DAILY))
+        worker.post("/api/momx-scanner/lists/active", {"list": "Watchlist"})
+        status, switched = api.post("/api/momx-scanner/ema-timeframe", {"vcp": True, "timeframe": "Weekly"})
+        _, body = api.get(LISTS)
+        back_status, back = api.post("/api/momx-scanner/ema-timeframe", {"vcp": True, "timeframe": "Daily"})
+        _, again = api.get(LISTS)
+    assert status == 200 and switched["ok"] is True, switched
+    assert switched["list"] == "VCP Weekly"
+    assert switched["active"] == "Watchlist", "the MomX board stays on its own list"
+    weekly = [item for item in body["lists"] if item.get("vcp")]
+    assert [(item["name"], item["timeframe"]) for item in weekly] == [("VCP Weekly", "Weekly")]
+    assert body["active"] == "Watchlist"
+    assert back_status == 200 and back["ok"] is True and back["list"] == "VCP Daily"
+    assert [item["name"] for item in again["lists"] if item.get("vcp")] == ["VCP Daily"]
