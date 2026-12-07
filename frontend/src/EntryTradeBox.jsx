@@ -7,7 +7,7 @@ import {
   CLOSE_UNKNOWN_TEXT, CLOSE_WAIT_TEXT, ENTRY_URL, MAX_QTY, REPLACE_LIMIT_MS, REPLACE_POLL_MS, REPLACE_RETRY_MS,
   REPLACE_TIMEOUT_TEXT, cancellingText, cancellingWaitText, chainMid, chainPriceNote, closeStep, closedReplyStep,
   entryBlock, entryContractLabel, entryDestination, entryDoneText, entryPending, entryRunOf, entryTradeRequest,
-  isCancellingReply, pendingLineText, readRunsDoc, replaceFilledText, replaceStep, runStopping, stopTakenAfterCloseText,
+  entryTradeWaiting, isCancellingReply, isOldBusyReply, pendingLineText, readRunsDoc, replaceFilledText, replaceStep, runStopping, stopTakenAfterCloseText,
 } from "./chartEntryTrade.js";
 import { TICKER_TRADER_URL, failureText } from "./tickerTrader.js";
 
@@ -21,6 +21,8 @@ const pause = (ms, signal) => new Promise((resolve) => {
 
 // The Ticker trader list (the same read the chart's stop drag makes); null when it failed or took over 10 s.
 const readRuns = (signal) => readRunsDoc(TICKER_TRADER_URL, signal);
+// The running worker's busy refusal when the fresh list shows a held trade (or no run): said as before.
+const BUSY_REFUSED_TEXT = "Already in the Ticker trader, stop it first.";
 import "./chartTimeMachine.css";
 
 /**
@@ -114,6 +116,8 @@ export default function EntryTradeBox({ ticker, result, plan, openedAt = 0, onCl
   const blocked = entryBlock(readOk ? (pending?.legacy ? { ...info, busy: false } : info) : null, Date.now());
   const pendingText = pending ? pendingLineText(pending) : "";
   const sending = ask.state === "busy";
+  // Still reading what is running on this ticker and side (2-4 s): Trade waits, or it would go out blind.
+  const reading = entryTradeWaiting(info);
   const held = ask.state === "held";
 
   // Cancel was pressed while this Trade's request was on its way: say what the server did with it, or close when it
@@ -134,7 +138,9 @@ export default function EntryTradeBox({ ticker, result, plan, openedAt = 0, onCl
 
   // POST the Entry. The new worker answers 409 "Cancelling your pending ..." while Webull cancels the old buy: the
   // same Entry goes again every 2 s (one at a time) until it is taken, refused another way, or 45 s pass.
-  const sendEntry = async (sent, signal, say) => {
+  // oldBusy: the running worker's "Already in the Ticker trader" is handed back ("old-busy") instead of shown, so
+  // startTrade can check whether that run only waits for its buy (2026-12-07 ABNB).
+  const sendEntry = async (sent, signal, say, oldBusy = false) => {
     for (let waited = 0; ; waited += REPLACE_RETRY_MS) {
       let status = 0;
       let out = null;
@@ -152,6 +158,7 @@ export default function EntryTradeBox({ ticker, result, plan, openedAt = 0, onCl
           webullError: typeof webull.error === "string" ? webull.error : "" });
         return;
       }
+      if (oldBusy && isOldBusyReply(status, out)) return "old-busy";
       if (!isCancellingReply(status, out)) {
         setAsk({ state: "error", text: failureText(status, out), webullError: "" });
         return;
@@ -212,7 +219,7 @@ export default function EntryTradeBox({ ticker, result, plan, openedAt = 0, onCl
   };
 
   const startTrade = async () => {
-    if (!request || blocked || sending || held || flowRef.current) return;
+    if (!request || blocked || sending || held || reading || flowRef.current) return;
     const flow = new AbortController();
     flowRef.current = flow;
     const sent = request;
@@ -221,6 +228,14 @@ export default function EntryTradeBox({ ticker, result, plan, openedAt = 0, onCl
     setAsk((current) => ({ ...current, state: "busy", text: "" }));
     try {
       if (legacy && !(await cancelPendingRun(legacy.runId, legacy.limit, flow.signal, say))) return;
+      if (await sendEntry(sent, flow.signal, say, !legacy) !== "old-busy") return;
+      // The running worker refused a run this box did not know was only waiting (the read failed or was slow): a
+      // fresh list decides. A run still waiting for its buy is replaced; anything else (held, gone) keeps the refusal.
+      const doc = await readRuns(flow.signal);
+      if (flow.signal.aborted) return;
+      const found = entryPending({ ok: true, busy: true }, doc, ticker, side);
+      if (!found) { setAsk({ state: "error", text: BUSY_REFUSED_TEXT, webullError: "" }); return; }
+      if (!(await cancelPendingRun(found.runId, found.limit, flow.signal, say))) return;
       await sendEntry(sent, flow.signal, say);
     } finally {
       if (flowRef.current === flow) flowRef.current = null;
@@ -276,8 +291,8 @@ export default function EntryTradeBox({ ticker, result, plan, openedAt = 0, onCl
     </>}
     <span>
       {ask.state === "done" ? null
-        : <button type="button" className="chart-entry-trade-go" disabled={sending || held || Boolean(blocked) || !request}
-          onClick={startTrade}>{sending ? (pending || ask.text ? "Replacing…" : "Sending...") : "Trade"}</button>}
+        : <button type="button" className="chart-entry-trade-go" disabled={sending || held || reading || Boolean(blocked) || !request}
+          onClick={startTrade}>{sending ? (pending || ask.text ? "Replacing…" : "Sending...") : reading ? "Checking…" : "Trade"}</button>}
       <button type="button" className="chart-entry-trade-close" onClick={close}>{ask.state === "done" ? "OK" : "Cancel"}</button>
     </span>
   </div>;

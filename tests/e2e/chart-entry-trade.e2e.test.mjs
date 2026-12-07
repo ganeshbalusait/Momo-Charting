@@ -273,7 +273,11 @@ function bridgeOptions(state, extra = {}) {
     ...extra,
     storage: { [PLAN_KEY]: JSON.stringify(plan) },
     fakeReads: {
-      [`GET ${ENTRY}`]: () => ({ json: state.entry }),
+      [`GET ${ENTRY}`]: async () => {
+        // entryDelayMs: the read is slow (the phone over the tunnel, 2-4 s); entryStatus: the read fails.
+        if (state.entryDelayMs) await new Promise((resolve) => setTimeout(resolve, state.entryDelayMs));
+        return state.entryStatus ? { status: state.entryStatus, json: { ok: false, error: "Bad Gateway" } } : { json: state.entry };
+      },
       [`GET ${RUNS}`]: () => {
         // After the Stop: the run stays "stopping" for one read, then settles the way the fixture says.
         if (state.run.stopping && (state.stoppingReads += 1) >= 2) {
@@ -447,4 +451,67 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       noPageErrors(app);
     });
   }, { timeout: 420_000 });
+}
+
+// 2026-12-07 ABNB ("See the error it's not fixed it yet"): Trade tapped while the box still read the Ticker trader
+// went out blind and the running worker refused it "Already in the Ticker trader, stop it first."
+for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
+  e2eTest(`${name}: Trade waits for a slow read; a busy refusal of a waiting run still replaces it`, async () => {
+    const state = { entry: OLD_BUSY, run: { ...WAITING }, settle: "stopped", stoppingReads: 0, entryReplies: [],
+      entryDelayMs: 3_000, webull: { mode: "margin", accounts: [{ account: "margin", orderId: "o3" }], error: "" } };
+    await withApp(bridgeOptions(state, viewport ? { viewport } : {}), async (app) => {
+      const { page } = app;
+      const chart = await chartCard(page, "AAPL");
+      await entryPoint(page, chart);
+      await page.clock.setFixedTime(WEDNESDAY_10AM_ET);
+
+      // Slow read: Trade says Checking… and is off until the box knows the run only waits.
+      let box = await tapEntry(page, chart);
+      let go = box.locator(".chart-entry-trade-go");
+      assert.equal((await go.innerText()).trim(), "Checking…");
+      assert.equal(await go.isDisabled(), true, "no blind Trade while reading");
+      await box.locator('[data-testid="chart-entry-pending"]').waitFor({ state: "visible", timeout: 15_000 });
+      assert.equal((await go.innerText()).trim(), "Trade");
+      assert.equal(await go.isDisabled(), false);
+      assert.equal(sends(app).length, 0);
+      await box.locator(".chart-entry-trade-close").click();
+      await box.waitFor({ state: "detached", timeout: 10_000 });
+
+      // The read fails, the running worker refuses the Entry as busy: the fresh list shows the run only waits, so
+      // the box stops it, waits and sends the Entry again. One tap, one Stop, two Entry requests.
+      state.entryDelayMs = 0;
+      state.entryStatus = 502;
+      state.entryReplies = [{ status: 409, json: { ok: false, error: "Already in the Ticker trader, stop it first." } }];
+      box = await tapEntry(page, chart);
+      go = box.locator(".chart-entry-trade-go");
+      await go.waitFor({ state: "visible" });
+      await page.waitForFunction((el) => el && !el.disabled && el.textContent.trim() === "Trade", await go.elementHandle(), { timeout: 15_000 });
+      await go.click();
+      await box.locator("p", { hasText: "sent." }).waitFor({ state: "visible", timeout: 25_000 });
+      assert.equal(posts(app, STOP).length, 1, "one Stop for the waiting run");
+      assert.equal(sends(app).length, 2, "refused once, then sent after the run stopped");
+      assert.equal(sends(app)[0].body, sends(app)[1].body);
+      assert.ok(app.writes.indexOf(posts(app, STOP)[0]) < app.writes.indexOf(sends(app)[1]), "the Stop went before the resend");
+      await box.locator(".chart-entry-trade-close").click();
+      await box.waitFor({ state: "detached", timeout: 10_000 });
+
+      // Same refusal for a HELD run: no Stop, the refusal is shown.
+      state.run = { ...WAITING, status: "open", open: { held: 2, entry: 0.15, mode: "chart" } };
+      state.entryReplies = [{ status: 409, json: { ok: false, error: "Already in the Ticker trader, stop it first." } }];
+      box = await tapEntry(page, chart);
+      go = box.locator(".chart-entry-trade-go");
+      await page.waitForFunction((el) => el && !el.disabled && el.textContent.trim() === "Trade", await go.elementHandle(), { timeout: 15_000 });
+      await go.click();
+      const problem = box.locator('[data-testid="chart-entry-problem"]');
+      await problem.waitFor({ state: "visible", timeout: 15_000 });
+      assert.match(await problem.innerText(), /Already in the Ticker trader, stop it first/);
+      assert.equal(posts(app, STOP).length, 1, "never a Stop on a held run");
+      assert.equal(sends(app).length, 3);
+      await box.locator(".chart-entry-trade-close").click();
+      await box.waitFor({ state: "detached", timeout: 10_000 });
+
+      assert.equal(await overflowsSideways(page), false);
+      noPageErrors(app);
+    });
+  }, { timeout: 300_000 });
 }

@@ -2,6 +2,15 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-07T11:51:03-05:00",
+      "heading": "Chart Entry: no more \"stop it first\" on a waiting entry",
+      "items": [
+        "The Entry box takes a few seconds to check what is running on that ticker. Trade now shows \"Checking…\" until it knows, instead of going out early and getting \"Already in the Ticker trader, stop it first.\"",
+        "If that refusal still comes back and your last entry is only waiting, the box cancels it and sends your new one, all from the same tap.",
+        "A position you already hold still says \"stop it first\", and the box never sells it."
+      ]
+    },
+    {
       "at": "2026-12-07T10:10:31-05:00",
       "heading": "Chart Entry: Trade again while your last entry is still waiting",
       "items": [

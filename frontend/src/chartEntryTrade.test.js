@@ -7,7 +7,7 @@ import {
   REPLACE_LIMIT_MS, REPLACE_TIMEOUT_TEXT, cancellingText, cancellingWaitText, entryPending, entryRunId, entryRunOf,
   isCancellingReply, pendingLineText, replaceFilledText, replaceStep,
   CLOSE_UNKNOWN_TEXT, CLOSE_WAIT_TEXT, RUNS_READ_TIMEOUT_MS, closeStep, closedReplyStep, readRunsDoc, runStopping,
-  stopTakenAfterCloseText,
+  stopTakenAfterCloseText, isOldBusyReply, entryTradeWaiting,
 } from "./chartEntryTrade.js";
 
 const boxes = { entry: { x: 10, y: 100, w: 120, h: 14 }, target: { x: 10, y: 40, w: 140, h: 14 } };
@@ -386,4 +386,21 @@ test("Cancel while an Entry or Stop is on its way waits for that answer and says
   assert.equal(stopTakenAfterCloseText(0.15), "Your pending $0.15 buy is being cancelled (its Stop went before Cancel). Nothing new sent.");
   assert.equal(stopTakenAfterCloseText(null), "Your pending buy is being cancelled (its Stop went before Cancel). Nothing new sent.");
   assert.match(CLOSE_UNKNOWN_TEXT, /may have gone through/);
+});
+
+// 2026-12-07 ABNB ("See the error it's not fixed it yet"): Trade tapped while the box still read the Ticker trader
+// went out the old way and the running worker refused it "Already in the Ticker trader, stop it first."
+test("Trade waits for the box's read before it can go", () => {
+  assert.equal(entryTradeWaiting(null), true);
+  assert.equal(entryTradeWaiting({ ok: false }), false);
+  assert.equal(entryTradeWaiting({ ok: true, busy: true }), false);
+});
+
+test("the running worker's busy refusal is told apart from every other refusal", () => {
+  assert.equal(isOldBusyReply(409, { ok: false, error: "Already in the Ticker trader, stop it first." }), true);
+  assert.equal(isOldBusyReply(409, { ok: false, error: "Already holding AAPL Call in the Ticker trader: stop it first." }), false);
+  assert.equal(isOldBusyReply(409, { ok: false, error: "Cancelling your pending $0.15 buy at Webull first." }), false);
+  assert.equal(isOldBusyReply(200, { ok: true, error: "Already in the Ticker trader, stop it first." }), false);
+  assert.equal(isOldBusyReply(409, null), false);
+  assert.equal(isOldBusyReply(0, null), false);
 });

@@ -184,6 +184,19 @@ export function entryPending(info, doc, ticker, side) {
     runId: run.id };
 }
 
+/** True while the box still reads the entry route (null): Trade waits for it (2026-12-07 ABNB: a Trade tapped in
+ *  those 2-4 s went out before the box knew the run only waited, and the running worker refused it). */
+export function entryTradeWaiting(info) {
+  return info == null;
+}
+
+/** The running worker's (old code) refusal for a run of this ticker and side: "Already in the Ticker trader, stop it
+ *  first." It says the same for a buy that only waits, so the box reads the list once and replaces a waiting buy. The
+ *  new worker's "Already holding ..." is a real hold and is never this. */
+export function isOldBusyReply(status, body) {
+  return status === 409 && typeof body?.error === "string" && body.error.startsWith("Already in the Ticker trader");
+}
+
 /** "Cancelling your pending $0.15 buy…": shown while the old buy is cancelled. */
 export function cancellingText(limit) {
   const price = positive(limit);
