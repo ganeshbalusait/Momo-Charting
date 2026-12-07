@@ -189,11 +189,16 @@ export function projectRoiOiStopWall({ side = "CALL", halfStop = 0, walls = [], 
 // Stock price where the contract is worth `stopPremium`, walking against the
 // trade from `spot`. Null when no adverse move within the stock price gets
 // there (deep ITM with no delta data).
-export function projectRoiStopStock({ side = "CALL", spot = 0, price = 0, delta = 0, gamma = 0, strike = 0, stopPremium = 0 } = {}) {
+export function projectRoiStopStock(input = {}) {
+  const raw = stopStockRaw(input);
+  return raw == null ? null : round2(raw);
+}
+
+function stopStockRaw({ side = "CALL", spot = 0, price = 0, delta = 0, gamma = 0, strike = 0, stopPremium = 0 } = {}) {
   const from = positive(spot);
   const now = positive(price);
   if (!from || !now || !(stopPremium > 0)) return null;
-  if (now <= stopPremium) return round2(from);
+  if (now <= stopPremium) return from;
   const isCall = sideOf(side) === "CALL";
   const valueAt = (adverse) => optionValueRaw({
     side, spot: from, price: now, delta, gamma, strike, target: isCall ? from - adverse : from + adverse,
@@ -206,7 +211,59 @@ export function projectRoiStopStock({ side = "CALL", spot = 0, price = 0, delta 
     if (valueAt(mid) > stopPremium) low = mid; else high = mid;
   }
   const adverse = (low + high) / 2;
-  return round2(isCall ? from - adverse : from + adverse);
+  return isCall ? from - adverse : from + adverse;
+}
+
+// His dragged stop (2026-12-06, "HOLD the SL to move above or below"): the option priced at that stock price with
+// the same model and frame as the OI stop. The loss is the real one (a tight stop shows -30%), never under 1% and
+// never over the 75% the drag clamps at. null without a model (no contract or price yet).
+function manualStopAt(model, stock, contracts = 1) {
+  const at = round2(stock);
+  if (!model || !(model.entry > 0) || !(at > 0)) return null;
+  const valueThere = optionValueRaw({
+    side: model.side, spot: model.stopFrom, price: model.base, delta: model.delta, gamma: model.gamma, strike: model.strike,
+    target: model.stopFrom + (at - model.entrySpot),
+  });
+  const loss = 1 - valueThere / model.entry;
+  const stopPct = -Math.min(Math.round(OI_STOP_MAX_LOSS * 100), Math.max(1, Math.ceil(loss * 100 - 1e-9)));
+  const stopPremium = Math.floor(model.entry * (100 + stopPct) + 1e-6) / 100;
+  return {
+    stopStock: at,
+    stopPct,
+    stopValue: Math.floor(valueThere * 100 + 1e-6) / 100,
+    stopPremium,
+    stopLoss: round2(-(model.entry - stopPremium) * 100 * Math.max(1, Number(contracts) || 1)),
+    stopWall: null,
+    stopManual: true,
+    loss,
+  };
+}
+
+// The stop a drag at `stock` would save, priced exactly as buildProjectRoi prices a saved plan.stop (the live label
+// while the finger moves). null when the result has no stop model.
+export function projectRoiStopAt(result, stock) {
+  const priced = manualStopAt(result?.stopModel, stock, result?.contracts);
+  if (!priced) return null;
+  const { loss, ...fields } = priced;
+  return fields;
+}
+
+// Where a dragged stop may go, as stock prices: the losing side of the Entry line (a cent past it) up to the 75%
+// loss point (OI_STOP_MAX_LOSS). null when there is no stop to drag.
+export function projectRoiStopDragLimits(result) {
+  if (!result?.ready || !result.stopModel || !(result.entrySpot > 0) || !(result.stopLimitStock > 0)) return null;
+  const limits = result.side === "PUT"
+    ? { min: round2(result.entrySpot + 0.01), max: result.stopLimitStock }
+    : { min: result.stopLimitStock, max: round2(result.entrySpot - 0.01) };
+  return limits.min <= limits.max ? limits : null;
+}
+
+// A dragged price kept inside the limits, in whole cents. null when there is nothing to drag.
+export function projectRoiClampStop(result, price) {
+  const limits = projectRoiStopDragLimits(result);
+  const value = Number(price);
+  if (!limits || !Number.isFinite(value)) return null;
+  return round2(Math.min(limits.max, Math.max(limits.min, value)));
 }
 
 // The OI wall / level in the trade's direction closest to the exit price.
@@ -430,7 +487,39 @@ export function buildProjectRoi({
       stopWall = oiWall;
     }
   }
-  const stopLoss = stopPremium ? round2(-(entry - stopPremium) * 100 * contracts) : null;
+  let stopLoss = stopPremium ? round2(-(entry - stopPremium) * 100 * contracts) : null;
+  const autoStopStock = stopStock;
+  const autoStopPct = stopPct;
+  // His dragged stop (plan.stop, 2026-12-06): same model and frame as the OI stop; the drag stays between the Entry
+  // line and the 75% loss point. A saved stop outside that (the Entry line moved past it) falls back to the auto stop.
+  const stopModel = row && entry > 0 && halfStop != null
+    ? { side, stopFrom, base: entryTyped ? entry : livePrice, delta, gamma, strike, entry, entrySpot }
+    : null;
+  let stopLimitStock = null;
+  if (stopModel) {
+    const limitRaw = stopStockRaw({ side, spot: stopFrom, price: stopModel.base, delta, gamma, strike, stopPremium: entry * (1 - OI_STOP_MAX_LOSS) });
+    if (limitRaw == null) stopLimitStock = isCall ? 0.01 : round2(entrySpot * 2);
+    else {
+      const shifted = entrySpot + (limitRaw - stopFrom);
+      // Whole cents on the safe side of the 75% point.
+      stopLimitStock = isCall ? Math.max(0.01, Math.ceil(shifted * 100 - 1e-6) / 100) : Math.floor(shifted * 100 + 1e-6) / 100;
+    }
+  }
+  const wantedStop = positive(plan?.stop);
+  let stopManual = false;
+  let stopInvalid = false;
+  if (wantedStop && stopModel) {
+    const at = round2(wantedStop);
+    const losingSide = isCall ? at < round2(entrySpot) : at > round2(entrySpot);
+    const withinLimit = stopLimitStock > 0 && (isCall ? at >= stopLimitStock - 1e-9 : at <= stopLimitStock + 1e-9);
+    const priced = losingSide && withinLimit ? manualStopAt(stopModel, at, contracts) : null;
+    if (priced) {
+      ({ stopStock, stopPct, stopValue, stopPremium, stopLoss, stopWall } = priced);
+      stopManual = true;
+    } else {
+      stopInvalid = true;
+    }
+  }
 
   return {
     ready,
@@ -479,6 +568,15 @@ export function buildProjectRoi({
     stopPct,
     stopWall,
     stopValue,
+    // His dragged stop (plan.stop): in use, or saved but no longer valid (the auto stop is shown instead).
+    stopManual,
+    stopInvalid,
+    // The auto (-50% / OI) stop, for the card's "↺ auto" hint.
+    autoStopStock,
+    autoStopPct,
+    // The 75% loss point the drag clamps at, and what prices a drag (projectRoiStopAt).
+    stopLimitStock,
+    stopModel,
   };
 }
 
@@ -489,6 +587,8 @@ export function buildProjectRoi({
 // Appended to the Entry box when the option quotes belong to another stock
 // price (see projectRoiQuoteSpot).
 export const STALE_NOTE = "  ⚠ quotes old";
+// The words on a stop he dragged (line, card, odds).
+export const PROJECT_ROI_YOUR_STOP = "your stop";
 
 export function projectRoiOppositeSide(side) {
   return sideOf(side) === "CALL" ? "PUT" : "CALL";
@@ -502,6 +602,7 @@ export function projectRoiOtherPlan(plan = {}) {
     strike: other.strike ?? null,
     entry: other.entry ?? null,
     target: other.target ?? null,
+    stop: other.stop ?? null,
     other: undefined,
   };
 }
@@ -516,7 +617,9 @@ export function projectRoiSwapSide(plan = {}, side = "CALL") {
     strike: other.strike ?? null,
     entry: other.entry ?? null,
     target: other.target ?? null,
-    other: { strike: plan?.strike ?? null, entry: plan?.entry ?? null, target: plan?.target ?? null },
+    // Each side keeps its own dragged stop: a call stop under the price never becomes a put stop.
+    stop: other.stop ?? null,
+    other: { strike: plan?.strike ?? null, entry: plan?.entry ?? null, target: plan?.target ?? null, stop: plan?.stop ?? null },
   };
 }
 
@@ -546,8 +649,9 @@ export function projectRoiStopPctText(result) {
   return `−${Math.abs(Number(result?.stopPct) || 50)}%`;
 }
 
-// "  0.5 under 720.00 OI" (call) / "  0.5 over 650.00 OI" (put), "" for the -50% stop.
+// "  0.5 under 720.00 OI" (call) / "  0.5 over 650.00 OI" (put), "" for the -50% stop, "  your stop" for his dragged one.
 export function projectRoiStopWallText(result) {
+  if (result?.stopManual) return `  ${PROJECT_ROI_YOUR_STOP}`;
   const wall = result?.stopWall;
   if (!wall?.price) return "";
   return `  ${OI_STOP_OFFSET} ${result.side === "PUT" ? "over" : "under"} ${wall.price.toFixed(2)} OI`;

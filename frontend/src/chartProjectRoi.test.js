@@ -13,6 +13,9 @@ import {
   projectRoiFirstLiveExpiry,
   projectRoiOptionValue,
   projectRoiStopStock,
+  projectRoiStopAt,
+  projectRoiStopDragLimits,
+  projectRoiClampStop,
   readProjectRoiPlans,
   writeProjectRoiPlans,
   formatPercent,
@@ -190,12 +193,12 @@ test("both sides: switching Call <-> Put keeps each side's strike, fill and targ
   const put = projectRoiSwapSide(plan, "PUT");
   assert.equal(put.side, "PUT");
   assert.deepEqual([put.strike, put.entry, put.target], [null, null, null], "the put side starts on live values");
-  assert.deepEqual(put.other, { strike: 210, entry: 0.9, target: 207 });
+  assert.deepEqual(put.other, { strike: 210, entry: 0.9, target: 207, stop: null });
   assert.equal(put.contracts, 2);
   assert.equal(put.both, true);
   const back = projectRoiSwapSide({ ...put, strike: 195, entry: 1.5 }, "CALL");
   assert.deepEqual([back.side, back.strike, back.entry, back.target], ["CALL", 210, 0.9, 207]);
-  assert.deepEqual(back.other, { strike: 195, entry: 1.5, target: null });
+  assert.deepEqual(back.other, { strike: 195, entry: 1.5, target: null, stop: null });
   assert.equal(projectRoiSwapSide(plan, "CALL"), plan, "same side is a no-op");
   const other = projectRoiOtherPlan(back);
   assert.deepEqual([other.side, other.strike, other.entry], ["PUT", 195, 1.5]);
@@ -488,4 +491,106 @@ test("OI stop: with a live entry over the mark, the robot's option stop is not a
 // 2026-12-06 2nd review: the -50% stop has no OI value to carry.
 test("OI stop: the -50% stop carries no stopValue", () => {
   assert.equal(halfStopOf("CALL").stopValue, null);
+});
+
+// 2026-12-06 drag the Stop (Ganesh: "HOLD the SL to move above or below"): plan.stop is his stock stop. It is priced
+// with the same option model and frame as the OI stop, may be tighter than -50%, never past the 75% loss point, and
+// always on the losing side of the Entry line; a saved stop that is no longer valid falls back to the auto stop.
+const manualOf = (side, stop, extra = {}) => buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls: [], defaultExpiry: DAY1, plan: { side, entry: 1.2, entrySpot: SPOT, stop, ...extra } });
+
+test("drag stop: a call stop tighter than -50% is priced with the option model and labelled your stop", () => {
+  const half = halfStopOf("CALL");
+  const stop = Math.round((half.stopStock + 0.4) * 100) / 100;
+  const result = manualOf("CALL", stop, { strike: half.strike });
+  assert.equal(result.stopManual, true);
+  assert.equal(result.stopInvalid, false);
+  assert.equal(result.stopStock, stop);
+  assert.equal(result.stopWall, null);
+  assert.equal(result.autoStopStock, half.stopStock);
+  assert.equal(result.autoStopPct, -50);
+  const value = projectRoiOptionValue({ side: "CALL", spot: SPOT, price: 1.2, delta: 0.45, gamma: 0.04, strike: half.strike, target: stop });
+  assert.ok(Math.abs(result.stopValue - value) <= 0.011, `value ${result.stopValue} vs ${value}`);
+  assert.equal(result.stopPct, -Math.max(1, Math.ceil((1 - result.stopValue / 1.2) * 100 - 1e-9)) , "the real loss");
+  assert.ok(result.stopPct > -50 && result.stopPct < 0, `tight stop ${result.stopPct}%`);
+  assert.equal(result.stopPremium, Math.floor(1.2 * (100 + result.stopPct) + 1e-6) / 100);
+  assert.equal(result.stopLoss, Math.round(-(1.2 - result.stopPremium) * 100 * 100) / 100);
+  const line = projectRoiChartLines(result).find((item) => item.key === "stop");
+  assert.equal(line.price, stop);
+  assert.equal(line.title, `Stop ${stop.toFixed(2)}  −${-result.stopPct}%  ${half.strike}C $${result.stopPremium.toFixed(2)}  your stop`);
+});
+
+test("drag stop: a put stop above the Entry line mirrors, and a wider stop up to -75% is kept", () => {
+  const half = halfStopOf("PUT");
+  const limits = projectRoiStopDragLimits(half);
+  assert.ok(limits.min > SPOT && limits.min <= Math.round((SPOT + 0.01) * 100) / 100 + 1e-9, `min ${limits.min}`);
+  assert.ok(limits.max > half.stopStock, `75% point ${limits.max} past the -50% stop ${half.stopStock}`);
+  const wide = Math.round(((half.stopStock + limits.max) / 2) * 100) / 100;
+  const result = manualOf("PUT", wide, { strike: half.strike });
+  assert.equal(result.stopManual, true);
+  assert.equal(result.stopStock, wide);
+  assert.ok(result.stopPct < -50 && result.stopPct >= -75, `loss ${result.stopPct}`);
+  const atLimit = manualOf("PUT", limits.max, { strike: half.strike });
+  assert.equal(atLimit.stopManual, true, "the 75% point itself is allowed");
+  assert.ok(atLimit.stopPct >= -75, `${atLimit.stopPct}`);
+});
+
+test("drag stop: the drag limits are the losing side of the Entry line up to the 75% loss point", () => {
+  const half = halfStopOf("CALL");
+  const limits = projectRoiStopDragLimits(half);
+  assert.equal(limits.max, Math.round((SPOT - 0.01) * 100) / 100);
+  assert.ok(limits.min < half.stopStock && limits.min > 0, `75% point ${limits.min}`);
+  const atMin = manualOf("CALL", limits.min, { strike: half.strike });
+  assert.equal(atMin.stopManual, true);
+  assert.ok(atMin.stopPct >= -75 && atMin.stopPct <= -74, `${atMin.stopPct}`);
+  assert.equal(projectRoiClampStop(half, limits.min - 3), limits.min);
+  assert.equal(projectRoiClampStop(half, SPOT + 3), limits.max);
+  assert.equal(projectRoiClampStop(half, 198.456), 198.46);
+  assert.equal(projectRoiStopDragLimits(null), null);
+  assert.equal(projectRoiStopDragLimits(buildProjectRoi({ now: NOW, rows: [], spot: SPOT })), null);
+});
+
+test("drag stop: a saved stop on the wrong side of the Entry line, or past 75%, falls back to the auto stop", () => {
+  const half = halfStopOf("CALL");
+  const limits = projectRoiStopDragLimits(half);
+  for (const stop of [SPOT + 1, SPOT, Math.round((limits.min - 0.5) * 100) / 100]) {
+    const result = manualOf("CALL", stop, { strike: half.strike });
+    assert.equal(result.stopInvalid, true, `${stop}`);
+    assert.equal(result.stopManual, false);
+    assert.equal(result.stopStock, half.stopStock);
+    assert.equal(result.stopPct, -50);
+    assert.doesNotMatch(projectRoiChartLines(result).find((item) => item.key === "stop").title, /your stop/);
+  }
+  const put = manualOf("PUT", SPOT - 1);
+  assert.equal(put.stopInvalid, true);
+  assert.equal(put.stopManual, false);
+});
+
+test("drag stop: null or no stop is the auto stop, and projectRoiStopAt prices a drag the same way", () => {
+  const half = halfStopOf("CALL");
+  for (const stop of [null, undefined, 0, ""]) {
+    const result = manualOf("CALL", stop, { strike: half.strike });
+    assert.equal(result.stopManual, false);
+    assert.equal(result.stopInvalid, false);
+    assert.equal(result.stopStock, half.stopStock);
+  }
+  const at = Math.round((half.stopStock - 0.7) * 100) / 100;
+  const saved = manualOf("CALL", at, { strike: half.strike });
+  const live = projectRoiStopAt(half, at);
+  for (const key of ["stopStock", "stopPct", "stopValue", "stopPremium", "stopLoss", "stopManual"]) {
+    assert.equal(live[key], saved[key], key);
+  }
+  assert.equal(live.stopWall, null);
+  assert.equal(projectRoiStopAt(null, at), null);
+});
+
+test("drag stop: switching Call <-> Put keeps each side's own stop", () => {
+  const plan = { side: "CALL", strike: 210, entry: 0.9, target: 207, stop: 198.5 };
+  const put = projectRoiSwapSide(plan, "PUT");
+  assert.equal(put.stop, null, "a call stop never becomes a put stop");
+  assert.equal(put.other.stop, 198.5);
+  const back = projectRoiSwapSide({ ...put, stop: 203.2 }, "CALL");
+  assert.equal(back.stop, 198.5);
+  assert.equal(back.other.stop, 203.2);
+  assert.equal(projectRoiOtherPlan(back).stop, 203.2);
+  assert.equal(projectRoiOtherPlan(plan).stop, null);
 });

@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import logging
+import math
 import os
 import re
 import sys
@@ -939,6 +940,47 @@ class WebullPaper:
         wanted = str(entry_id)
         return self._stop_where(lambda leg: leg["entryId"] == wanted)
 
+    def move_stop(self, entry_id: Any, stop_stock: Any, stop_value: Any = None) -> int:
+        """He dragged the chart's Stop line (2026-12-06): every live leg of THAT entry (not an older one of the run)
+        takes the new stock stop, and its option stop follows the option's value there (stop_value, may be None)
+        against the leg's own price paid, or its limit before a fill. A leg already selling (Stop / sell-off) or
+        trailing after +100% keeps its stop. The stop lives in the app: nothing is sent to Webull. Returns how many
+        legs moved."""
+        wanted = str(entry_id or "")
+        stop = _num(stop_stock)
+        if not wanted or stop is None or stop <= 0:
+            return 0
+        stop = round(stop, 2)
+        value = _num(stop_value)
+        now = self._clock().astimezone(ET)
+        with self._lock:
+            moved = 0
+            for leg in self._legs:
+                if (leg["entryId"] != wanted or not _active(leg) or leg.get("sellAll") or leg.get("stopAsked")
+                        or (leg.get("exit") or {}).get("phase") == "runner"):
+                    continue
+                leg["stopStock"] = stop
+                paid = _num(leg.get("paid"))
+                price = paid or _num(leg.get("limit"))
+                kept = None
+                if value is not None and value >= 0 and price:
+                    loss = min(75, max(50, math.ceil((1 - value / price) * 100 - 1e-9)))
+                    bid = _num(leg.get("lastBid"))
+                    # Review 2026-12-06: a move never sells. On a filled leg, an option stop at or over its own last
+                    # bid would sell on the next checks: the old option stop stays and only the stock stop moves.
+                    if (paid and bid is not None and bid > 0
+                            and runner_exit.option_stop_price(paid, loss) >= bid - 1e-9):
+                        kept = f"Option stop kept at ${_option_stop(leg, paid):.2f}: the bid ${bid:.2f} is already under the new one."
+                    else:
+                        leg["stopLossPct"] = loss
+                self._event(leg, f"Stop moved to {stop:.2f} in the app.", now)
+                if kept:
+                    self._event(leg, kept, now)
+                moved += 1
+            if moved:
+                self._save()
+            return moved
+
     def has_entry(self, entry_id: Any) -> bool:
         wanted = str(entry_id or "")
         with self._lock:
@@ -974,6 +1016,8 @@ class WebullPaper:
                     # nothing sold or closed (a guessed close undone included): no P&L yet
                     "pl": leg["pl"] if (leg.get("sold") or leg.get("outside")) else (0.0 if leg["paid"] else leg["pl"]),
                     "lastBid": leg.get("lastBid"), "bidAt": leg.get("bidAt"),
+                    # the exit rule's phase: "runner" once +100% put the trail in charge (a stop move is refused)
+                    "phase": (leg.get("exit") or {}).get("phase"),
                     "final": _active(leg) or not _watched(leg, self._clock().astimezone(ET))}
 
     def _review_inputs(self, account: str, rng: str, today: str) -> tuple[list, int, str]:

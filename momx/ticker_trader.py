@@ -374,6 +374,16 @@ def chart_option_stop(paid: float, chart: Mapping | None) -> float | None:
     return runner_exit.option_stop_price(round(paid, 2), int(pct))
 
 
+def stop_loss_from_value(value: float | None, paid: Any) -> int | None:
+    """A moved stop's option-stop loss (2026-12-06 drag the Stop line): the option's model value at the new stock stop
+    against the price paid (or the limit before a fill), rounded up and held to 50..75 (the range both backends take);
+    the chart's entryStopLossPct rule. None when there is no value or no price."""
+    price = _pos(paid)
+    if value is None or not price:
+        return None
+    return min(75, max(50, math.ceil((1 - float(value) / price) * 100 - 1e-9)))
+
+
 def clean_stop_stock(value: Any) -> float | None:
     """The chart's stock stop, or None (then only the option stop and the trail can sell)."""
     if value is None:
@@ -666,6 +676,95 @@ class TickerTrader:
             run = self._runs.get(str(run_id or ""))
             chart = run.get("chart") if run else None
             return dict(chart) if isinstance(chart, Mapping) else None
+
+    def stock_now(self, ticker: Any) -> float | None:
+        """A fresh stock price for a stop move, read OUTSIDE the lock (as the chart Entry box's GET reads its quote),
+        or None: no reply, a broken reply, or a quote that is not today's live one."""
+        name = str(ticker or "").strip().upper()
+        if not name:
+            return None
+        try:
+            doc = self._quotes_fetch([name])
+        except Exception:  # noqa: BLE001 - no price: the move is refused, nothing else happens
+            return None
+        quotes = doc.get("quotes") if isinstance(doc, Mapping) else None
+        quote = quotes.get(name) if isinstance(quotes, Mapping) else None
+        if not isinstance(quote, Mapping) or not _stock_fresh(quote, self._clock()):
+            return None
+        price = _stock_price(quote)
+        return round(price, 2) if price else None
+
+    def move_stop(self, run_id: Any, entry_id: Any, stop_stock: Any, stop_value: Any, stock_now: Any) -> dict:
+        """He dragged the chart's Stop line (2026-12-06): a running chart Entry (waiting or open) takes the new stock
+        stop, and its option stop follows the option's value there (stop_value, may be None). `stock_now` is a fresh
+        stock price read outside the lock; a stop the stock is already through is refused, never sold from here."""
+        stop = _pos(stop_stock)
+        if stop is None or round(stop, 2) <= 0:
+            raise TraderError(400, "The new stop is not a price.")
+        stop = round(stop, 2)
+        value = None
+        if stop_value is not None and stop_value != "":
+            value = _num(stop_value)
+            if value is None or value < 0:
+                raise TraderError(400, "The stop's option value is not a price.")
+        with self._lock:
+            key = str(run_id or "")
+            run = self._runs.get(key)
+            ticker, _, side = key.rpartition("-")
+            what = f"{ticker} {side.title()}" if ticker and side in ("CALL", "PUT") else "that ticker"
+            chart = run.get("chart") if run else None
+            trade = run.get("open") if run else None
+            if (not isinstance(chart, dict) or run.get("status") not in ("waiting", "open")
+                    or (trade and trade.get("mode") != "chart")):
+                raise TraderError(404, f"No running chart trade for {what}.")
+            ticker, side = run["ticker"], run["side"]
+            if str(entry_id or "") != str((trade or chart).get("entryId") or ""):
+                raise TraderError(409, f"A newer Entry is running on {what}: reload the chart and move the stop again.")
+            if run.get("stopping"):
+                raise TraderError(409, "This trade is stopping: its stop can no longer move.")
+            bid = None
+            if trade:
+                phase = (trade.get("exit") or {}).get("phase") if isinstance(trade.get("exit"), Mapping) else None
+                bid = _num(trade.get("bid"))
+                if trade.get("follow") and self._follow_fetch is not None:
+                    state = self._fetch_follow(trade.get("entryId"), trade.get("follow"))
+                    phase = (state or {}).get("phase") or phase
+                    leg_bid = _num((state or {}).get("lastBid"))
+                    bid = leg_bid if leg_bid is not None and leg_bid > 0 else bid   # the leg's own bid enforces
+                if phase == "runner":
+                    raise TraderError(409, "The +100% trail is in charge now; the stop no longer applies.")
+            price = _pos(stock_now)
+            if not price:
+                raise TraderError(409, f"No live {ticker} price to check the stop against.")
+            if (stop >= price) if side == "CALL" else (stop <= price):
+                where = "under" if side == "CALL" else "over"
+                raise TraderError(409, f"{ticker} is at {price:.2f}, {where} that stop: it would sell at once. "
+                                       "Use Stop to sell now.")
+            stamp = self._clock().replace(microsecond=0).isoformat()
+            if trade:
+                was = _num(trade.get("stopStock"))
+                trade.update(stopStock=stop, stopKind="moved")
+                trade.setdefault("stopMoves", []).append({"at": stamp, "from": was, "to": stop})
+                trade.setdefault("events", []).append({"at": stamp, "text": f"Stop moved to {stop:.2f} by you."})
+                loss = stop_loss_from_value(value, trade.get("entry"))
+                new = runner_exit.option_stop_price(float(trade["entry"]), loss) if loss is not None else None
+                if new is not None and bid is not None and bid > 0 and new >= bid - 1e-9:
+                    # Review 2026-12-06: a move never sells. An option stop at or over the bid would sell on the next
+                    # checks, so the old one stays (only the stock stop moves) and the chart keeps the old loss.
+                    old = option_stop(trade)
+                    trade["events"].append({"at": stamp, "text": f"Option stop kept at ${(old or 0):.2f}: the bid "
+                                                                 f"${bid:.2f} is already under the new one."})
+                elif new is not None:
+                    trade["stopOption"] = new
+                    chart["stopLossPct"] = loss      # the follower's recompute (_follow) reads the chart's loss
+                chart["stopStock"] = stop            # never trade["stopLossPct"]: that is the loss a stop sale took
+            else:
+                loss = stop_loss_from_value(value, chart.get("limit"))
+                chart["stopStock"] = stop
+                if loss is not None:
+                    chart["stopLossPct"] = loss
+            self._save()
+            return self._public(run)
 
     def _arm(self, run: dict, now: datetime, stamp: str) -> None:
         run.pop("chart", None)          # Trade again (or a Ticker-page start) is a normal run, never a chart one

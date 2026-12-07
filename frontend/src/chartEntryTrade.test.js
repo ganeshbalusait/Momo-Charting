@@ -199,3 +199,21 @@ test("the OI stop's loss is worked out against the price the robot pays", () => 
   assert.equal(lossAt("4.00"), 75);      // never over 75
   assert.equal(entryTradeRequest("nvda", plan, { ...nvda, stopPct: -50 }, { price: "2.20", qty: "1" }).stopLossPct, 50);
 });
+
+// 2026-12-06 drag the Stop: his own stop carries the option's value there, like the OI stop. The request works the
+// loss out from it against the price sent, always 50 to 75 (the backends refuse anything else): a stop tighter than
+// -50% sends 50 (the stock stop sells first; the option stop is only a backstop).
+test("a dragged stop's loss is worked out from its option value and clamped to 50-75", () => {
+  const mine = (stopPct, stopValue) => ({ ...nvda, stopPct, stopValue, stopWall: null, stopManual: true });
+  const lossAt = (result, price) => entryTradeRequest("nvda", plan, result, { price, qty: "1" }).stopLossPct;
+  assert.equal(lossAt(mine(-30, 1.4), "2.00"), 50, "tight stop: 30% sends the 50 backstop");
+  assert.equal(lossAt(mine(-62, 0.76), "2.00"), 62);
+  assert.equal(lossAt(mine(-62, 0.76), "2.10"), 64);
+  assert.equal(lossAt(mine(-75, 0.5), "2.40"), 75, "never over 75");
+  assert.equal(lossAt(mine(-12, null), "2.00"), 50, "no value: the stop's own loss, clamped");
+  assert.equal(lossAt(mine(-90, null), "2.00"), 75);
+  for (const pct of [-1, -20, -49, -50, -51, -74, -75, -80, -99]) {
+    const sent = lossAt({ ...nvda, stopPct: pct, stopManual: true }, "2.00");
+    assert.ok(sent >= 50 && sent <= 75, `${pct} sent ${sent}`);
+  }
+});

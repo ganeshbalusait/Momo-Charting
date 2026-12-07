@@ -89,12 +89,15 @@ export function entryTradeRequest(ticker, plan, result, form) {
 
 // The OI stop's loss against the price the robot pays (the chart worked it out against its own entry): the option's
 // value at the stop over that price, rounded up, 50 to 75, so the option stop is never above that value. The -50%
-// stop sends 50; no stock stop sends null.
+// stop sends 50; no stock stop sends null. His dragged stop (2026-12-06) carries its option value too; one tighter than
+// -50% sends 50 (the stock stop sells first, the option stop is only a backstop). Never outside 50..75: the Ticker
+// trader and the Webull practice refuse anything else.
 function entryStopLossPct(result, price) {
   if (!positive(result.stopStock) || !(Number(result.stopPct) < 0)) return null;
+  const clamp = (pct) => Math.min(75, Math.max(50, pct));
   const value = positive(result.stopValue);
-  if (!result.stopWall || !value || !price) return Math.abs(Math.round(Number(result.stopPct)));
-  return Math.min(75, Math.max(50, Math.ceil((1 - value / price) * 100 - 1e-9)));
+  if (!value || !price) return clamp(Math.abs(Math.round(Number(result.stopPct))));
+  return clamp(Math.ceil((1 - value / price) * 100 - 1e-9));
 }
 
 export function entryTradeQuestion(request) {

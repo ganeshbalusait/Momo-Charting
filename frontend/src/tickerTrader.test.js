@@ -394,3 +394,73 @@ test("the option stop's loss reads back the percent its cents were set from", as
   assert.equal(optionStopPct({ entry: 1.37, stopOption: 0.54 }), 60);
   assert.equal(optionStopPct({ entry: 1.37, stopOption: 0.68 }), 50);
 });
+
+// 2026-12-06 drag the chart's Stop: a running chart trade's stop follows it (POST move-stop). The ladder says where
+// it was moved from; the chart finds the run, builds the request and says what happened in one line.
+test("a stop he moved from the chart says moved from where it was", () => {
+  const moved = { ...OPEN, entry: 1.1, stopOption: 0.44, stopKind: "moved", stopStock: 157.2, stopStart: 156.1, hits: [],
+    stopMoves: [{ at: "2026-12-07T10:00:00-05:00", from: 156.1, to: 156.8 }, { at: "2026-12-07T10:05:00-05:00", from: 156.8, to: 157.2 }] };
+  const row = ladder(moved)[4];
+  assert.equal(row.value, "157.20");
+  assert.equal(row.note, "moved from 156.80 · or the option's bid at $0.44 (down 60%)");
+  assert.equal(ladder({ ...moved, stopMoves: [] })[4].note, "moved from 156.10 · or the option's bid at $0.44 (down 60%)");
+});
+
+test("the chart finds the running chart trade of its ticker and side, and builds the move-stop request", async () => {
+  const { MOVE_STOP_URL, chartRunFor, moveStopRequest } = await import("./tickerTrader.js");
+  assert.equal(MOVE_STOP_URL, "/api/momx-scanner/ticker-trader/move-stop");
+  const waiting = { id: "AAPL-CALL", ticker: "AAPL", side: "CALL", status: "waiting", chart: { entryId: "AAPL-CALL-1765", contract: "AAPL  261218C00190000" } };
+  const open = { id: "AAPL-PUT", ticker: "AAPL", side: "PUT", status: "open", open: { mode: "chart" }, chart: { entryId: "AAPL-PUT-9" } };
+  const page = { id: "NVDA-CALL", ticker: "NVDA", side: "CALL", status: "open", open: { mode: "plan" } };
+  const done = { id: "TSLA-CALL", ticker: "TSLA", side: "CALL", status: "stopped", chart: { entryId: "TSLA-CALL-1" } };
+  const doc = { runs: [waiting, open, page, done] };
+  assert.equal(chartRunFor(doc, "aapl", "CALL"), waiting);
+  assert.equal(chartRunFor(doc, "AAPL", "put"), open);
+  assert.equal(chartRunFor(doc, "NVDA", "CALL"), null, "a Ticker-page run is not a chart trade");
+  assert.equal(chartRunFor(doc, "TSLA", "CALL"), null, "a stopped run has no stop to move");
+  assert.equal(chartRunFor({ runs: [{ ...waiting, stopping: true }] }, "AAPL", "CALL"), null);
+  assert.equal(chartRunFor(null, "AAPL", "CALL"), null);
+  assert.deepEqual(moveStopRequest(waiting, { stopStock: 189.404, stopValue: 0.52 }, "AAPL  261218C00190000"),
+    { id: "AAPL-CALL", entryId: "AAPL-CALL-1765", stopStock: 189.4, stopValue: 0.52 });
+  assert.deepEqual(moveStopRequest(open, { stopStock: 201.5, stopValue: null }),
+    { id: "AAPL-PUT", entryId: "AAPL-PUT-9", stopStock: 201.5, stopValue: null });
+  assert.equal(moveStopRequest(null, { stopStock: 189.4 }), null);
+  assert.equal(moveStopRequest(waiting, { stopStock: 0 }), null);
+  assert.equal(moveStopRequest({ ...waiting, chart: {} }, { stopStock: 189.4 }), null);
+});
+
+test("the chart's one line after a stop move: where it moved, or why not", async () => {
+  const { moveStopText, MOVE_STOP_RESTART } = await import("./tickerTrader.js");
+  assert.equal(moveStopText(200, { ok: true, webull: { moved: 2, error: null } }, 189.4), "Stop moved to 189.40 in the Ticker trader + Webull practice.");
+  assert.equal(moveStopText(200, { ok: true, webull: { moved: 0, error: null } }, 189.4), "Stop moved to 189.40 in the Ticker trader.");
+  assert.equal(moveStopText(200, { ok: true }, 189.4), "Stop moved to 189.40 in the Ticker trader.");
+  assert.equal(moveStopText(200, { ok: true, webull: { moved: 0, error: "Webull practice is busy." } }, 189.4),
+    "Stop moved to 189.40 in the Ticker trader. Webull practice: Webull practice is busy.");
+  assert.equal(MOVE_STOP_RESTART, "Moving a running stop needs the next PC restart.");
+  assert.equal(moveStopText(404, { error: "unknown Ticker trader action" }, 189.4), MOVE_STOP_RESTART);
+  assert.equal(moveStopText(404, { ok: false, error: "No running chart trade for AAPL Call." }, 189.4), "No running chart trade for AAPL Call.");
+  assert.equal(moveStopText(409, { ok: false, error: "AAPL is at 181.90, under that stop: it would sell at once. Use Stop to sell now." }, 189.4),
+    "AAPL is at 181.90, under that stop: it would sell at once. Use Stop to sell now.");
+  assert.equal(moveStopText(0, null, 189.4), "The Ticker trader did not answer; the stop there was not moved.");
+  assert.equal(moveStopText(403, { error: "admin only" }, 189.4), "Only the owner can use the Ticker trader.");
+});
+
+// Review 2026-12-06: the option stop price (stopValue) is priced for the card's contract; it goes to the running trade
+// only when that trade holds the same contract. Otherwise only the stock stop moves.
+test("move-stop sends the option stop only for the running trade's own contract", async () => {
+  const { moveStopRequest, chartRunContract } = await import("./tickerTrader.js");
+  const waiting = { id: "AAPL-CALL", status: "waiting", chart: { entryId: "AAPL-CALL-1", contract: "AAPL  261218C00200000" } };
+  const open = { id: "AAPL-CALL", status: "open", open: { mode: "chart", contract: "AAPL  261218C00205000" }, chart: { entryId: "AAPL-CALL-1", contract: "AAPL  261218C00200000" } };
+  assert.equal(chartRunContract(waiting), "AAPL  261218C00200000");
+  assert.equal(chartRunContract(open), "AAPL  261218C00205000", "the open trade's contract wins");
+  assert.equal(chartRunContract(null), "");
+  const priced = { stopStock: 189.4, stopValue: 0.52 };
+  assert.deepEqual(moveStopRequest(waiting, priced, "AAPL  261218C00200000"),
+    { id: "AAPL-CALL", entryId: "AAPL-CALL-1", stopStock: 189.4, stopValue: 0.52 });
+  assert.equal(moveStopRequest(waiting, priced, "AAPL  261218C00210000").stopValue, null, "another contract: stock stop only");
+  assert.equal(moveStopRequest(open, priced, "AAPL  261218C00200000").stopValue, null, "the open trade bought a different strike");
+  assert.equal(moveStopRequest(open, priced, "AAPL  261218C00205000").stopValue, 0.52);
+  assert.equal(moveStopRequest(waiting, priced).stopValue, null, "no card contract: stock stop only");
+  assert.equal(moveStopRequest({ ...waiting, chart: { entryId: "AAPL-CALL-1" } }, priced, "AAPL  261218C00200000").stopValue, null, "no run contract");
+  assert.equal(moveStopRequest(waiting, priced, "AAPL  261218C00210000").stopStock, 189.4);
+});

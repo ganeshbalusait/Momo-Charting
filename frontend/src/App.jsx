@@ -274,6 +274,7 @@ import { buildHighOiContractList, expectedMoveFromExpiries, formatCompactVolume,
 import { OI_SIDE_NOTE, oiSideCell } from "./oiSideEstimate";
 import { buildRoiAutofill, roiAutoTargets, roiEntryPrice, roiStopLevel } from "./roiCalcAutofill";
 import ChartProjectRoiCard, { ChartProjectRoiToolbar } from "./ChartProjectRoiCard";
+import { STOP_DRAG_HOLD_MS, stopDragArmed, stopDragCommitPrice } from "./chartProjectRoiPrimitive.js";
 import { getRoiAutoReading, publishRoiAutoReading, roiAutoReading, subscribeRoiAutoReadings } from "./chartRoiAutoSide.js";
 import ChartEventMarkers, { ChartEventsToggle } from "./ChartEventMarkers";
 import {
@@ -16684,6 +16685,8 @@ function OiFinderCandleChart({
   // distant wall or alert, a plan the trader made is always kept in view by
   // the price-range fit below (his reference card shows target and stop).
   const projectRoiAutoscaleRef = useRef([]);
+  // The ROI card's Stop drag ({hit, move, end}, 2026-12-06): the chart's gesture handlers below drive it.
+  const chartLabelDragRef = useRef(null);
   // Which symbol the current Lightweight Charts tree was built for. The tree
   // is torn down and rebuilt whenever an indicator activates, and only a
   // genuine symbol change should reset the viewport - see the rebuild branch.
@@ -20692,8 +20695,12 @@ function OiFinderCandleChart({
     // navigation flags are set (any prior click sets manualTime, which used
     // to make the double-click reset a silent no-op).
     let forceCandlePriceFit = false;
+    // True from the press on the ROI Stop to its release (claimStopDrag below): nothing re-fits the price scale while
+    // the finger holds the Stop, or the scale slides under it. A fit asked for meanwhile runs on the release.
+    let priceScaleHeldForStopDrag = false;
     const fitVisibleCandlesToPriceScale = () => {
       candlePriceRangeFrame = 0;
+      if (priceScaleHeldForStopDrag) return;
       const sourceBars = Array.isArray(displayedChartBarsRef.current?.bars)
         && displayedChartBarsRef.current.bars.length
         ? displayedChartBarsRef.current.bars
@@ -21426,6 +21433,158 @@ function OiFinderCandleChart({
       forceCandlePriceFit = true;
       requestAnimationFrame(scheduleVisibleCandlePriceRange);
     };
+    // Drag the ROI plan's Stop (2026-12-06, Ganesh: "HOLD the SL to move above or below"). A press on the Stop line or
+    // its label is claimed HERE, registered before releaseAutomaticTimeFrame on the same element (so only
+    // stopImmediatePropagation keeps the mouse body pan from arming) and above chartHost's beginTouchAlertHold (the
+    // 550 ms phone price alert). The compatibility mousedown / touchstart / touchmove are swallowed while it lasts, so
+    // Lightweight Charts never sees the press: no touch pan, no long-tap crosshair, no click. The card moves only the
+    // Stop line, label and axis tag (no re-fit of the price scale) and saves the stop once on release.
+    let stopDrag = null;
+    let stopDragFrame = 0;
+    let swallowStopDragClick = false;
+    const stopDragPanePoint = (clientX, clientY) => {
+      const paneElement = chart.panes()[0]?.getHTMLElement?.() || chartHost;
+      const rect = paneElement.getBoundingClientRect();
+      return { x: Number(clientX) - rect.left, y: Number(clientY) - rect.top };
+    };
+    // The scale holds still for the whole drag (2026-12-06: the e2e saw the Entry line jump 6 px mid-drag on a phone).
+    // Until a fit has changed it by 2% the scale is still on the library's autoscale, so a study stage arriving or a
+    // live tick printing a new low re-fit it under the finger. The press turns that autoscale off (the range stays where
+    // it is) and the app's own fit waits (priceScaleHeldForStopDrag); the release puts autoscale back when it was on and
+    // runs the fit it skipped.
+    const holdPriceScaleForStopDrag = () => {
+      priceScaleHeldForStopDrag = true;
+      try {
+        const priceScale = chart.priceScale("right");
+        const wasOn = priceScale.options().autoScale === true;
+        if (wasOn) priceScale.applyOptions({ autoScale: false });
+        return wasOn;
+      } catch {
+        return false;
+      }
+    };
+    const releasePriceScaleAfterStopDrag = (drag) => {
+      priceScaleHeldForStopDrag = false;
+      try {
+        if (drag.autoScaleWasOn) chart.priceScale("right").applyOptions({ autoScale: true });
+      } catch { /* Chart already torn down. */ }
+      scheduleVisibleCandlePriceRange();
+    };
+    const applyStopDragMove = () => {
+      stopDragFrame = 0;
+      const drag = stopDrag;
+      if (!drag?.armed || drag.pendingY == null) return;
+      const price = Number(candleSeries.coordinateToPrice(stopDragPanePoint(0, drag.pendingY).y - drag.grabOffsetY));
+      if (!Number.isFinite(price) || price <= 0) return;
+      const shown = chartLabelDragRef.current?.move(price);
+      if (shown != null) drag.price = shown;
+    };
+    const endStopDrag = (commit) => {
+      const drag = stopDrag;
+      if (!drag) return;
+      if (stopDragFrame) {
+        cancelAnimationFrame(stopDragFrame);
+        stopDragFrame = 0;
+      }
+      if (commit) applyStopDragMove();
+      stopDrag = null;
+      if (drag.holdTimer) window.clearTimeout(drag.holdTimer);
+      try { interactionHost?.releasePointerCapture?.(drag.pointerId); } catch { /* Already released. */ }
+      if (!drag.touch) {
+        // The click that follows a mouse release must not reach the chart as a click.
+        swallowStopDragClick = true;
+        window.setTimeout(() => { swallowStopDragClick = false; }, 400);
+      }
+      nativeTosPrimitive?.setInteractionActive(false);
+      releasePriceScaleAfterStopDrag(drag);
+      // Saved only after a real up/down move that changed the stop by a cent (review 2026-12-06): a finger held then
+      // lifted, or a sideways swipe, saves nothing and sends nothing.
+      chartLabelDragRef.current?.end(commit ? stopDragCommitPrice({
+        armed: drag.armed,
+        maxDy: drag.maxDy,
+        startPrice: drag.startPrice,
+        price: drag.price,
+      }) : null);
+    };
+    const claimStopDrag = (event) => {
+      if (stopDrag) {
+        // A second finger (a pinch) ends the drag without saving; the pinch is the library's.
+        if (event.pointerId !== stopDrag.pointerId) endStopDrag(false);
+        return;
+      }
+      if (event.button !== 0 || event.isPrimary === false) return;
+      // Only presses on the chart itself, never on the ROI card or the Entry box drawn over it.
+      if (!chartHost.contains(event.target)) return;
+      const touch = event.pointerType === "touch" || event.pointerType === "pen";
+      const drag = chartLabelDragRef.current;
+      const pressedAt = stopDragPanePoint(event.clientX, event.clientY);
+      if (!drag || !drag.hit(pressedAt, touch)) return;
+      const lineY = drag.stopY?.();
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      stopDrag = {
+        pointerId: event.pointerId,
+        touch,
+        startX: Number(event.clientX),
+        startY: Number(event.clientY),
+        startAt: performance.now(),
+        armed: false,
+        pendingY: null,
+        // The press may be on the label box, off the line: the line keeps that distance from the finger.
+        grabOffsetY: Number.isFinite(lineY) ? pressedAt.y - lineY : 0,
+        price: null,
+        // The stop at the press and the farthest the pointer went up or down: a release saves only a real move.
+        startPrice: Number(drag.stopPrice?.()) || null,
+        maxDy: 0,
+        holdTimer: 0,
+        autoScaleWasOn: false,
+      };
+      stopDrag.autoScaleWasOn = holdPriceScaleForStopDrag();
+      // A finger held still arms the drag after the hold; moving past a few pixels arms it at once.
+      if (touch) {
+        const held = stopDrag;
+        held.holdTimer = window.setTimeout(() => { held.holdTimer = 0; if (stopDrag === held) held.armed = true; }, STOP_DRAG_HOLD_MS);
+      }
+      try { interactionHost?.setPointerCapture?.(event.pointerId); } catch { /* Pointer already gone. */ }
+      nativeTosPrimitive?.setInteractionActive(true);
+    };
+    const moveStopDrag = (event) => {
+      const drag = stopDrag;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      if (event.cancelable) event.preventDefault();
+      drag.maxDy = Math.max(drag.maxDy, Math.abs(Number(event.clientY) - drag.startY) || 0);
+      if (!drag.armed && stopDragArmed({
+        touch: drag.touch,
+        dx: Number(event.clientX) - drag.startX,
+        dy: Number(event.clientY) - drag.startY,
+        heldMs: performance.now() - drag.startAt,
+      })) drag.armed = true;
+      if (!drag.armed) return;
+      drag.pendingY = Number(event.clientY);
+      if (!stopDragFrame) stopDragFrame = requestAnimationFrame(applyStopDragMove);
+    };
+    const finishStopDrag = (event) => {
+      if (!stopDrag || event.pointerId !== stopDrag.pointerId) return;
+      if (event.type === "pointerup") {
+        stopDrag.pendingY = Number(event.clientY);
+        stopDrag.maxDy = Math.max(stopDrag.maxDy, Math.abs(Number(event.clientY) - stopDrag.startY) || 0);
+      }
+      endStopDrag(event.type === "pointerup");
+    };
+    const blockDuringStopDrag = (event) => {
+      if (!stopDrag && !(event.type === "click" && swallowStopDragClick)) return;
+      event.stopImmediatePropagation();
+      if (event.cancelable) event.preventDefault();
+      if (event.type === "click") swallowStopDragClick = false;
+    };
+    interactionHost?.addEventListener("pointerdown", claimStopDrag, { capture: true });
+    interactionHost?.addEventListener("mousedown", blockDuringStopDrag, { capture: true });
+    interactionHost?.addEventListener("touchstart", blockDuringStopDrag, { capture: true, passive: false });
+    interactionHost?.addEventListener("touchmove", blockDuringStopDrag, { capture: true, passive: false });
+    interactionHost?.addEventListener("click", blockDuringStopDrag, { capture: true });
+    window.addEventListener("pointermove", moveStopDrag, { passive: false });
+    window.addEventListener("pointerup", finishStopDrag, { passive: true });
+    window.addEventListener("pointercancel", finishStopDrag, { passive: true });
     interactionHost?.addEventListener("pointerdown", releaseAutomaticTimeFrame, { capture: true });
     interactionHost?.addEventListener("mousedown", releaseAutomaticTimeFrame, { capture: true });
     // Lightweight Charts applies touch pans itself, so the mouse-only body pan
@@ -21505,6 +21664,15 @@ function OiFinderCandleChart({
       interactionHost?.removeEventListener("pointerleave", hideBottomCrosshairTime);
       chartHost.removeEventListener("contextmenu", openAlertAtChartPrice, { capture: true });
       chartHost.removeEventListener("pointerdown", beginTouchAlertHold, { capture: true });
+      endStopDrag(false);
+      interactionHost?.removeEventListener("pointerdown", claimStopDrag, { capture: true });
+      interactionHost?.removeEventListener("mousedown", blockDuringStopDrag, { capture: true });
+      interactionHost?.removeEventListener("touchstart", blockDuringStopDrag, { capture: true });
+      interactionHost?.removeEventListener("touchmove", blockDuringStopDrag, { capture: true });
+      interactionHost?.removeEventListener("click", blockDuringStopDrag, { capture: true });
+      window.removeEventListener("pointermove", moveStopDrag);
+      window.removeEventListener("pointerup", finishStopDrag);
+      window.removeEventListener("pointercancel", finishStopDrag);
       interactionHost?.removeEventListener("pointerdown", releaseAutomaticTimeFrame, { capture: true });
       interactionHost?.removeEventListener("mousedown", releaseAutomaticTimeFrame, { capture: true });
       interactionHost?.removeEventListener("touchstart", claimTouchNavigation);
@@ -24834,6 +25002,7 @@ function OiFinderCandleChart({
             seriesVersion={chartSeriesResetVersion}
             autoscaleRef={projectRoiAutoscaleRef}
             onPlanPricesChange={() => fitVisibleCandlePriceRangeRef.current?.()}
+            labelDragRef={chartLabelDragRef}
             open={projectRoiOpen}
             onClose={() => setProjectRoiOpen(false)}
           />

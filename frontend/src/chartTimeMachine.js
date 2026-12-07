@@ -185,7 +185,8 @@ export function oddsOnlyLines(result = null, payload = null) {
   const targetPct = `${result.roiPercent == null ? "" : `  ${formatPercent(result.roiPercent)}`}${money(result.projectedValue)}`;
   // The stop's loss (-50%, or the OI stop's -51..-75%) and the high-OI level it sits past (2026-12-06).
   const stopLossPct = `−${Math.abs(Number(result.stopPct) || 50)}%`;
-  const stopWall = result.stopWall?.price > 0
+  // His dragged stop (2026-12-06) says so instead.
+  const stopWall = result.stopManual ? "  your stop" : result.stopWall?.price > 0
     ? `  0.5 ${result.side === "PUT" ? "over" : "under"} ${Number(result.stopWall.price).toFixed(2)} OI` : "";
   const stopPct = result.stopPremium > 0 ? `  ${stopLossPct}${money(result.stopPremium)}${stopWall}` : "";
   return [

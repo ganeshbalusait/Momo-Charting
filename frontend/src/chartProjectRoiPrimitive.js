@@ -11,6 +11,27 @@ import { labelAt } from "./chartEntryTrade.js";
 // Label box size, shared with the tests.
 export const PROJECT_ROI_LABEL = { height: 14, padX: 4 };
 
+// Dragging the Stop (2026-12-06): a press on it moves the stop once it has moved past STOP_DRAG_MOVE_PX, or, for a
+// finger, once it has been held STOP_DRAG_HOLD_MS. Less than that is a tap (nothing happens on the Stop).
+export const STOP_DRAG_HOLD_MS = 200;
+export const STOP_DRAG_MOVE_PX = 4;
+export function stopDragArmed({ touch = false, dx = 0, dy = 0, heldMs = 0 } = {}) {
+  if (Math.hypot(Number(dx) || 0, Number(dy) || 0) > STOP_DRAG_MOVE_PX) return true;
+  return Boolean(touch) && Number(heldMs) >= STOP_DRAG_HOLD_MS;
+}
+
+// What a release saves (review 2026-12-06): the dragged stop, only when the press really moved up or down (past
+// STOP_DRAG_MOVE_PX at its farthest) and the stop ended at least a cent from where it was at the press. A finger
+// held then lifted, a sideways swipe, or a move back to the same cent returns null: nothing saved, nothing sent.
+export function stopDragCommitPrice({ armed = false, maxDy = 0, startPrice = null, price = null } = {}) {
+  const at = Number(price);
+  if (!armed || price == null || !Number.isFinite(at) || at <= 0) return null;
+  if (!(Math.abs(Number(maxDy) || 0) > STOP_DRAG_MOVE_PX)) return null;
+  const start = Number(startPrice);
+  if (startPrice != null && Number.isFinite(start) && start > 0 && Math.round(Math.abs(at - start) * 100) < 1) return null;
+  return at;
+}
+
 const STYLE = {
   // Three targets (t1 nearest, target = the slider target, t3 farthest).
   t1: { line: "#9dffc4", text: "#9dffc4", box: "rgba(6, 40, 20, 0.92)", dash: [3, 4] },
@@ -79,13 +100,21 @@ export class ChartProjectRoiPrimitive {
   // drawn inside the pane) whenever that set changes - read by tests.
   // onLabelClick(key): a click / tap on a label box (2026-11-30: tapping Entry trades it in the Ticker trader).
   // onColors("key=#color|..."): the color each drawn label box got, for tests (the chart is a canvas).
-  constructor({ onDrawn = null, onLabelClick = null, onEntryBox = null, onColors = null } = {}) {
+  // onStopBox("x,y,w,h"): where the Stop box is in the pane, for tests (2026-12-06 drag the Stop).
+  constructor({ onDrawn = null, onLabelClick = null, onEntryBox = null, onColors = null, onStopBox = null } = {}) {
     this.onDrawn = onDrawn;
     this.onColors = onColors;
     this.onLabelClick = onLabelClick;
     // onEntryBox("x,y,w,h"): where the Entry box is in the pane, for tests (the chart is a canvas).
     this.onEntryBox = onEntryBox;
     this.entryBoxKey = null;
+    this.onStopBox = onStopBox;
+    this.stopBoxKey = null;
+    // The Stop line's price while he drags it ({price, title}), null otherwise.
+    this.drag = null;
+    this.lastStartX = null;
+    // The pane's width at the last draw: the Stop line ends there (the price scale is not the line).
+    this.paneWidth = null;
     this.boxes = {};
     this.clickHandler = (param) => {
       const key = labelAt(this.boxes, param?.point);
@@ -111,6 +140,7 @@ export class ChartProjectRoiPrimitive {
   detached() {
     try { this.chart?.unsubscribeClick?.(this.clickHandler); } catch { /* chart already gone */ }
     this.boxes = {};
+    this.drag = null;
     this.chart = null;
     this.series = null;
     this.requestUpdate = null;
@@ -120,6 +150,46 @@ export class ChartProjectRoiPrimitive {
   setModel(model) {
     this.model = model && Array.isArray(model.lines) && model.lines.length ? model : null;
     this.requestUpdate?.();
+  }
+
+  // While the Stop is dragged (2026-12-06): its line, label and box follow `drag.price` / `drag.title` with no
+  // React render and no other line moving. null ends the drag (the plan's own stop is drawn again).
+  setDragStop(drag) {
+    const price = Number(drag?.price);
+    this.drag = drag && Number.isFinite(price) && price > 0 ? { price, title: String(drag.title || "") } : null;
+    this.requestUpdate?.();
+  }
+
+  dragging() {
+    return Boolean(this.drag);
+  }
+
+  // Is a press at `point` (pane media pixels) on the Stop: its label box, or near its line right of where the plan
+  // starts? A finger gets more room than a mouse (the box is only 14 px tall). A press on the Entry box is always the
+  // Entry tap, even with the Stop dragged close under it (review 2026-12-06), and the line ends at the pane's right
+  // edge, so a drag on the price scale at the stop's level stays the axis drag.
+  hitStop(point, { touch = false } = {}) {
+    if (!point || !this.series || !this.model) return false;
+    const x = Number(point.x);
+    const y = Number(point.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    if (labelAt(this.boxes, point) === "entry") return false;
+    const line = this.model.lines.find((item) => item.key === "stop");
+    if (!line) return false;
+    const width = Number(this.paneWidth);
+    if (Number.isFinite(width) && width > 0 && x > width) return false;   // the price scale is not the Stop
+    const box = this.boxes.stop;
+    const slop = touch ? 10 : 2;
+    if (box && x >= box.x - slop && x <= box.x + box.w + slop && y >= box.y - slop && y <= box.y + box.h + slop) return true;
+    const lineY = this.series.priceToCoordinate(this.drag ? this.drag.price : line.price);
+    if (lineY == null || !Number.isFinite(lineY)) return false;
+    const near = touch ? 12 : 5;
+    return Math.abs(y - lineY) <= near && x >= (this.lastStartX ?? 0);
+  }
+
+  // Lightweight Charts asks this under the mouse: the Stop gets an up/down cursor.
+  hitTest(x, y) {
+    return this.hitStop({ x, y }) ? { cursorStyle: "ns-resize", externalId: "project-roi-stop", zOrder: "top" } : null;
   }
 
   updateAllViews() {}
@@ -147,12 +217,16 @@ export class ChartProjectRoiPrimitive {
   draw(target) {
     if (!this.series || !this.model) return;
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize: { width, height } }) => {
-      const byKey = Object.fromEntries(this.model.lines.map((line) => [line.key, {
-        ...line, y: this.series.priceToCoordinate(line.price),
-      }]));
+      const drag = this.drag;
+      const byKey = Object.fromEntries(this.model.lines.map((line) => {
+        const shown = drag && line.key === "stop" ? { ...line, price: drag.price, title: drag.title || line.title } : line;
+        return [line.key, { ...shown, y: this.series.priceToCoordinate(shown.price) }];
+      }));
       const entry = byKey.entry;
       if (!entry || entry.y == null) return;
       const x0 = this.startX(width);
+      this.lastStartX = x0;
+      this.paneWidth = width;
       const right = Math.max(x0, width);
       ctx.save();
       // No shaded zones (his call, 2026-11-11: "no need background color"):
@@ -214,10 +288,18 @@ export class ChartProjectRoiPrimitive {
         ctx.fillText(text, boxX + padX, item.boxY + boxHeight / 2 + 0.5);
       }
       this.boxes = boxes;
-      const entryBox = boxes.entry ? [boxes.entry.x, boxes.entry.y, boxes.entry.w, boxes.entry.h].map(Math.round).join(",") : "";
+      // A 5th number: the Entry LINE's own y. The boxes are stacked so they never overlap (a Stop dragged next to
+      // Entry nudges the Entry box), so tests check the line, which moves only when the chart pans or re-fits.
+      const entryLineY = byKey.entry?.y;
+      const entryBox = boxes.entry ? [boxes.entry.x, boxes.entry.y, boxes.entry.w, boxes.entry.h, Number.isFinite(entryLineY) ? entryLineY : -1].map(Math.round).join(",") : "";
       if (entryBox !== this.entryBoxKey) {
         this.entryBoxKey = entryBox;
         this.onEntryBox?.(entryBox);
+      }
+      const stopBox = boxes.stop ? [boxes.stop.x, boxes.stop.y, boxes.stop.w, boxes.stop.h].map(Math.round).join(",") : "";
+      if (stopBox !== this.stopBoxKey) {
+        this.stopBoxKey = stopBox;
+        this.onStopBox?.(stopBox);
       }
       ctx.restore();
     });

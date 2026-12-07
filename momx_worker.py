@@ -919,7 +919,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     body = {}
                 if _tt_action not in ("start", "stop", "reset", "again", "note", "review", "entry", "webull-mode",
-                                      "webull-stop", "webull-journal-review"):
+                                      "webull-stop", "webull-journal-review", "move-stop"):
                     self._json(HTTPStatus.NOT_FOUND, {"error": "unknown Ticker trader action"})
                     return
                 from momx import webull_paper
@@ -974,6 +974,34 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 if _tt is None:
                     self._json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "The Ticker trader is not running yet."})
+                    return
+                if _tt_action == "move-stop":
+                    # He dragged the chart's Stop line (2026-12-06): a running chart Entry takes the new stock stop,
+                    # and so do its Webull practice legs (their stop lives in the app: nothing goes to Webull). The
+                    # stock price it is checked against is read fresh here, outside every lock (as GET /entry does).
+                    # A move never sells: a stop the stock is already through is refused.
+                    _ms_id = str(body.get("id") or "")[:40]
+                    _ms_ticker = _ms_id.rpartition("-")[0]
+                    _ms_stock = _tt.stock_now(_ms_ticker) if _ms_ticker else None
+                    try:
+                        _tt_run = _tt.move_stop(_ms_id, body.get("entryId"), body.get("stopStock"),
+                                                body.get("stopValue"), _ms_stock)
+                    except ticker_trader.TraderError as exc:
+                        self._json(HTTPStatus(exc.status), {"ok": False, "error": exc.message})
+                        return
+                    _ms_chart = _tt_run.get("chart") or {}
+                    _ms_open = _tt_run.get("open") or {}
+                    _ms_followed = bool(_ms_open.get("follow") or _ms_chart.get("follow"))
+                    _ms_entry = _ms_open.get("entryId") or _ms_chart.get("entryId")
+                    _ms_out = {"moved": 0, "error": WEBULL_NOT_RUNNING if _ms_followed else None}
+                    if _wb is not None:
+                        try:
+                            _ms_out = {"moved": int(_wb.move_stop(_ms_entry, body.get("stopStock"),
+                                                                  body.get("stopValue"))), "error": None}
+                        except Exception as exc:  # noqa: BLE001 - the Ticker trader's move stands regardless
+                            print(f"[webull-paper] stop move not passed on: {type(exc).__name__}: {exc}", flush=True)
+                            _ms_out = {"moved": 0, "error": "Webull practice could not move the stop."}
+                    self._json(HTTPStatus.OK, {"ok": True, "run": _tt_run, "account": _tt.account(), "webull": _ms_out})
                     return
                 try:
                     if _tt_action == "note":

@@ -164,3 +164,13 @@ test("odds-only stop line: the OI stop's loss and level", async () => {
   assert.equal(oddsOnlyLines({ ...result, stopPct: -50, stopWall: null, stopPremium: 0.41, stopStock: 720.37 }, { ...answer, stop: 720.37 })[2].title,
     "Stop 720.37  \u221250%  $0.41 · 70% odds");
 });
+
+// 2026-12-06 drag the Stop: the odds are asked for his stop, and the odds-only Stop line says "your stop".
+test("odds-only stop line: his dragged stop says your stop, and the odds plan asks about it", async () => {
+  const { oddsOnlyLines } = await import("./chartTimeMachine.js");
+  const result = { ready: true, side: "CALL", spot: 723.3, entrySpot: 723.3, target: 735, stopStock: 721.1, roiPercent: 200, stopPremium: 0.56,
+    stopPct: -31, stopWall: null, stopManual: true, strike: 735, sideLetter: "C", entry: 0.81, projectedValue: 2.4 };
+  const answer = { ok: true, side: "CALL", target: 735, stop: 721.1, odds: { target: 30, stop: 50, neither: 20 } };
+  assert.equal(oddsOnlyLines(result, answer)[2].title, "Stop 721.10  −31%  $0.56  your stop · 50% odds");
+  assert.match(timeMachinePlan({ ...result, spot: 723.3 }, "SPY").url, /stop=721\.10/);
+});

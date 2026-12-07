@@ -1844,3 +1844,191 @@ def test_a_followed_webull_fill_uses_the_charts_stop_loss(world):
     world.set(100.0, bid=1.0, ask=1.05)
     world.step(trader)
     assert run_of(trader)["open"]["stopOption"] == 0.40
+
+
+# ---- 2026-12-06 drag the chart's Stop line: move a running chart trade's stock stop (move_stop) ----
+# His "HOLD the SL to move above or below ... then it will update in Webull and other bot also". The route reads a
+# fresh stock price outside the lock (stock_now) and hands it in; a move never sells by itself.
+
+def entry_of(trader, run_id="NVDA-CALL"):
+    return run_of(trader, run_id)["chart"]["entryId"]
+
+
+def test_move_stop_on_a_waiting_chart_run_changes_the_stop_the_buy_will_use(world):
+    trader = world.trader()
+    start_on_chart(trader, price=1.10, stop_stock=97.5)
+    out = trader.move_stop("NVDA-CALL", entry_of(trader), 98.456, 0.40, 100.0)
+    assert out["status"] == "waiting" and out["chart"]["stopStock"] == 98.46
+    assert out["chart"]["stopLossPct"] == 64                  # (1 - 0.40 / 1.10) = 63.6% -> 64
+    out = trader.move_stop("NVDA-CALL", entry_of(trader), 98.0, None, 100.0)
+    assert out["chart"]["stopStock"] == 98.0 and out["chart"]["stopLossPct"] == 64     # no value: the option stop stays
+    world.set(100.0, bid=1.0, ask=1.10)
+    world.step(trader)
+    trade = run_of(trader)["open"]
+    assert (trade["stopStart"], trade["stopStock"], trade["stopKind"]) == (98.0, 98.0, "stop")
+    assert trade["stopOption"] == runner_exit.option_stop_price(1.10, 64)
+
+
+def test_move_stop_on_an_open_chart_trade_moves_the_stock_stop_and_the_option_stop(world):
+    trader = chart_bought(world, price=1.10, ask=1.10, stop_stock=97.5)
+    world.step(trader, 5)
+    stamp = world.now.replace(microsecond=0).isoformat()
+    out = trader.move_stop("NVDA-CALL", entry_of(trader), 98.5, 0.52, 100.0)
+    trade = out["open"]
+    assert (trade["stopStart"], trade["stopStock"], trade["stopKind"]) == (97.5, 98.5, "moved")
+    assert trade["stopMoves"] == [{"at": stamp, "from": 97.5, "to": 98.5}]
+    assert trade["events"][-1] == {"at": stamp, "text": "Stop moved to 98.50 by you."}
+    assert trade["stopOption"] == runner_exit.option_stop_price(1.10, 53)       # (1 - 0.52 / 1.10) = 52.7% -> 53
+    assert "stopLossPct" not in trade                         # that field is the loss a stop sale took
+    assert out["chart"]["stopStock"] == 98.5 and out["chart"]["stopLossPct"] == 53
+    out = trader.move_stop("NVDA-CALL", entry_of(trader), 99.0, 0.05, 100.0)    # a 95% loss is held at 75
+    assert out["open"]["stopOption"] == runner_exit.option_stop_price(1.10, 75)
+    assert [m["to"] for m in out["open"]["stopMoves"]] == [98.5, 99.0] and out["open"]["stopMoves"][1]["from"] == 98.5
+    out = trader.move_stop("NVDA-CALL", entry_of(trader), 98.9, 1.05, 100.0)    # a 5% loss sends 50
+    assert out["open"]["stopOption"] == runner_exit.option_stop_price(1.10, 50) and out["chart"]["stopLossPct"] == 50
+    # the moved stop is the one that sells, worded as a plain Stop
+    world.set(98.9, bid=0.9, ask=1.0)
+    world.step(trader)
+    done = run_of(trader)["trades"][0]
+    assert done["reason"].startswith("Stop moved to 98.50 by you. Stop moved to 99.00 by you.")
+    assert done["reason"].endswith("Stock stop: Call stop 98.90 reached with the stock at 98.90, sold 3 at $0.90.")
+    assert done["stopFired"] == "stock" and done["stopStart"] == 97.5 and done["stopStock"] == 98.9
+
+
+def test_move_stop_on_a_put_needs_the_stop_over_the_stock(world):
+    trader = world.trader()
+    start_on_chart(trader, side="PUT", contract=PUT, strike=96, stop_stock=102.0)
+    entry = entry_of(trader, "NVDA-PUT")
+    with pytest.raises(TraderError) as refused:
+        trader.move_stop("NVDA-PUT", entry, 101.0, None, 101.5)
+    assert refused.value.status == 409
+    assert refused.value.message == ("NVDA is at 101.50, over that stop: it would sell at once. Use Stop to sell now.")
+    out = trader.move_stop("NVDA-PUT", entry, 101.0, None, 100.0)
+    assert out["chart"]["stopStock"] == 101.0
+
+
+def test_move_stop_refusals_change_nothing(world):
+    trader = chart_bought(world, stop_stock=97.5)
+    entry = entry_of(trader)
+    before = json.dumps(run_of(trader)["open"], sort_keys=True)
+
+    def refused(*args):
+        with pytest.raises(TraderError) as caught:
+            trader.move_stop(*args)
+        return caught.value.status, caught.value.message
+
+    assert refused("AAPL-CALL", entry, 98.0, None, 100.0) == (404, "No running chart trade for AAPL Call.")
+    assert refused("NVDA-CALL", "NVDA-CALL-1", 98.0, None, 100.0) == (
+        409, "A newer Entry is running on NVDA Call: reload the chart and move the stop again.")
+    assert refused("NVDA-CALL", entry, 100.0, None, 100.0) == (
+        409, "NVDA is at 100.00, under that stop: it would sell at once. Use Stop to sell now.")
+    assert refused("NVDA-CALL", entry, 101.0, None, 100.0)[0] == 409
+    assert refused("NVDA-CALL", entry, 98.0, None, None) == (409, "No live NVDA price to check the stop against.")
+    assert refused("NVDA-CALL", entry, "x", None, 100.0) == (400, "The new stop is not a price.")
+    assert refused("NVDA-CALL", entry, 0, None, 100.0) == (400, "The new stop is not a price.")
+    assert refused("NVDA-CALL", entry, 98.0, -1, 100.0) == (400, "The stop's option value is not a price.")
+    assert json.dumps(run_of(trader)["open"], sort_keys=True) == before
+    trader.stop("NVDA-CALL")
+    assert refused("NVDA-CALL", entry, 98.0, None, 100.0) == (409, "This trade is stopping: its stop can no longer move.")
+    world.step(trader)                                         # sold: the run is no longer waiting or open
+    assert refused("NVDA-CALL", entry, 98.0, None, 100.0) == (404, "No running chart trade for NVDA Call.")
+
+
+def test_move_stop_refuses_a_ticker_page_run_and_the_runner_phase(world):
+    page = bought(world)                                       # a Ticker-page run: T1/T2 move its stop, not him
+    with pytest.raises(TraderError) as caught:
+        page.move_stop("NVDA-CALL", "NVDA-CALL-1", 98.0, None, 100.0)
+    assert (caught.value.status, caught.value.message) == (404, "No running chart trade for NVDA Call.")
+    world2 = World(world.dir.parent / "runner")
+    trader = chart_bought(world2, price=1.10, qty=3, ask=1.10)
+    world2.set(100.5, bid=2.20, ask=2.30)                      # +100%: the trail is in charge
+    world2.step(trader)
+    with pytest.raises(TraderError) as caught:
+        trader.move_stop("NVDA-CALL", entry_of(trader), 99.0, None, 100.5)
+    assert (caught.value.status, caught.value.message) == (409, "The +100% trail is in charge now; the stop no longer applies.")
+
+
+def test_move_stop_on_a_followed_trade_survives_webulls_fill_update(world):
+    trader, webull, entry = follower(world)
+    webull.by_id[entry] = leg_state(filled=2, paid=1.00, bid=1.0)
+    world.step(trader)
+    out = trader.move_stop("NVDA-CALL", entry, 98.0, 0.40, 100.0)
+    assert out["open"]["stopStock"] == 98.0 and out["open"]["stopOption"] == 0.40 and out["chart"]["stopLossPct"] == 60
+    webull.by_id[entry] = leg_state(filled=3, paid=1.10, bid=1.0)       # Webull fills the rest at a new average
+    world.step(trader)
+    trade = run_of(trader)["open"]
+    assert trade["stopStock"] == 98.0 and trade["stopKind"] == "moved"
+    assert trade["stopOption"] == runner_exit.option_stop_price(1.10, 60)    # the follower's recompute keeps 60%
+    webull.by_id[entry] = {**leg_state(filled=3, paid=1.10, bid=2.3), "phase": "runner"}
+    with pytest.raises(TraderError) as caught:
+        trader.move_stop("NVDA-CALL", entry, 98.5, None, 100.0)
+    assert caught.value.status == 409 and "trail is in charge" in caught.value.message
+
+
+def chart_bought_at_75(world, price=2.00, bid=0.85):
+    """A chart trade paid $2.00 with a 75% option stop ($0.50), its bid since fallen to `bid`."""
+    trader = world.trader()
+    trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=price, qty=3,
+                       stop_stock=97.5, stop_loss_pct=75)
+    world.set(100.0, bid=round(price - 0.1, 2), ask=price)
+    world.step(trader)
+    assert run_of(trader)["open"]["stopOption"] == 0.50
+    world.set(100.0, bid=bid, ask=round(bid + 0.1, 2))
+    world.step(trader)
+    assert run_of(trader)["open"]["bid"] == bid and run_of(trader)["status"] == "open"
+    return trader
+
+
+def test_move_stop_never_raises_the_option_stop_to_the_bid_or_over_it(world):
+    """Review 2026-12-06: a move never sells. A 50% option stop ($1.00 on $2.00 paid) is over the $0.85 bid, so it
+    would sell on the next checks: the old option stop stays and only the stock stop moves."""
+    trader = chart_bought_at_75(world)
+    stamp = world.now.replace(microsecond=0).isoformat()
+    out = trader.move_stop("NVDA-CALL", entry_of(trader), 98.0, 1.00, 100.0)      # 1 - 1.00 / 2.00 = 50%
+    trade = out["open"]
+    assert trade["stopStock"] == 98.0 and trade["stopOption"] == 0.50
+    assert out["chart"]["stopStock"] == 98.0 and out["chart"]["stopLossPct"] == 75     # only what was applied
+    assert {"at": stamp, "text": "Option stop kept at $0.50: the bid $0.85 is already under the new one."} in trade["events"]
+    world.set(100.0, bid=0.85, ask=0.95)
+    world.step(trader, 3)
+    run = run_of(trader)
+    assert run["status"] == "open" and run["open"]["held"] == 3 and not run["trades"]
+
+
+def test_move_stop_still_moves_the_option_stop_when_the_bid_is_well_over_it(world):
+    trader = chart_bought_at_75(world, bid=1.90)
+    out = trader.move_stop("NVDA-CALL", entry_of(trader), 98.0, 1.00, 100.0)
+    assert out["open"]["stopOption"] == 1.00 and out["chart"]["stopLossPct"] == 50
+    assert not any("Option stop kept" in e["text"] for e in out["open"]["events"])
+
+
+def test_move_stop_on_a_followed_trade_keeps_the_option_stop_over_webulls_bid(world):
+    webull = WebullState()
+    trader = TickerTrader(world.dir, quotes_fetch=world.fetch, chain_fetch=world.chain_of, clock=lambda: world.now,
+                          follow_fetch=webull)
+    out = trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=2.00, qty=3,
+                             stop_stock=97.5, stop_loss_pct=75, follow=True)
+    entry = out["chart"]["entryId"]
+    webull.by_id[entry] = leg_state(filled=3, paid=2.00, bid=1.90)
+    world.step(trader)
+    webull.by_id[entry] = leg_state(filled=3, paid=2.00, bid=0.85)    # the leg's own bid, newer than the trade's
+    out = trader.move_stop("NVDA-CALL", entry, 98.0, 1.00, 100.0)
+    assert out["open"]["stopStock"] == 98.0 and out["open"]["stopOption"] == 0.50
+    assert out["chart"]["stopLossPct"] == 75
+    assert out["open"]["events"][-1]["text"] == "Option stop kept at $0.50: the bid $0.85 is already under the new one."
+
+
+def test_stock_now_reads_a_fresh_stock_price_or_none(world):
+    trader = world.trader()
+    world.quotes["NVDA"] = {"last": 101.25}
+    assert trader.stock_now("NVDA") == 101.25
+    world.age = 600                                            # a quote ten minutes old is not live
+    assert trader.stock_now("NVDA") is None
+    world.age = 1
+    world.quotes.pop("NVDA")
+    assert trader.stock_now("NVDA") is None
+
+    def broken(symbols):
+        raise TimeoutError("no answer")
+    trader._quotes_fetch = broken
+    assert trader.stock_now("NVDA") is None

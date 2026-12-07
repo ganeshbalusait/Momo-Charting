@@ -2401,3 +2401,91 @@ def test_a_bad_stop_loss_is_refused_before_anything_goes_to_webull(tmp_path):
     eng, fake, clock, quotes, alerts = make(tmp_path, "margin")
     out = eng.open_trade({**SPEC, "stopLossPct": 90})
     assert out["error"] == "The stop loss must be a whole percent from 50 to 75."
+
+
+# ---- 2026-12-06 drag the chart's Stop line: the Webull practice legs of that Entry take the moved stop ----
+# The stop lives in the app (no stop order at Webull), so moving it changes the leg and sends nothing.
+
+def test_move_stop_moves_both_legs_of_that_entry_and_their_option_stop(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path, "both")
+    eng.open_trade(dict(SPEC, entryId="e2"))
+    eng.open_trade(SPEC)
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)                       # e1's Margin filled at $1.00, Cash still buying at $1.05
+    tick(eng, clock)
+    calls = len(fake.calls)
+    assert eng.move_stop("e1", 102.456, 0.40) == 2
+    margin, cash, other = leg_of(eng, "margin"), leg_of(eng, "cash"), leg_of(eng, "margin", "e2")
+    assert (margin["stopStock"], margin["stopLossPct"]) == (102.46, 60)          # 1 - 0.40 / 1.00 paid
+    assert (cash["stopStock"], cash["stopLossPct"]) == (102.46, 62)              # 1 - 0.40 / 1.05 limit = 61.9%
+    assert margin["levels"]["optionStop"] == 0.40 and margin["levels"]["stopStock"] == 102.46
+    assert texts(margin)[-1] == "Stop moved to 102.46 in the app." and texts(cash)[-1] == "Stop moved to 102.46 in the app."
+    assert other["stopStock"] == 100.0 and "Stop moved" not in " ".join(texts(other))      # only that entry
+    assert len(fake.calls) == calls                            # nothing went to Webull
+    assert eng.move_stop("e1", 102.0, None) == 2
+    assert (leg_of(eng, "margin")["stopStock"], leg_of(eng, "margin")["stopLossPct"]) == (102.0, 60)   # no value: kept
+    assert eng.move_stop("nope", 102.0, 0.40) == 0
+    again = wp.WebullPaper(tmp_path, client=fake, quotes_fetch=quotes, clock=clock)      # saved: a restart keeps it
+    assert leg_of(again, "cash")["stopStock"] == 102.0 and leg_of(again, "cash")["stopLossPct"] == 62
+
+
+def test_the_moved_stop_is_the_one_that_sells(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)        # stock stop 100.00, stock at 105
+    quotes.bid = 1.20
+    eng.move_stop("e1", 104.0, None)
+    quotes.stock = 104.0
+    tick(eng, clock)
+    assert "Stock stop: Call stop 104.00 reached with the stock at 104.00, selling 3 at $1.20." in texts(leg_of(eng))
+
+
+def test_move_stop_never_raises_a_legs_option_stop_to_its_bid_or_over_it(tmp_path):
+    """Review 2026-12-06: a move never sells. Paid $2.00 with a 75% stop ($0.50), bid $0.85: a 50% stop ($1.00) would
+    sell on the next checks, so the leg keeps its option stop and only the stock stop moves."""
+    eng, fake, clock, quotes, alerts = make(tmp_path, "margin")
+    eng.open_trade({**SPEC, "price": 2.00, "stopLossPct": 75})
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 2.00)
+    tick(eng, clock)
+    quotes.bid = 0.85
+    tick(eng, clock)
+    assert leg_of(eng)["levels"]["optionStop"] == 0.50
+    assert eng.move_stop("e1", 102.0, 1.00) == 1                   # 1 - 1.00 / 2.00 = 50%
+    leg = leg_of(eng)
+    assert leg["stopStock"] == 102.0 and leg["stopLossPct"] == 75 and leg["levels"]["optionStop"] == 0.50
+    assert "Option stop kept at $0.50: the bid $0.85 is already under the new one." in texts(leg)
+    for _ in range(3):
+        tick(eng, clock)
+    leg = leg_of(eng)
+    assert not any("Option stop:" in t for t in texts(leg)) and leg["status"] not in ("closed", "selling")
+    assert not [c for c in fake.calls if c[0] == "place" and c[2]["side"] == "SELL"]
+
+
+def test_move_stop_moves_a_legs_option_stop_when_the_bid_is_well_over_it(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path, "margin")
+    eng.open_trade({**SPEC, "price": 2.00, "stopLossPct": 75})
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 2.00)
+    quotes.bid = 1.90
+    tick(eng, clock)
+    assert eng.move_stop("e1", 102.0, 1.00) == 1
+    leg = leg_of(eng)
+    assert leg["stopLossPct"] == 50 and leg["levels"]["optionStop"] == 1.00
+    assert not any("Option stop kept" in t for t in texts(leg))
+
+
+def test_move_stop_skips_legs_that_are_selling_finished_or_trailing(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    eng.stop_entry("e1")                                       # Stop pressed: it is selling
+    assert eng.move_stop("e1", 104.0, 0.40) == 0 and leg_of(eng)["stopStock"] == 100.0
+    eng2, fake2, clock2, quotes2, _ = bought(Path(tmp_path) / "runner", n=1)
+    quotes2.bid = 2.00                                         # +100%: the trail is in charge
+    tick(eng2, clock2)
+    assert eng2.entry_state("e1")["phase"] == "runner"
+    assert eng2.move_stop("e1", 104.0, None) == 0 and leg_of(eng2)["stopStock"] == 100.0
+    eng3, fake3, clock3, quotes3, _ = make(Path(tmp_path) / "cancelled")
+    eng3.open_trade(SPEC)
+    eng3.stop_entry("e1")
+    eng3.work()
+    tick(eng3, clock3)
+    assert eng3.move_stop("e1", 104.0, None) == 0
+    assert eng.entry_state("e1")["phase"] == "before"

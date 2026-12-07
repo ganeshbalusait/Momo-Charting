@@ -605,3 +605,45 @@ def test_a_one_contract_entry_sells_at_its_30_pct_floor_after_doubling(tmp_path,
     assert mid["legs"][0]["levels"]["trailStop"] == 1.43
     sells = [o for o in world.places(MARGIN_ID) if o["side"] == "SELL"]
     assert [(o["quantity"], o["limit_price"]) for o in sells] == [("1", "1.43")]
+
+
+def test_move_stop_on_an_open_followed_trade_moves_the_sim_and_every_webull_leg(tmp_path, monkeypatch, world):
+    """2026-12-06 drag the chart's Stop line: the open trade (following Webull Margin) and its Webull leg both take
+    the new stop and its option stop; the moved stop is what Webull practice then sells on. With no live stock price
+    the move is refused; a Webull failure is reported in the reply, not raised."""
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, out = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
+            entry = out["run"]["chart"]["entryId"]
+            world.work()
+            world.fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+            world.work()
+            world.trader.tick()                                     # the sim reads Webull's fill
+            world.stale = True
+            no_price = api.post(ROUTE + "/move-stop", {"id": "NVDA-CALL", "entryId": entry, "stopStock": 98.0},
+                                headers=ADMIN)
+            world.stale = False
+            status, moved = api.post(ROUTE + "/move-stop", {"id": "NVDA-CALL", "entryId": entry, "stopStock": 98.0,
+                                                             "stopValue": 0.40}, headers=ADMIN)
+            leg = world.engine.view()["legs"][0]
+
+            def broken(*args, **kwargs):
+                raise OSError("disk full")
+            world.engine.move_stop = broken
+            failed_status, failed = api.post(ROUTE + "/move-stop", {"id": "NVDA-CALL", "entryId": entry,
+                                                                     "stopStock": 98.5}, headers=ADMIN)
+            del world.engine.move_stop
+            world.quotes["NVDA"] = {"last": 98.0}                   # the moved stop is reached
+            world.quotes[CALL] = {"bid": 0.90, "ask": 0.95}
+            world.work()
+    assert no_price == (409, {"ok": False, "error": "No live NVDA price to check the stop against."})
+    assert status == 200 and moved["webull"] == {"moved": 1, "error": None}
+    trade = moved["run"]["open"]
+    assert (trade["stopStart"], trade["stopStock"], trade["stopKind"], trade["stopOption"]) == (95.0, 98.0, "moved", 0.40)
+    assert trade["stopMoves"][0]["from"] == 95.0 and trade["events"][-1]["text"] == "Stop moved to 98.00 by you."
+    assert (leg["stopStock"], leg["stopLossPct"], leg["levels"]["optionStop"]) == (98.0, 60, 0.40)
+    assert failed_status == 200 and failed["webull"] == {"moved": 0, "error": "Webull practice could not move the stop."}
+    assert failed["run"]["open"]["stopStock"] == 98.5
+    sells = [o for o in world.places(MARGIN_ID) if o["side"] == "SELL"]
+    assert len(sells) == 1 and sells[0]["quantity"] == "3"

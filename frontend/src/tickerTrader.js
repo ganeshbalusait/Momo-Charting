@@ -271,6 +271,13 @@ export function stopNote(trade) {
   const bid = level === null ? "" : `$${price(level)}`;
   if (trade?.stopKind === "break-even") return bid ? `moved to break-even · or option bid ${bid}` : "moved to break-even";
   if (trade?.stopKind === "T1") return bid ? `moved to T1 · or option bid ${bid}` : "moved to T1";
+  if (trade?.stopKind === "moved") {
+    // Moved by him from the chart (2026-12-06): where it stood before the last move.
+    const moves = Array.isArray(trade.stopMoves) ? trade.stopMoves : [];
+    const from = Number(moves.length ? moves[moves.length - 1]?.from : trade.stopStart);
+    const where = from > 0 ? `moved from ${price(from)}` : "moved by you";
+    return bid ? `${where} · or the option's bid at ${bid} (down ${optionStopPct(trade) ?? 50}%)` : where;
+  }
   return bid ? `or the option's bid at ${bid} (down ${optionStopPct(trade) ?? 50}%)` : "option down 50%";
 }
 
@@ -368,6 +375,54 @@ export function tradeRows(run) {
 /** The link that opens the chart on this ticker (appLinks.js openAppLink). */
 export function chartLink(ticker) {
   return { label: `${ticker} chart`, view: "Charts & OI", ticker };
+}
+
+// Moving a running chart trade's stop (2026-12-06, drag the chart's Stop): POST {id, entryId, stopStock, stopValue}.
+export const MOVE_STOP_URL = `${TICKER_TRADER_URL}/move-stop`;
+export const MOVE_STOP_RESTART = "Moving a running stop needs the next PC restart.";
+
+/** The running chart-Entry run of this ticker and side (waiting to buy or open), from the GET list; null when none. */
+export function chartRunFor(doc, ticker, side) {
+  const name = String(ticker || "").trim().toUpperCase();
+  const which = String(side || "").toUpperCase() === "PUT" ? "PUT" : "CALL";
+  const runs = Array.isArray(doc?.runs) ? doc.runs : [];
+  const run = runs.find((r) => r?.id === `${name}-${which}`) || null;
+  if (!run || !name || !run.chart || typeof run.chart !== "object" || run.stopping) return null;
+  if (run.open && run.open.mode && run.open.mode !== "chart") return null;
+  const running = run.status === "waiting" || run.status === "open" || Boolean(run.open);
+  return running ? run : null;
+}
+
+/** The option the running chart trade holds (the open trade's), or the one it waits to buy; "" when none. */
+export function chartRunContract(run) {
+  const held = run?.open && typeof run.open === "object" ? String(run.open.contract || "").trim() : "";
+  return held || String(run?.chart?.contract || "").trim();
+}
+
+/** The move-stop body for that run from the ROI plan's new stop; null when there is nothing to send.
+ * `contract`: the card's option symbol. Its option stop price (stopValue) goes only when the run holds that same
+ * contract (review 2026-12-06); otherwise stopValue is null and only the stock stop moves. */
+export function moveStopRequest(run, result, contract = "") {
+  const entryId = String(run?.chart?.entryId || "").trim();
+  const stop = Number(result?.stopStock);
+  if (!run?.id || !entryId || !(stop > 0)) return null;
+  const value = Number(result?.stopValue);
+  const card = String(contract || "").trim();
+  const same = Boolean(card) && card === chartRunContract(run);
+  return { id: run.id, entryId, stopStock: Math.round(stop * 100) / 100, stopValue: same && value > 0 ? value : null };
+}
+
+/** The chart's one line after a move: where the stop went, or the reason it did not. status 0 = no answer. */
+export function moveStopText(status, body, stopStock) {
+  if (status >= 200 && status < 300 && body?.ok !== false) {
+    const at = `Stop moved to ${price(stopStock)} in the Ticker trader`;
+    const error = typeof body?.webull?.error === "string" ? body.webull.error.trim() : "";
+    if (error) return `${at}. Webull practice: ${error}`;
+    return Number(body?.webull?.moved) > 0 ? `${at} + Webull practice.` : `${at}.`;
+  }
+  if (!status) return "The Ticker trader did not answer; the stop there was not moved.";
+  if (status === 404 && /unknown ticker trader action/i.test(String(body?.error || ""))) return MOVE_STOP_RESTART;
+  return failureText(status, body);
 }
 
 /** What to say when a read or a button press failed. */

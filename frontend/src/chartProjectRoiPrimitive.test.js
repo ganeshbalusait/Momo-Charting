@@ -224,3 +224,144 @@ test("reports the color of every label box it drew, so a test can see C/P Levels
   primitive.paneViews()[0].renderer().draw({ useMediaCoordinateSpace: (fn) => fn({ context: ctx, mediaSize: { width: 400, height: 300 } }) });
   assert.equal(reports.at(-1).split("|").sort().join("|"), "entry=#e8f4ff|lvl-210=#9dffc4|stop=#ff5a6a");
 });
+
+// 2026-12-06 drag the Stop: a press on the Stop box or its line is a stop drag; while dragging the Stop line, label
+// and box follow the finger from a price override, without React and without moving any other line.
+function linear(primitive, { startX = 200 } = {}) {
+  primitive.attached({
+    chart: { timeScale: () => ({ timeToCoordinate: (time) => (time === 700 ? startX : null) }) },
+    series: { priceToCoordinate: (price) => 150 - (Number(price) - 100) * 10, data: () => BARS },
+    requestUpdate() {},
+  });
+}
+
+test("a press on the Stop box or near the Stop line is a stop drag; elsewhere it is not", () => {
+  const boxes = [];
+  const primitive = new ChartProjectRoiPrimitive({ onStopBox: (box) => boxes.push(box) });
+  linear(primitive);
+  primitive.setModel({ lines: LINES, planTimeSec: 750 });
+  primitive.views[0].renderer().draw(fakeTarget().target);
+  const box = primitive.boxes.stop;
+  assert.ok(box, "the Stop box was drawn");
+  assert.equal(boxes.at(-1), [box.x, box.y, box.w, box.h].map(Math.round).join(","), "the Stop box is reported for tests");
+  assert.equal(primitive.hitStop({ x: box.x + 3, y: box.y + box.h / 2 }), true, "on the box");
+  assert.equal(primitive.hitStop({ x: 400, y: 203 }), true, "on the line (y 200), mouse slop 5");
+  assert.equal(primitive.hitStop({ x: 400, y: 207 }), false, "too far for a mouse");
+  assert.equal(primitive.hitStop({ x: 400, y: 210 }, { touch: true }), true, "a finger gets 12 px");
+  assert.equal(primitive.hitStop({ x: 100, y: 200 }), false, "left of where the plan starts is not the line");
+  assert.equal(primitive.hitStop({ x: 400, y: 150 }), false, "the Entry line is not the stop");
+  assert.equal(primitive.hitStop(null), false);
+  primitive.detached();
+  assert.equal(primitive.hitStop({ x: 400, y: 200 }), false, "detached: nothing to drag");
+});
+
+test("no Stop line, no stop drag", () => {
+  const primitive = new ChartProjectRoiPrimitive();
+  linear(primitive);
+  primitive.setModel({ lines: LINES.filter((line) => line.key !== "stop"), planTimeSec: 750 });
+  primitive.views[0].renderer().draw(fakeTarget().target);
+  assert.equal(primitive.hitStop({ x: 400, y: 200 }), false);
+});
+
+test("while dragging, the Stop line and label follow the drag price; clearing it goes back to the plan", () => {
+  let updates = 0;
+  const primitive = new ChartProjectRoiPrimitive();
+  primitive.attached({
+    chart: { timeScale: () => ({ timeToCoordinate: (time) => (time === 700 ? 200 : null) }) },
+    series: { priceToCoordinate: (price) => 150 - (Number(price) - 100) * 10, data: () => BARS },
+    requestUpdate() { updates += 1; },
+  });
+  primitive.setModel({ lines: LINES, planTimeSec: 750 });
+  const before = updates;
+  primitive.setDragStop({ price: 97, title: "Stop 97.00  −31%  105C $0.82  your stop" });
+  assert.equal(updates, before + 1, "a drag move repaints at once");
+  const { calls, target } = fakeTarget();
+  primitive.views[0].renderer().draw(target);
+  assert.deepEqual(calls.texts.map((item) => item.text), ["Target 110.00  +250%", "Entry 100.00  105C $1.20", "Stop 97.00  −31%  105C $0.82  your stop"]);
+  assert.equal(primitive.boxes.stop.y, 180 - BOX.height / 2, "the box sits on the dragged line (y 180)");
+  assert.equal(primitive.hitStop({ x: 400, y: 180 }), true, "the dragged line is the stop line");
+  assert.equal(primitive.dragging(), true);
+  primitive.setDragStop(null);
+  assert.equal(primitive.dragging(), false);
+  const back = fakeTarget();
+  primitive.views[0].renderer().draw(back.target);
+  assert.equal(back.calls.texts.at(-1).text, "Stop 95.00  −50%");
+});
+
+test("the Stop shows an up/down cursor under the mouse (Lightweight Charts hit test)", () => {
+  const primitive = new ChartProjectRoiPrimitive();
+  linear(primitive);
+  primitive.setModel({ lines: LINES, planTimeSec: 750 });
+  primitive.views[0].renderer().draw(fakeTarget().target);
+  assert.deepEqual(primitive.hitTest(400, 201), { cursorStyle: "ns-resize", externalId: "project-roi-stop", zOrder: "top" });
+  assert.equal(primitive.hitTest(400, 150), null);
+});
+
+test("a press arms a stop drag once it moves past 4 px, or a finger holds 200 ms", async () => {
+  const { stopDragArmed, STOP_DRAG_HOLD_MS, STOP_DRAG_MOVE_PX } = await import("./chartProjectRoiPrimitive.js");
+  assert.equal(STOP_DRAG_HOLD_MS, 200);
+  assert.equal(STOP_DRAG_MOVE_PX, 4);
+  assert.equal(stopDragArmed({ touch: false, dx: 0, dy: 3, heldMs: 900 }), false, "a mouse never arms by holding");
+  assert.equal(stopDragArmed({ touch: false, dx: 0, dy: 5, heldMs: 10 }), true);
+  assert.equal(stopDragArmed({ touch: false, dx: 5, dy: 0, heldMs: 10 }), true);
+  assert.equal(stopDragArmed({ touch: true, dx: 1, dy: 2, heldMs: 150 }), false);
+  assert.equal(stopDragArmed({ touch: true, dx: 1, dy: 2, heldMs: 200 }), true, "a finger held 200 ms");
+  assert.equal(stopDragArmed({ touch: true, dx: 0, dy: -6, heldMs: 20 }), true);
+});
+
+// Review 2026-12-06: with the Stop dragged close to Entry, a tap on the Entry box is still the Entry tap (it opens the
+// Entry box); the Stop line under it does not steal the press.
+test("the Entry box wins over a Stop line that runs under it", () => {
+  const primitive = new ChartProjectRoiPrimitive();
+  linear(primitive);
+  // Stop 99.90 is y 151, inside the Entry box (Entry line y 150).
+  primitive.setModel({ lines: [LINES[0], LINES[1], { key: "stop", price: 99.9, title: "Stop 99.90  −5%" }], planTimeSec: 750 });
+  primitive.views[0].renderer().draw(fakeTarget().target);
+  const entry = primitive.boxes.entry;
+  assert.ok(entry, "the Entry box was drawn");
+  const onEntry = { x: entry.x + 3, y: 151 };
+  assert.ok(onEntry.y >= entry.y && onEntry.y <= entry.y + entry.h, "the press is inside the Entry box");
+  assert.equal(primitive.hitStop(onEntry), false, "a press on the Entry box is the Entry tap, not a stop drag");
+  assert.equal(primitive.hitStop(onEntry, { touch: true }), false, "a finger on the Entry box too");
+  assert.equal(primitive.hitStop({ x: 450, y: 151 }), true, "the Stop line away from the boxes is still the stop");
+});
+
+// Review 2026-12-06: the price scale is not part of the Stop line; a drag on the axis at the stop's level is the
+// axis drag (price-scale zoom), not a stop drag.
+test("the Stop line ends at the pane's right edge (the price scale is not the line)", () => {
+  const primitive = new ChartProjectRoiPrimitive();
+  linear(primitive);
+  primitive.setModel({ lines: LINES, planTimeSec: 750 });
+  primitive.views[0].renderer().draw(fakeTarget(600, 300).target);
+  assert.equal(primitive.hitStop({ x: 595, y: 200 }), true, "inside the pane");
+  assert.equal(primitive.hitStop({ x: 601, y: 200 }), false, "past the pane: the price scale");
+  assert.equal(primitive.hitStop({ x: 640, y: 200 }, { touch: true }), false, "a finger on the price scale too");
+  assert.equal(primitive.hitTest(620, 200), null, "no up/down cursor on the price scale");
+});
+
+// Re-review 2026-12-06: the Stop box can end 4 px from the pane edge; a finger's 10 px slop around it must still not
+// reach onto the price scale.
+test("a finger on the price scale beside the Stop label is not a stop drag", () => {
+  const primitive = new ChartProjectRoiPrimitive();
+  linear(primitive);
+  primitive.setModel({ lines: LINES, planTimeSec: 750 });
+  primitive.views[0].renderer().draw(fakeTarget(600, 300).target);
+  primitive.boxes.stop = { x: 446, y: 193, w: 150, h: 14 };        // the box right up to the edge
+  assert.equal(primitive.hitStop({ x: 598, y: 200 }, { touch: true }), true, "on the box, inside the pane");
+  assert.equal(primitive.hitStop({ x: 604, y: 200 }, { touch: true }), false, "the slop past the edge is the price scale");
+});
+
+// Review 2026-12-06: a release commits the stop only after a real vertical move that changed the price by a cent.
+// A finger held then lifted, a sideways swipe, or a move back to the same cent saves nothing and sends nothing.
+test("a stop drag commits only after a vertical move that changed the stop by at least a cent", async () => {
+  const { stopDragCommitPrice } = await import("./chartProjectRoiPrimitive.js");
+  assert.equal(stopDragCommitPrice({ armed: true, maxDy: 30, startPrice: 95, price: 96.5 }), 96.5);
+  assert.equal(stopDragCommitPrice({ armed: true, maxDy: 0, startPrice: 95, price: 95 }), null, "held, then lifted");
+  assert.equal(stopDragCommitPrice({ armed: true, maxDy: 2, startPrice: 95, price: 95.2 }), null, "a sideways swipe (no vertical move)");
+  assert.equal(stopDragCommitPrice({ armed: true, maxDy: 40, startPrice: 95, price: 95.004 }), null, "back to the same cent");
+  assert.equal(stopDragCommitPrice({ armed: true, maxDy: 5, startPrice: 95, price: 95.01 }), 95.01, "one cent is a move");
+  assert.equal(stopDragCommitPrice({ armed: false, maxDy: 30, startPrice: 95, price: 96 }), null, "never armed");
+  assert.equal(stopDragCommitPrice({ armed: true, maxDy: 30, startPrice: 95, price: null }), null, "no price shown");
+  assert.equal(stopDragCommitPrice({ armed: true, maxDy: 30, startPrice: null, price: 96 }), 96, "no start price: the move decides");
+  assert.equal(stopDragCommitPrice({ armed: true, maxDy: -30, startPrice: 95, price: 94 }), 94, "upward moves count by size");
+});

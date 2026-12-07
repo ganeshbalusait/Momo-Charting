@@ -14,7 +14,11 @@ import {
   formatStrike,
   OI_STOP_OFFSET,
   PROJECT_ROI_STORAGE_KEY,
+  PROJECT_ROI_YOUR_STOP,
+  projectRoiClampStop,
   projectRoiPlanLines,
+  projectRoiStopAt,
+  projectRoiStopDragLimits,
   projectRoiStopPctText,
   projectRoiSwapSide,
   readProjectRoiPlans,
@@ -29,6 +33,10 @@ import EntryTradeBox from "./EntryTradeBox.jsx";
 import { freshRoiPlan, readRoiCarry, roiCarryFrom, roiCarryFromPlans, roiPlanOnArrival, writeRoiCarry } from "./chartRoiCarry.js";
 import TradeCheck from "./TradeCheck.jsx";
 import { useCanTrade } from "./featureAccess.js";
+import { MOVE_STOP_URL, TICKER_TRADER_URL, chartRunFor, moveStopRequest, moveStopText } from "./tickerTrader.js";
+
+// How long the one line under the plan ("Stop moved to 189.40 in the Ticker trader + Webull practice.") stays.
+const STOP_NOTE_MS = 6000;
 
 // One copy of the saved plans for the whole page. Every chart panel showing
 // the same ticker (multi-chart, big screen, the maximized chart) reads and
@@ -91,6 +99,8 @@ export default function ChartProjectRoiCard({
   // App.jsx's price-range fit reads this, so target and stop stay on screen.
   autoscaleRef = null,
   onPlanPricesChange,
+  // App.jsx's chart gestures drag the Stop through this (2026-12-06): {hit, move, end}.
+  labelDragRef = null,
   open = false,
   onClose,
 }) {
@@ -138,6 +148,18 @@ export default function ChartProjectRoiCard({
     const base = current[ticker] || freshRoiPlan(carry, spot);
     savePlans({ ...current, [ticker]: { ...base, ...changes } }, ticker);
   };
+  const updatePlanRef = useRef(updatePlan);
+  updatePlanRef.current = updatePlan;
+  const tickerRef = useRef(ticker);
+  tickerRef.current = ticker;
+  // The one line under the plan after a stop drag moved (or could not move) a running trade's stop.
+  const [stopNote, setStopNote] = useState(null);
+  useEffect(() => {
+    if (!stopNote) return undefined;
+    const timer = window.setTimeout(() => setStopNote(null), STOP_NOTE_MS);
+    return () => window.clearTimeout(timer);
+  }, [stopNote]);
+  useEffect(() => { setStopNote(null); }, [ticker]);
   // Call <-> Put switches the side being edited; the other side's strike,
   // fill and target are kept (projectRoiSwapSide).
   const editSide = (side) => {
@@ -186,6 +208,10 @@ export default function ChartProjectRoiCard({
   const drawnRef = useRef(new Map());
   const linesRef = useRef(lines);
   linesRef.current = lines;
+  const resultRef = useRef(result);
+  resultRef.current = result;
+  const showRef = useRef(show);
+  showRef.current = show;
   useEffect(() => {
     const series = seriesRef?.current?.candleSeries;
     if (!series || !lineSet) return undefined;
@@ -214,7 +240,10 @@ export default function ChartProjectRoiCard({
   }, [seriesRef, seriesVersion, lineSet]);
   const linesKey = lines.map((line) => `${line.key}:${line.price}:${line.title}`).join("|");
   useEffect(() => {
+    const dragging = primitiveRef.current?.dragging?.() === true;
     linesRef.current.forEach((line) => {
+      // Mid-drag the Stop's axis tag follows the finger, not the plan.
+      if (dragging && line.key === "stop") return;
       try { drawnRef.current.get(line.key)?.applyOptions({ price: line.price }); } catch { /* Rebuild in progress. */ }
     });
     if (autoscaleRef) autoscaleRef.current = linesRef.current.map((line) => line.price);
@@ -243,6 +272,7 @@ export default function ChartProjectRoiCard({
       // 2026-12-02: only for an account with Webull and Trade (the owner, or one he switches on in Settings).
       onLabelClick: (key) => { if (key === "entry" && canTradeRef.current) setEntryAsk({ state: "ask", text: "", openedAt: Date.now() }); },
       onEntryBox: (box) => { if (markerRef.current) markerRef.current.dataset.entryBox = box; },
+      onStopBox: (box) => { if (markerRef.current) markerRef.current.dataset.stopBox = box; },
     });
     primitive.setModel({ lines: linesRef.current, planTimeSec: planTimeRef.current });
     series.attachPrimitive(primitive);
@@ -253,6 +283,87 @@ export default function ChartProjectRoiCard({
     };
   }, [seriesRef, seriesVersion, lineSet]);
   useEffect(() => () => { if (autoscaleRef) autoscaleRef.current = []; }, [autoscaleRef]);
+
+  // A stop drag moved the plan's stop: a running chart-Entry trade of this ticker and side follows it (2026-12-06).
+  // Only for an account that trades; one GET of the Ticker trader list, then one POST move-stop when a run is found.
+  // `contract`: the card's option at the release. Its option stop price goes only to a run holding that same contract
+  // (review 2026-12-06); a run on another strike or expiry gets the stock stop only.
+  const sendRunningStop = async (name, side, priced, contract) => {
+    if (!canTradeRef.current || !priced) return;
+    let run = null;
+    try {
+      const res = await fetch(TICKER_TRADER_URL, { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) });
+      if (!res.ok) return;
+      run = chartRunFor(await res.json(), name, side);
+    } catch {
+      return;
+    }
+    const body = moveStopRequest(run, priced, contract);
+    if (!body) return;
+    let status = 0;
+    let reply = null;
+    try {
+      const res = await fetch(MOVE_STOP_URL, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+      status = res.status;
+      reply = await res.json().catch(() => null);
+    } catch { /* No answer: said below. */ }
+    if (tickerRef.current === name) setStopNote({ text: moveStopText(status, reply, body.stopStock), ok: status >= 200 && status < 300 && reply?.ok !== false });
+  };
+  const sendRunningStopRef = useRef(sendRunningStop);
+  sendRunningStopRef.current = sendRunningStop;
+
+  // Drag the Stop (2026-12-06, "HOLD the SL to move above or below"). App.jsx claims the press and turns the finger
+  // into prices; this moves only the Stop line, its label and its axis tag while it moves (no React render, no plan
+  // save, no price-range re-fit), and saves the stop once on release.
+  useEffect(() => {
+    if (!labelDragRef) return undefined;
+    const marker = (price) => { if (markerRef.current) markerRef.current.dataset.stopDrag = price == null ? "" : price.toFixed(2); };
+    const api = {
+      hit: (point, touch) => Boolean(resultRef.current && projectRoiStopDragLimits(resultRef.current)
+        && linesRef.current.some((line) => line.key === "stop")
+        && primitiveRef.current?.hitStop(point, { touch })),
+      // Where the Stop line is now (pane y), so the line keeps its distance from the finger (the box can sit off it).
+      stopY: () => {
+        const line = linesRef.current.find((item) => item.key === "stop");
+        const y = line ? seriesRef?.current?.candleSeries?.priceToCoordinate(line.price) : null;
+        return Number.isFinite(y) ? y : null;
+      },
+      // The plan's stop at the press, so App saves a release only when it changed the stop by a cent.
+      stopPrice: () => {
+        const price = Number(linesRef.current.find((item) => item.key === "stop")?.price);
+        return Number.isFinite(price) && price > 0 ? price : null;
+      },
+      move: (price) => {
+        const at = projectRoiClampStop(resultRef.current, price);
+        const priced = at == null ? null : projectRoiStopAt(resultRef.current, at);
+        if (!priced) return null;
+        const merged = { ...resultRef.current, ...priced };
+        const title = chartPlanLines(showRef.current, projectRoiPlanLines(merged), merged, null).find((line) => line.key === "stop")?.title || "";
+        primitiveRef.current?.setDragStop({ price: at, title });
+        try { drawnRef.current.get("stop")?.applyOptions({ price: at }); } catch { /* Rebuild in progress. */ }
+        marker(at);
+        return at;
+      },
+      end: (price) => {
+        primitiveRef.current?.setDragStop(null);
+        marker(null);
+        const at = price == null ? null : projectRoiClampStop(resultRef.current, price);
+        const priced = at == null ? null : projectRoiStopAt(resultRef.current, at);
+        const side = resultRef.current?.side;
+        if (!priced) {
+          // A tap, or no stop any more: the axis tag goes back to the plan's stop.
+          const line = linesRef.current.find((item) => item.key === "stop");
+          try { if (line) drawnRef.current.get("stop")?.applyOptions({ price: line.price }); } catch { /* Rebuild in progress. */ }
+          return;
+        }
+        updatePlanRef.current({ stop: at });
+        sendRunningStopRef.current(tickerRef.current, side, priced, resultRef.current?.contract?.symbol || "");
+      },
+    };
+    labelDragRef.current = api;
+    return () => { if (labelDragRef.current === api) labelDragRef.current = null; };
+  }, [labelDragRef]);
   useEffect(() => {
     if (lineSet || !autoscaleRef) return;
     autoscaleRef.current = [];
@@ -266,10 +377,16 @@ export default function ChartProjectRoiCard({
   // lists what was drawn (key:price:label) for the panel.
   // data-drawn: label boxes the overlay drew inside the pane (target|entry|stop).
   const tagLines = lines.length ? <i hidden ref={markerRef} data-testid="chart-project-roi-lines" data-lines={linesKey} /> : null;
+  // After a stop drag: where the running trade's stop went, or why not, for a few seconds (2026-12-06).
+  const stopLine = stopNote ? <p role="status" data-testid="chart-stop-note" data-ok={stopNote.ok ? "1" : "0"} style={{
+    position: "absolute", left: 8, bottom: 30, zIndex: 6, margin: 0, maxWidth: "calc(100% - 96px)", padding: "3px 8px",
+    borderRadius: 6, font: "600 11px/1.35 system-ui, sans-serif", pointerEvents: "none",
+    background: "rgba(10, 14, 22, 0.92)", color: stopNote.ok ? "#9dffc4" : "#ff8a95", border: `1px solid ${stopNote.ok ? "#2f7a4f" : "#7a2f39"}`,
+  }}>{stopNote.text}</p> : null;
   // Entry tapped on the chart (2026-12-01): the shared Entry box (EntryTradeBox.jsx) with the chart's contract.
   const entryBox = <EntryTradeBox ticker={ticker} result={result} plan={savedPlan}
     openedAt={entryAsk?.openedAt || 0} onClose={() => setEntryAsk(null)} />;
-  const marker = tagLines || entryBox ? <>{tagLines}{entryBox}</> : null;
+  const marker = tagLines || entryBox || stopLine ? <>{tagLines}{stopLine}{entryBox}</> : null;
   // The Odds button is in the toolbar next to ROI, on a phone too (2026-11-16;
   // it was a floating button at the bottom of the chart).
   if (!shown || !result) return marker;
@@ -293,7 +410,7 @@ export default function ChartProjectRoiCard({
             </p>)}
           {side.stopStock ? <p className="chart-project-roi-line is-stop">
             {projectRoiStopPctText(side)} ({formatDollars(side.stopLoss)}) if {ticker} tags {side.stopStock.toFixed(2)}
-            {side.stopWall ? <small> ({OI_STOP_OFFSET} {side.side === "PUT" ? "over" : "under"} the {side.stopWall.price.toFixed(2)} OI level)</small> : null}
+            {side.stopManual ? <small> ({PROJECT_ROI_YOUR_STOP})</small> : side.stopWall ? <small> ({OI_STOP_OFFSET} {side.side === "PUT" ? "over" : "under"} the {side.stopWall.price.toFixed(2)} OI level)</small> : null}
           </p> : null}
           {/* The contract prices to type into the broker (his ask, 2026-11-11):
               buy at the entry, limit-sell at the projected target price, stop
@@ -468,8 +585,14 @@ export default function ChartProjectRoiCard({
           </label>
           <label>
             <span>Stop</span>
-            <input aria-label="Stop stock price" readOnly value={result.stopStock ? result.stopStock.toFixed(2) : "—"} />
-            <small>auto {projectRoiStopPctText(result)}{result.stopWall ? ` · ${OI_STOP_OFFSET} ${result.side === "PUT" ? "over" : "under"} ${result.stopWall.price.toFixed(2)} OI` : ""}</small>
+            <input aria-label="Stop stock price" readOnly value={result.stopStock ? result.stopStock.toFixed(2) : "—"}
+              title="Drag the Stop line on the chart to move it" />
+            {result.stopManual || result.stopInvalid ? <button type="button" className="chart-project-roi-ask" data-testid="chart-roi-stop-auto"
+              onClick={() => updatePlan({ stop: null })}
+              title={`Back to the automatic stop (${result.autoStopStock ? result.autoStopStock.toFixed(2) : "—"})`}>↺ auto</button> : null}
+            <small>{result.stopManual
+              ? `${PROJECT_ROI_YOUR_STOP} · ${projectRoiStopPctText(result)}`
+              : `auto ${projectRoiStopPctText(result)}${result.stopWall ? ` · ${OI_STOP_OFFSET} ${result.side === "PUT" ? "over" : "under"} ${result.stopWall.price.toFixed(2)} OI` : ""}${result.stopInvalid ? " · your stop is past the Entry line" : ""}`}</small>
           </label>
         </div>
         {sidePlan(result)}
