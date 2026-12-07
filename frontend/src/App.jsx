@@ -74,6 +74,7 @@ import AgxMark from "./AgxMark";
 import MomxScannerPanel, { activeScannerTicker, subscribeScannerTicker } from "./MomxScannerPanel.jsx";
 import BotPanel, { openBotLink } from "./BotPanel.jsx";
 import FeatureAccessSettings from "./FeatureAccessSettings.jsx";
+import EngineRestartSettings from "./EngineRestartSettings.jsx";
 import { setAccessUser, useCanTrade } from "./featureAccess.js";
 import EntryTradeBox from "./EntryTradeBox.jsx";
 import { chainCellSide, chainEntryResult } from "./chartEntryTrade.js";
@@ -32869,6 +32870,7 @@ function TradingWorkspace({ authUser, onLogout }) {
                 </section>
               ) : null}
               <FeatureAccessSettings />
+              <EngineRestartSettings />
               {authUser.isAdmin ? (
                 <section className="data-card admin-users-card">
                   <div className="table-toolbar">

@@ -1,0 +1,10 @@
+/* Settings, "Scanner engine" (2026-12-07): the owner's Restart scanner engine button. */
+.engine-restart-body { display: grid; gap: 12px; padding: 18px; }
+.engine-restart-body small { margin: 0; color: #828290; font-size: 12px; overflow-wrap: anywhere; }
+.engine-restart-confirm { display: grid; gap: 10px; padding: 12px; border: 1px solid #5a3a2a; border-radius: 10px; background: #221a16; }
+.engine-restart-confirm small { color: #d8c0b0; }
+.engine-restart-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.engine-restart-button { min-height: 36px; padding: 6px 14px; border-radius: 999px; border: 1px solid #3c3c42; background: #1c1c20; color: #e6e6ec; cursor: pointer; }
+.engine-restart-button.is-danger { background: #7a2e1f; border-color: #a2412c; color: #fff; }
+.engine-restart-button:disabled { cursor: default; opacity: 0.6; }
+.engine-restart-body .engine-restart-message { color: #c8c8d0; }

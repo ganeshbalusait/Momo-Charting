@@ -24973,12 +24973,13 @@ class ApiHandler(BaseHTTPRequestHandler):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": "Webull and Trade are switched off for this account."})
                         return
                 elif parsed.path in ("/api/momx-scanner/data-source", "/api/momx-scanner/paper-experiment-decision",
-                                     "/api/momx-scanner/paper-control") or parsed.path.startswith("/api/momx-scanner/bot-accounts/"):
+                                     "/api/momx-scanner/paper-control", "/api/momx-scanner/engine/restart") or parsed.path.startswith("/api/momx-scanner/bot-accounts/"):
                     # The "TOS" checkbox switches the scanner's data source for
                     # EVERY viewer (2026-09-30) - admin only, like preflight.
                     # Paper 5 rule Approve / Reject (2026-11-05) - admin only.
                     # Scorecard Pause / Resume / Remove stuck order (2026-11-09) - admin only.
                     # Bot accounts Reset / money per trade (2026-11-26) - admin only.
+                    # Settings "Restart scanner engine" (2026-12-07) - admin only.
                     # The worker re-checks the forwarded X-AGX-User too.
                     if self._require_admin_user() is None:
                         return

@@ -461,6 +461,14 @@ class Handler(BaseHTTPRequestHandler):
                 service.note_viewed(wanted)
                 self._json(HTTPStatus.OK, service.snapshot(wanted, direction))
                 return
+            if path == "/api/momx-scanner/engine":
+                # Settings "Restart scanner engine" (2026-12-07): when this engine started - owner only.
+                if not viewer_is_admin(self.headers.get("X-AGX-User")):
+                    self._json(HTTPStatus.FORBIDDEN, {"error": "admin only"})
+                    return
+                from momx import engine_restart
+                self._json(HTTPStatus.OK, engine_restart.status())
+                return
             if path == "/api/momx-scanner/chart-pattern":
                 # Breakout / Breakdown pattern lines for a chart (any ticker, D/W/M).
                 from momx import monthly_breakout
@@ -918,6 +926,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/api/momx-scanner/movers/refresh":
                 self._json(HTTPStatus.OK, _movers_refresh())
+                return
+            if path == "/api/momx-scanner/engine/restart":
+                # Settings "Restart scanner engine" (2026-12-07, his "Don't restart the pc required restart the
+                # app"): answer, wait for any Ticker trader / Webull practice save, then end; the PC watchdog
+                # starts the new engine within about 15 s. Owner only, re-checked here. No order is touched.
+                who = self.headers.get("X-AGX-User")
+                if not viewer_is_admin(who):
+                    self._json(HTTPStatus.FORBIDDEN, {"error": "admin only"})
+                    return
+                from momx import engine_restart
+                self._json(HTTPStatus.OK, engine_restart.ask(who))
                 return
             if path.startswith("/api/momx-scanner/ticker-trader/"):
                 # Ticker trader buttons (2026-11-13): Trade, Stop, Reset, Trade again.
