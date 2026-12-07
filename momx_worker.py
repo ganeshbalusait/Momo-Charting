@@ -61,6 +61,8 @@ _MOMO = {
     "users": {},   # email -> {"cooldown": {sym: epoch}, "alerts": [...]}
 }
 _MOMO_LOCK = _threading.Lock()
+#: The chart Entry route (2026-12-07 review): start_chart + open_trade + set_follow as one step, one tap at a time.
+_ENTRY_LOCK = _threading.Lock()
 _MOMO_ALERT_CAP = 20
 _MOMO_EVAL_SECONDS = 10.0
 
@@ -582,7 +584,8 @@ class Handler(BaseHTTPRequestHandler):
                     "quoteAt": ticker_trader._num(_en_quote.get("quoteAt")),
                     "live": bool(_en_mid) and ticker_trader.fresh(_en_quote, _tt._clock()),
                     "defaultQty": _tt.default_qty(_en_mid) if _en_mid else None,
-                    "busy": _en_info["busy"], "busyText": _en_info["busyText"], "windowOpen": _en_info["windowOpen"],
+                    "busy": _en_info["busy"], "busyText": _en_info["busyText"], "pending": _en_info.get("pending"),
+                    "windowOpen": _en_info["windowOpen"],
                     "account": _en_info["account"], "mode": _wb_mode, "destination": _webull_destination(_wb_mode)})
                 return
             if path == "/api/momx-scanner/ticker-trader/webull":
@@ -1030,41 +1033,48 @@ class Handler(BaseHTTPRequestHandler):
                             _wb_on = _wb is not None and _wb.mode() != "off"
                         except Exception:  # noqa: BLE001 - no mode read: the simulated trade runs alone
                             _wb_on = False
-                        _tt_run = _tt.start_chart(
-                            body.get("ticker"), body.get("side"), contract=body.get("contract"),
-                            strike=body.get("strike"), expiry=body.get("expiry"), price=body.get("price"),
-                            qty=body.get("qty"), stop_stock=body.get("stopStock"), follow=_wb_on,
-                            stop_loss_pct=body.get("stopLossPct"))
-                        _tt_chart = _tt_run.get("chart") or {}
-                        if _wb is None:
-                            _wb_out = {"mode": None, "accounts": [], "error": WEBULL_NOT_RUNNING}
-                        else:
-                            try:
-                                _wb_out = _wb.open_trade({
-                                    "entryId": _tt_chart.get("entryId"), "ticker": _tt_run.get("ticker"),
-                                    "side": _tt_run.get("side"), "contract": _tt_chart.get("contract"),
-                                    "strike": _tt_chart.get("strike"), "expiry": _tt_chart.get("expiry"),
-                                    "price": _tt_chart.get("limit"), "qty": _tt_chart.get("qty"),
-                                    "stopStock": _tt_chart.get("stopStock"),
-                                    "stopLossPct": _tt_chart.get("stopLossPct")})
-                            except Exception as exc:  # noqa: BLE001 - the simulated trade stands regardless
-                                print(f"[webull-paper] open_trade failed: {type(exc).__name__}: {exc}", flush=True)
-                                _wb_out = {"mode": None, "accounts": [],
-                                           "error": "Webull practice could not take this trade."}
+                        # Review 2026-12-07: one Entry at a time, from the replace to the Webull legs and
+                        # set_follow. Two taps at once (phone + desktop, two chart boxes) otherwise both
+                        # replace the same pending run and both send a live buy, one followed by nothing.
+                        with _ENTRY_LOCK:
+                            _tt_run = _tt.start_chart(
+                                body.get("ticker"), body.get("side"), contract=body.get("contract"),
+                                strike=body.get("strike"), expiry=body.get("expiry"), price=body.get("price"),
+                                qty=body.get("qty"), stop_stock=body.get("stopStock"), follow=_wb_on,
+                                stop_loss_pct=body.get("stopLossPct"),
+                                # 2026-12-07: a pending Entry (nothing bought) is replaced; its Webull practice legs are
+                                # cancelled in the app inside the Ticker trader's lock (its tick takes the same order).
+                                replace=_wb.replace_entry if _wb is not None else None)
+                            _tt_chart = _tt_run.get("chart") or {}
+                            if _wb is None:
+                                _wb_out = {"mode": None, "accounts": [], "error": WEBULL_NOT_RUNNING}
+                            else:
                                 try:
-                                    # Review 2026-12-03: the legs can be live even though saving them failed; the
-                                    # Simulation then follows them instead of saying nothing was bought.
-                                    _wb_state = _wb.entry_state(_tt_chart.get("entryId"))
-                                except Exception:  # noqa: BLE001
-                                    _wb_state = None
-                                if _wb_state:
-                                    _wb_out = {"mode": _wb.mode(), "accounts": [_wb_state.get("account")], "error": None}
-                        if _wb_on:
-                            _tt_took = _wb_out.get("accounts") if not _wb_out.get("error") else None
-                            _tt_now = _tt.set_follow(_tt_run.get("id"), _tt_chart.get("entryId"), _tt_took,
-                                                     _wb_out.get("error"))
-                            if _tt_now is not None:
-                                _tt_run = _tt_now
+                                    _wb_out = _wb.open_trade({
+                                        "entryId": _tt_chart.get("entryId"), "ticker": _tt_run.get("ticker"),
+                                        "side": _tt_run.get("side"), "contract": _tt_chart.get("contract"),
+                                        "strike": _tt_chart.get("strike"), "expiry": _tt_chart.get("expiry"),
+                                        "price": _tt_chart.get("limit"), "qty": _tt_chart.get("qty"),
+                                        "stopStock": _tt_chart.get("stopStock"),
+                                        "stopLossPct": _tt_chart.get("stopLossPct")})
+                                except Exception as exc:  # noqa: BLE001 - the simulated trade stands regardless
+                                    print(f"[webull-paper] open_trade failed: {type(exc).__name__}: {exc}", flush=True)
+                                    _wb_out = {"mode": None, "accounts": [],
+                                               "error": "Webull practice could not take this trade."}
+                                    try:
+                                        # Review 2026-12-03: the legs can be live even though saving them failed; the
+                                        # Simulation then follows them instead of saying nothing was bought.
+                                        _wb_state = _wb.entry_state(_tt_chart.get("entryId"))
+                                    except Exception:  # noqa: BLE001
+                                        _wb_state = None
+                                    if _wb_state:
+                                        _wb_out = {"mode": _wb.mode(), "accounts": [_wb_state.get("account")], "error": None}
+                            if _wb_on:
+                                _tt_took = _wb_out.get("accounts") if not _wb_out.get("error") else None
+                                _tt_now = _tt.set_follow(_tt_run.get("id"), _tt_chart.get("entryId"), _tt_took,
+                                                         _wb_out.get("error"))
+                                if _tt_now is not None:
+                                    _tt_run = _tt_now
                         self._json(HTTPStatus.OK, {"ok": True, "run": _tt_run, "account": _tt.account(),
                                                    "webull": _wb_out})
                         return

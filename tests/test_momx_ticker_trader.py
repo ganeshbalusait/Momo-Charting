@@ -1351,18 +1351,129 @@ def test_start_chart_waits_then_buys_at_the_ask_when_it_reaches_the_limit(world)
     assert chains_asked == [] and len(world.calls) == 2 and all(set(c) == {CALL, "NVDA"} for c in world.calls)
 
 
-def test_start_chart_refuses_a_second_run_for_the_same_ticker_side(world):
-    trader = world.trader()
-    start_on_chart(trader)
+HOLDING = "Already holding NVDA Call in the Ticker trader: stop it first."
+
+
+def test_start_chart_refuses_a_second_run_while_the_ticker_side_holds_a_trade(world):
+    trader = chart_bought(world)                             # a chart trade is open (bought) on NVDA-CALL
     with pytest.raises(TraderError) as again:
         start_on_chart(trader, price=1.5)
-    assert again.value.status == 409 and again.value.message == "Already in the Ticker trader, stop it first."
+    assert again.value.status == 409 and again.value.message == HOLDING
+    assert run_of(trader)["open"]["limit"] == 1.1
     page = World(world.dir.parent / "page")
     trader2 = bought(page)                                   # a Ticker-page trade is open on NVDA-CALL
     with pytest.raises(TraderError) as busy:
         start_on_chart(trader2)
-    assert busy.value.status == 409 and busy.value.message == "Already in the Ticker trader, stop it first."
+    assert busy.value.status == 409 and busy.value.message == HOLDING
     assert "chart" not in run_of(trader2) and "mode" not in run_of(trader2)["open"]
+
+
+def test_a_new_entry_replaces_a_pending_one_with_a_new_entry_id(world):
+    """2026-12-07, his words: "I want to trade even it's pending". Nothing bought yet: the new Entry replaces it."""
+    trader = world.trader()
+    first = start_on_chart(trader, price=1.96, qty=1)["chart"]
+    asked = []
+    out = trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=2.75, qty=2,
+                             stop_stock=96.0, replace=lambda old, why: asked.append((old, why)) or True)
+    chart = out["chart"]
+    assert asked == [(first["entryId"], "Replaced by your new Entry at $2.75.")]
+    assert chart["entryId"] != first["entryId"] and chart["entryId"].startswith("NVDA-CALL-")
+    assert chart["entryId"].rpartition("-")[2].isdigit()                 # Stop on the run still finds its legs
+    assert (chart["limit"], chart["qty"], chart["stopStock"]) == (2.75, 2, 96.0)
+    assert out["status"] == "waiting" and out["open"] is None
+    assert out["note"].startswith("Replaced your pending $1.96 entry with $2.75.")
+    assert out["replaced"]["text"] == "Replaced your pending $1.96 entry with $2.75."
+    assert out["replaced"]["from"] == first["entryId"] and out["replaced"]["to"] == chart["entryId"]
+    assert len(trader.snapshot()["runs"]) == 1
+    # The new limit is the one that buys.
+    world.set(100, bid=2.6, ask=2.7)
+    world.step(trader)
+    assert run_of(trader)["open"]["entry"] == 2.7 and run_of(trader)["open"]["entryId"] == chart["entryId"]
+
+
+def test_a_new_entry_on_another_contract_also_replaces_and_says_so(world):
+    trader = world.trader()
+    start_on_chart(trader, price=1.96, qty=1)
+    other = "NVDA  261120C00105000"
+    out = start_on_chart(trader, price=1.20, qty=1, contract=other, strike=105)
+    assert out["chart"]["contract"] == other and out["chart"]["strike"] == 105.0
+    assert out["replaced"]["text"] == ("Replaced your pending $1.96 entry on the 104 Call 2026-11-20 "
+                                       "with $1.20 on the 105 Call 2026-11-20.")
+
+
+def test_a_pending_entry_whose_webull_leg_bought_is_refused_and_unchanged(world):
+    trader = world.trader()
+    first = start_on_chart(trader, price=1.96, qty=1)["chart"]
+    with pytest.raises(TraderError) as held:
+        trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=2.75, qty=1,
+                           stop_stock=None, replace=lambda old, why: False)
+    assert held.value.status == 409 and held.value.message == HOLDING
+    assert trader.chart_run("NVDA-CALL") == first and "replaced" not in run_of(trader)
+
+
+def test_a_pending_entry_whose_webull_buy_is_still_at_webull_waits_and_is_unchanged(world):
+    """Review 2026-12-07: the old buy is at Webull and may already have filled there. It is only cancelled now; the
+    run keeps following the OLD entry (a late fill is its trade), and this Entry is refused until Webull settles."""
+    trader = world.trader()
+    first = start_on_chart(trader, price=1.96, qty=1)["chart"]
+    asked = []
+    for _ in range(2):
+        with pytest.raises(TraderError) as wait:
+            trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=2.75, qty=2,
+                               stop_stock=None, replace=lambda old, why: asked.append(old) or "cancelling")
+        assert wait.value.status == 409 and wait.value.message == ticker_trader.cancelling_text(1.96)
+    assert wait.value.message.startswith("Cancelling your pending $1.96 buy at Webull first")
+    assert asked == [first["entryId"]] * 2
+    assert trader.chart_run("NVDA-CALL") == first and "replaced" not in run_of(trader)
+    assert run_of(trader)["status"] == "waiting" and run_of(trader)["note"] == ticker_trader.cancelling_text(1.96)
+    # Webull settled with nothing bought: the next tap replaces it.
+    out = trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=2.75, qty=2,
+                             stop_stock=None, replace=lambda old, why: "replaced")
+    assert out["chart"]["limit"] == 2.75 and out["replaced"]["from"] == first["entryId"]
+
+
+def test_a_held_verdict_from_webull_refuses_as_holding(world):
+    trader = world.trader()
+    first = start_on_chart(trader, price=1.96, qty=1)["chart"]
+    with pytest.raises(TraderError) as held:
+        trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=2.75, qty=1,
+                           stop_stock=None, replace=lambda old, why: "held")
+    assert held.value.status == 409 and held.value.message == HOLDING
+    assert trader.chart_run("NVDA-CALL") == first
+
+
+def test_a_followed_pending_entry_without_webull_running_is_refused(world):
+    trader = world.trader()
+    trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.96, qty=1,
+                       stop_stock=None, follow=True)
+    with pytest.raises(TraderError) as off:
+        start_on_chart(trader, price=2.75)
+    assert off.value.status == 409 and off.value.message == ticker_trader.NO_WEBULL_REPLACE_TEXT
+    assert trader.chart_run("NVDA-CALL")["limit"] == 1.96
+
+
+def test_replacing_in_the_same_second_still_gets_a_new_entry_id(world):
+    trader = world.trader()
+    ids = [start_on_chart(trader, price=p)["chart"]["entryId"] for p in (1.0, 1.1, 1.2)]
+    assert len(set(ids)) == 3
+
+
+def test_replacing_a_pending_run_is_not_counted_twice_toward_max_runs(world, monkeypatch):
+    monkeypatch.setattr(ticker_trader, "MAX_RUNS", 1)
+    trader = world.trader()
+    start_on_chart(trader, price=1.96)
+    assert start_on_chart(trader, price=2.75)["chart"]["limit"] == 2.75       # the run being replaced counts once
+    with pytest.raises(TraderError) as full:
+        start_on_chart(trader, side="PUT", contract=PUT, strike=96)
+    assert full.value.status == 409 and full.value.message == ticker_trader.full_text()
+
+
+def test_a_ticker_page_buy_waiting_is_replaced_by_a_chart_entry(world):
+    trader = world.trader()
+    trader.start("NVDA", "CALL")                             # waiting for its pick; nothing bought
+    out = start_on_chart(trader, price=1.5)
+    assert out["chart"]["limit"] == 1.5 and out["replaced"]["from"] is None
+    assert out["replaced"]["text"] == "Replaced your pending Ticker trader buy with your $1.50 entry."
 
 
 def test_start_chart_refuses_outside_the_trade_window(world):
@@ -1535,10 +1646,15 @@ def test_trade_again_after_a_chart_trade_is_a_normal_run(world):
 def test_entry_info_reports_busy_and_window(world):
     trader = world.trader()
     info = trader.entry_info("nvda", "call")
-    assert info == {"busy": False, "busyText": "", "windowOpen": True, "account": trader.account()}
-    start_on_chart(trader)
+    assert info == {"busy": False, "busyText": "", "pending": None, "windowOpen": True, "account": trader.account()}
+    start_on_chart(trader, price=1.96, qty=1)
+    info = trader.entry_info("NVDA", "CALL")             # 2026-12-07: pending is not busy; a new Entry replaces it
+    assert info["busy"] is False and info["busyText"] == ""
+    assert info["pending"] == {"limit": 1.96, "qty": 1, "contract": CALL}
+    world.set(100, bid=1.8, ask=1.9)
+    world.step(trader)                                   # bought: now it holds a trade
     info = trader.entry_info("NVDA", "CALL")
-    assert info["busy"] is True and info["busyText"] == "Already in the Ticker trader, stop it first."
+    assert info["busy"] is True and info["busyText"] == HOLDING and info["pending"] is None
     assert trader.entry_info("NVDA", "PUT")["busy"] is False
     world.now = datetime(2026, 11, 13, 15, 51, 0, tzinfo=ET)
     assert trader.entry_info("NVDA", "PUT")["windowOpen"] is False
@@ -2032,3 +2148,14 @@ def test_stock_now_reads_a_fresh_stock_price_or_none(world):
         raise TimeoutError("no answer")
     trader._quotes_fetch = broken
     assert trader.stock_now("NVDA") is None
+
+
+def test_entry_info_is_busy_when_the_webull_leg_bought_before_the_sim_read_it(world):
+    """2026-12-07: the run still says waiting, but Webull practice already filled its buy: that is a held trade."""
+    trader, webull, entry = follower(world)
+    webull.by_id[entry] = leg_state(filled=0, paid=None, status="buying")
+    info = trader.entry_info("NVDA", "CALL")
+    assert info["busy"] is False and info["pending"] == {"limit": 1.1, "qty": 3, "contract": CALL}
+    webull.by_id[entry] = leg_state(filled=1, paid=1.05)
+    info = trader.entry_info("NVDA", "CALL")
+    assert info["busy"] is True and info["busyText"] == HOLDING and info["pending"] is None

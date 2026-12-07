@@ -93,7 +93,7 @@ def test_entry_info_gives_the_live_mid_default_contracts_and_destination(tmp_pat
             world.broken = False
             world.trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry="2026-11-20", price=1.1,
                                      qty=3, stop_stock=100)
-            _, busy = api.get(INFO, headers=ADMIN)
+            _, pending = api.get(INFO, headers=ADMIN)
             bad_status, _ = api.get(f"{ROUTE}/entry?ticker=NV1DA&side=CALL&contract=x", headers=ADMIN)
         # The proxy relays a GET refusal's status; the worker's own answer carries the words.
         bad = worker.get(f"{ROUTE}/entry?ticker=NV1DA&side=CALL&contract=x",
@@ -105,7 +105,10 @@ def test_entry_info_gives_the_live_mid_default_contracts_and_destination(tmp_pat
     assert info["mode"] == "margin" and info["destination"] == "Ticker trader + Webull Margin"
     assert stale["live"] is False and stale["mid"] == 1.05          # a stale quote is shown, never called live
     assert broken_status == 200 and broken["live"] is False and broken["mid"] is None and broken["bid"] is None
-    assert busy["busy"] is True and busy["busyText"] == ticker_trader.BUSY_TEXT
+    assert info["pending"] is None
+    # 2026-12-07: a run only waiting for its buy is not busy; the box says a new Entry replaces it.
+    assert pending["busy"] is False and pending["busyText"] == ""
+    assert pending["pending"] == {"limit": 1.1, "qty": 3, "contract": CALL}
     assert bad_status == 400 and "Type a ticker" in bad["error"]
 
 
@@ -129,19 +132,25 @@ def test_entry_trade_starts_the_sim_and_sends_one_buy_to_margin(tmp_path, monkey
     assert [leg["entryId"] for leg in legs] == [run["chart"]["entryId"]]
 
 
+HOLDING = "Already holding NVDA Call in the Ticker trader: stop it first."
+
+
 def test_entry_trade_refused_when_a_run_is_open_sends_nothing_to_webull(tmp_path, monkeypatch, world):
-    world.trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry="2026-11-20", price=1.0,
-                             qty=1, stop_stock=None)                # a run already waiting for its buy
+    world.trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry="2026-11-20", price=1.1,
+                             qty=1, stop_stock=None)
+    world.trader.tick()                                             # bought at the 1.10 ask: a held trade
+    assert world.trader.snapshot()["runs"][0]["status"] == "open"
     with running_worker(tmp_path, monkeypatch) as worker:
         worker.as_admin(monkeypatch, email=OWNER)
         with running_api(worker_port=worker.port) as api:
             busy_status, busy = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
             world.trader.stop("NVDA-CALL")
+            world.trader.tick()                                     # the held trade sells at the fresh bid
             world.now = world.now.replace(hour=15, minute=55)
             late_status, late = api.post(ROUTE + "/entry", BODY, headers=ADMIN)
             world.now = world.now.replace(hour=10, minute=0)
             bad_status, bad = api.post(ROUTE + "/entry", dict(BODY, qty=0), headers=ADMIN)
-    assert busy_status == 409 and busy == {"ok": False, "error": ticker_trader.BUSY_TEXT}
+    assert busy_status == 409 and busy == {"ok": False, "error": HOLDING}
     assert late_status == 409 and late["error"] == ticker_trader.WINDOW_TEXT
     assert bad_status == 400 and bad["ok"] is False
     world.work()
@@ -647,3 +656,113 @@ def test_move_stop_on_an_open_followed_trade_moves_the_sim_and_every_webull_leg(
     assert failed["run"]["open"]["stopStock"] == 98.5
     sells = [o for o in world.places(MARGIN_ID) if o["side"] == "SELL"]
     assert len(sells) == 1 and sells[0]["quantity"] == "3"
+
+
+# ---- 2026-12-07: "I want to trade even it's pending" ---------------------------------------------------------------
+def test_a_second_entry_cancels_the_pending_webull_buy_first_then_replaces_it(tmp_path, monkeypatch, world):
+    # Review 2026-12-07: the 1.05 buy is at Webull, where it can fill before the app reads it. The first tap only
+    # cancels it (409, plain words); once Webull says cancelled, the next tap replaces it. Never two live buys.
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            first_status, first = api.post(ROUTE + "/entry", dict(BODY, price=1.05, qty=1), headers=ADMIN)
+            world.work()                                            # the 1.05 buy goes to Webull Margin
+            _, info = api.get(INFO, headers=ADMIN)
+            wait_status, wait = api.post(ROUTE + "/entry", dict(BODY, price=1.10, qty=2), headers=ADMIN)
+            placed_while_waiting = list(world.places(MARGIN_ID))
+            world.work()                                            # the old buy is cancelled at Webull
+            world.work()
+            status, out = api.post(ROUTE + "/entry", dict(BODY, price=1.10, qty=2), headers=ADMIN)
+            world.work()                                            # the new buy is sent
+            _, view = api.get(ROUTE + "/webull", headers=ADMIN)
+    assert first_status == 200 and info["busy"] is False and info["pending"] == {"limit": 1.05, "qty": 1, "contract": CALL}
+    assert wait_status == 409 and wait == {"ok": False, "error": ticker_trader.cancelling_text(1.05)}
+    assert [o["limit_price"] for o in placed_while_waiting] == ["1.05"]       # nothing new sent while it waits
+    assert status == 200 and out["ok"] is True
+    old_id, new_id = first["run"]["chart"]["entryId"], out["run"]["chart"]["entryId"]
+    runs = world.trader.snapshot()["runs"]
+    assert len(runs) == 1 and runs[0]["status"] == "waiting" and new_id != old_id
+    assert (runs[0]["chart"]["limit"], runs[0]["chart"]["qty"]) == (1.1, 2)
+    assert out["run"]["replaced"]["text"] == "Replaced your pending $1.05 entry with $1.10."
+    assert out["webull"] == {"mode": "margin", "accounts": ["Margin"], "error": None}
+    legs = {leg["entryId"]: leg for leg in view["legs"] + view.get("history", [])}
+    old = next(l for l in world.engine._legs if l["entryId"] == old_id)
+    assert old["status"] == "cancelled" and old["closeReason"] == "Replaced by your new Entry at $1.10"
+    assert new_id in legs and legs[new_id]["status"] == "buying"
+    buys = world.places(MARGIN_ID)
+    assert [(o["side"], o["limit_price"], o["quantity"]) for o in buys] == [("BUY", "1.05", "1"), ("BUY", "1.10", "2")]
+    assert [c[0] for c in world.fake.calls].count("cancel") == 1
+
+
+def test_a_fill_webull_made_before_the_app_read_it_is_followed_not_dumped(tmp_path, monkeypatch, world):
+    # Review 2026-12-07 (META 1.96): Webull filled the pending buy; the app has not read it when he taps Entry.
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, first = api.post(ROUTE + "/entry", dict(BODY, qty=1), headers=ADMIN)
+            world.work()
+            world.fake.fill(MARGIN_ID, "BUY", 1, 1.10)              # at Webull, not read yet
+            status, out = api.post(ROUTE + "/entry", dict(BODY, price=1.50), headers=ADMIN)
+            world.work()                                            # the fill is read: kept
+            world.work()
+            world.trader.tick()                                     # the run follows the OLD entry's fill
+            again_status, again = api.post(ROUTE + "/entry", dict(BODY, price=1.50), headers=ADMIN)
+    old_id = first["run"]["chart"]["entryId"]
+    assert status == 409 and out["error"] == ticker_trader.cancelling_text(1.10)
+    assert [(o["side"], o["limit_price"]) for o in world.places(MARGIN_ID)] == [("BUY", "1.10")]   # one buy, no sale
+    assert [l["entryId"] for l in world.engine._legs] == [old_id]
+    leg = world.engine._legs[0]
+    assert leg["filled"] == 1 and leg["keep"] == 1 and leg["sellAll"] is False and leg["status"] == "open"
+    run = world.trader.snapshot()["runs"][0]
+    assert run["chart"]["entryId"] == old_id and run["status"] == "open" and run["open"]["entryId"] == old_id
+    assert again_status == 409 and again == {"ok": False, "error": HOLDING}
+
+
+def test_two_entry_taps_at_once_leave_one_live_buy_followed_by_the_run(tmp_path, monkeypatch, world):
+    # Review 2026-12-07: phone + desktop tap Entry together. Tap B must not slip between A's replace and A's
+    # Webull legs, or A's buy goes live with nothing following or stopping it.
+    import threading
+    import time as _time
+    original, out_b = world.engine.open_trade, {}
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            def tap_b():
+                out_b["status"], out_b["body"] = api.post(ROUTE + "/entry", dict(BODY, price=1.20, qty=2), headers=ADMIN)
+            b = threading.Thread(target=tap_b)
+
+            def open_trade_a_late(spec):
+                if not b.is_alive() and "status" not in out_b and not b.ident:
+                    b.start()
+                    _time.sleep(1.0)                                # B arrives while A is mid-route
+                return original(spec)
+            monkeypatch.setattr(world.engine, "open_trade", open_trade_a_late)
+            status_a, out_a = api.post(ROUTE + "/entry", dict(BODY, price=1.05, qty=1), headers=ADMIN)
+            b.join(timeout=30)
+            world.work()
+            world.work()
+    assert status_a == 200 and out_b["status"] == 200
+    run = world.trader.snapshot()["runs"][0]
+    live = [l for l in world.engine._legs if webull_paper._active(l)]
+    assert [l["entryId"] for l in live] == [run["chart"]["entryId"]] == [out_b["body"]["run"]["chart"]["entryId"]]
+    assert [(o["side"], o["limit_price"]) for o in world.places(MARGIN_ID)] == [("BUY", "1.20")]
+    old = next(l for l in world.engine._legs if l["entryId"] == out_a["run"]["chart"]["entryId"])
+    assert old["status"] == "cancelled"
+
+
+def test_a_second_entry_is_refused_once_webull_bought_the_pending_one(tmp_path, monkeypatch, world):
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, first = api.post(ROUTE + "/entry", dict(BODY, qty=1), headers=ADMIN)
+            world.work()
+            world.fake.fill(MARGIN_ID, "BUY", 1, 1.10)
+            world.work()                                            # Webull's fill is read; the sim has not ticked
+            _, info = api.get(INFO, headers=ADMIN)
+            status, out = api.post(ROUTE + "/entry", dict(BODY, price=1.50), headers=ADMIN)
+    assert info["busy"] is True and info["busyText"] == HOLDING and info["pending"] is None
+    assert status == 409 and out == {"ok": False, "error": HOLDING}
+    run = world.trader.snapshot()["runs"][0]
+    assert run["chart"]["entryId"] == first["run"]["chart"]["entryId"] and run["chart"]["limit"] == 1.1
+    assert [l["entryId"] for l in world.engine._legs] == [first["run"]["chart"]["entryId"]]
+    assert world.engine._legs[0]["stopAsked"] is False

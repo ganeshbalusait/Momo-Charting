@@ -2489,3 +2489,100 @@ def test_move_stop_skips_legs_that_are_selling_finished_or_trailing(tmp_path):
     tick(eng3, clock3)
     assert eng3.move_stop("e1", 104.0, None) == 0
     assert eng.entry_state("e1")["phase"] == "before"
+
+
+# ---- 2026-12-07: a new chart Entry replaces a pending one ("I want to trade even it's pending") ----------------------
+REPLACED = "Replaced by your new Entry at $2.75."
+
+
+def test_replace_entry_with_the_buy_at_webull_only_cancels_it_and_says_wait(tmp_path):
+    # Review 2026-12-07: a buy at Webull can fill before the app reads it, so the new Entry must wait for Webull.
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+    eng.work()                                              # the buy is at Webull, nothing filled
+    buy_id = fake.placed(MARGIN_ID, "BUY")[0]["client_order_id"]
+    assert eng.replace_entry("e1", REPLACED) == wp.REPLACE_CANCELLING
+    assert eng.replace_entry("e1", REPLACED) == wp.REPLACE_CANCELLING      # asked twice: said once
+    assert [t for t in texts(leg_of(eng)) if t.startswith("Cancelling this buy at Webull")] != []
+    assert leg_of(eng)["stopAsked"] is False and leg_of(eng)["sellAll"] is False
+    tick(eng, clock)
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert ("cancel", MARGIN_ID, buy_id) in fake.calls and fake.placed(MARGIN_ID, "SELL") == []
+    assert (leg["status"], leg["closeReason"]) == ("cancelled", "Replaced by your new Entry at $2.75")
+    assert wp.leg_outcome(leg)["detail"] == "Replaced by your new Entry at $2.75"
+    assert eng.replace_entry("e1", REPLACED) == wp.REPLACE_DONE            # settled with nothing bought: go
+
+
+def test_a_fill_webull_made_before_the_app_read_it_is_kept_not_sold_and_replace_is_then_refused(tmp_path):
+    # Review 2026-12-07 (META 1.96): Webull filled the pending buy, the app has not read it yet, he taps Entry.
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)                    # at Webull; the app still shows filled 0
+    assert leg_of(eng)["filled"] == 0
+    assert eng.replace_entry("e1", REPLACED) == wp.REPLACE_CANCELLING     # never "replaced" while it is at Webull
+    tick(eng, clock)
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert leg["filled"] == 3 and leg["keep"] == 3 and leg["sellAll"] is False and leg["status"] == "open"
+    assert fake.placed(MARGIN_ID, "SELL") == []             # the late fill is kept, never dumped at market
+    assert eng.replace_entry("e1", REPLACED) == wp.REPLACE_HELD
+    assert eng.entry_state("e1")["filled"] == 3
+
+
+def test_replace_entry_before_the_buy_is_sent_sends_nothing(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+    assert eng.replace_entry("e1", REPLACED) == wp.REPLACE_DONE
+    leg = leg_of(eng)
+    assert (leg["status"], leg["closeReason"]) == ("cancelled", "Replaced by your new Entry at $2.75")
+    assert REPLACED in texts(leg)
+    eng.work()
+    tick(eng, clock)
+    assert "place" not in fake.kinds() and leg_of(eng)["status"] == "cancelled"
+
+
+def test_a_buy_the_pass_is_about_to_send_is_not_sent_once_replaced(tmp_path):
+    # Review 2026-12-07: replace lands while a pass already holds this leg as busy, before its send.
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+    attach, seen = eng._attach, []
+
+    def attach_then_replace(leg, ids, now):
+        attach(leg, ids, now)
+        seen.append(eng.replace_entry("e1", REPLACED))
+    eng._attach = attach_then_replace
+    eng.work()
+    tick(eng, clock)
+    assert seen[0] == wp.REPLACE_DONE and "place" not in fake.kinds()
+    assert leg_of(eng)["status"] == "cancelled"
+
+
+def test_replace_entry_is_refused_once_a_leg_bought_and_changes_nothing(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path, n=1)        # 1 of 3 filled: a trade, not a pending buy
+    before = leg_of(eng)
+    assert eng.replace_entry("e1", REPLACED) == wp.REPLACE_HELD
+    leg = leg_of(eng)
+    assert leg["stopAsked"] is False and not leg.get("replaced") and leg["events"] == before["events"]
+    tick(eng, clock)
+    assert fake.cancels() == [] and leg_of(eng)["status"] != "cancelled"
+
+
+def test_replace_entry_with_both_accounts_refuses_when_either_bought(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path, mode="both")
+    eng.open_trade(SPEC)
+    eng.work()
+    fake.fill(CASH_ID, "BUY", 1, 1.00)
+    tick(eng, clock)
+    assert eng.replace_entry("e1", REPLACED) == wp.REPLACE_HELD
+    assert all(not l["stopAsked"] and not l.get("replaced") for l in eng.view()["legs"])
+
+
+def test_replace_entry_touches_only_that_entry_and_an_unknown_one_is_fine(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path)
+    eng.open_trade(SPEC)
+    eng.open_trade(dict(SPEC, entryId="e2"))
+    assert eng.replace_entry("e1", REPLACED) == wp.REPLACE_DONE
+    assert leg_of(eng, entry="e1")["status"] == "cancelled" and leg_of(eng, entry="e2")["status"] == "buying"
+    assert eng.replace_entry("nope", REPLACED) == wp.REPLACE_DONE and eng.replace_entry("", REPLACED) == wp.REPLACE_DONE

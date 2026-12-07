@@ -485,6 +485,8 @@ PRICE_FRESH_SECONDS = 60.0   # a last bid (or Webull's position price) older tha
 REBUY_SLACK_SECONDS = 60.0   # his own buy this long before we saw a close still counts as "after" it
 ALERT_RETRY_SECONDS = 60.0   # a 3:58 PM push that failed is tried again after this long
 DAY_ENDED = "Not sent: day ended"
+#: replace_entry's answers (2026-12-07): replaced / its buy is being cancelled at Webull first / it holds a trade.
+REPLACE_DONE, REPLACE_CANCELLING, REPLACE_HELD = "replaced", "cancelling", "held"
 OPEN_AT, SELL_OFF_AT, ALERT_AT, CLOSE_AT = dtime(9, 30), dtime(15, 50), dtime(15, 58), dtime(16, 0)
 DONE = frozenset({"FILLED", "CANCELLED", "REJECTED", "FAILED", "EXPIRED", "REFUSED"})
 KEEP_DAYS = 90               # finished legs kept in state.json this many days (2026-12-02: 5 -> 90 for the journal)
@@ -702,6 +704,11 @@ def _epoch(value: Any) -> float | None:
     except ValueError:
         return None
     return (when if when.tzinfo else when.replace(tzinfo=ET)).timestamp()
+
+
+def _buy_off(leg: Mapping) -> bool:
+    """Its open buy must not be sent (again): Stop / 3:50 (sellAll) or a new Entry replacing it (2026-12-07)."""
+    return bool(leg.get("sellAll") or leg.get("replaced"))
 
 
 def _active(leg: Mapping) -> bool:
@@ -939,6 +946,48 @@ class WebullPaper:
         Returns how many legs were newly stopped (no network here; the next pass acts)."""
         wanted = str(entry_id)
         return self._stop_where(lambda leg: leg["entryId"] == wanted)
+
+    def replace_entry(self, entry_id: Any, why: Any) -> str:
+        """A new chart Entry on the same ticker and side while this one only waits for its buy (2026-12-07, "I want to
+        trade even it's pending"). No network here: the app's own copy of the legs, under the lock.
+
+        REPLACE_HELD: a leg of it bought, holds, sells or has an unproven close: a trade (Stop is the way out); nothing
+        changes. REPLACE_DONE: every live leg's buy never reached Webull: dropped here, never sent (`why` is its
+        reason); the new Entry may go. REPLACE_CANCELLING (review 2026-12-07): a buy is at Webull, where it can fill
+        before the next pass reads it. Only the rest of that buy is cancelled (never a sale: a late fill is KEPT and
+        managed by the exit rule, and the Ticker trader keeps following this entry); the new Entry must wait until
+        Webull settles it, so Webull never buys twice on one ticker and side."""
+        wanted = str(entry_id or "")
+        if not wanted:
+            return REPLACE_DONE
+        text = str(why or "").strip() or "Replaced by your new Entry."
+        now = self._clock().astimezone(ET)
+        with self._lock:
+            legs = [leg for leg in self._legs if leg["entryId"] == wanted]
+            if any(int(leg["filled"]) > 0 or _held(leg) > 0 or _selling(leg) > 0 or _unproven(leg) > 0 for leg in legs):
+                return REPLACE_HELD
+            out, changed = REPLACE_DONE, False
+            for leg in legs:
+                if not _active(leg):
+                    continue
+                buy = leg["buy"]
+                if not leg.get("replaced"):
+                    leg["replaced"] = text.rstrip(".")
+                    changed = True
+                if buy["status"] == "SENDING" and not buy.get("sentAt") and not buy.get("recheck"):
+                    buy["status"], buy["cancelAsked"] = "CANCELLED", True          # never sent: nothing at Webull
+                    self._event(leg, text, now)
+                    self._derive(leg, now)
+                    changed = True
+                elif not _done(buy):
+                    if not leg.get("replacing"):
+                        leg["replacing"] = True
+                        self._event(leg, "Cancelling this buy at Webull for your new Entry; anything it buys first is kept.", now)
+                        changed = True
+                    out = REPLACE_CANCELLING
+            if changed:
+                self._save()
+            return out
 
     def move_stop(self, entry_id: Any, stop_stock: Any, stop_value: Any = None) -> int:
         """He dragged the chart's Stop line (2026-12-06): every live leg of THAT entry (not an older one of the run)
@@ -1316,8 +1365,8 @@ class WebullPaper:
         if not aid:
             return
         word = "buy" if order["kind"] == "BUY" else "sell"
-        if order["kind"] == "BUY" and leg["sellAll"] and not order.get("recheck"):
-            with self._lock:              # Stop / 3:50 came first: this buy is never sent
+        if order["kind"] == "BUY" and _buy_off(leg) and not order.get("recheck"):
+            with self._lock:              # Stop / 3:50 / a replacing Entry came first: this buy is never sent
                 order["status"], order["cancelAsked"] = "CANCELLED", True
                 self._save()
             return
@@ -1329,7 +1378,7 @@ class WebullPaper:
                 self._found(leg, order, reply, now)       # it reached Webull before: never send it twice
                 return
             earlier = bool(order.get("sentAt")) and _et_day(order["sentAt"]) < now.date().isoformat()
-            if earlier or order.get("exists") or (order["kind"] == "BUY" and leg["sellAll"]):
+            if earlier or order.get("exists") or (order["kind"] == "BUY" and _buy_off(leg)):
                 # no re-send follows: drop it only on Webull's plain "no such order", and only when
                 # neither its order lists nor its positions show it
                 seen = self._cross_check(client, aid, leg, order, now)
@@ -1350,6 +1399,13 @@ class WebullPaper:
                 return
         resend = bool(order.get("sentAt"))
         with self._lock:
+            if order["kind"] == "BUY" and not resend and (order["status"] != "SENDING" or _buy_off(leg)):
+                # review 2026-12-07: a replacing Entry (or Stop) dropped it while this pass was on its way here
+                if order["status"] == "SENDING":
+                    order["status"], order["cancelAsked"] = "CANCELLED", True
+                self._derive(leg, now)
+                self._save()
+                return
             order["sentAt"], order["recheck"] = now.timestamp(), True
             self._save()                  # written before every send
         try:
@@ -1956,7 +2012,8 @@ class WebullPaper:
 
         buy = leg["buy"]
         buy_over = now.time() >= SELL_OFF_AT          # buys end at 15:50; what is held is kept
-        if not _done(buy) and not buy["cancelAsked"] and (due > 0 or leg["sellAll"] or leg["webullClosed"] or buy_over):
+        if not _done(buy) and not buy["cancelAsked"] and (due > 0 or leg["sellAll"] or leg["webullClosed"] or buy_over
+                                                          or leg.get("replacing")):
             if buy["status"] == "SENDING" and not buy.get("sentAt") and not buy.get("recheck"):
                 buy["status"], buy["cancelAsked"] = "CANCELLED", True      # never sent: nothing to ask Webull
             elif buy["status"] != "SENDING" and can_send:
@@ -2039,7 +2096,8 @@ class WebullPaper:
         if leg["paid"] and (leg["sold"] or leg["outside"]):
             leg["pl"] = round(leg["realized"], 2)
         if status in ("closed", "cancelled") and not leg.get("closeReason"):
-            leg["closeReason"] = leg.get("reason") or ("Sold" if status == "closed" else "Not filled")
+            leg["closeReason"] = (leg.get("reason") or (leg.get("replaced") if status == "cancelled" else None)
+                                  or ("Sold" if status == "closed" else "Not filled"))
         if status in ("closed", "cancelled") and not leg.get("endedOn"):
             ended = (now or self._clock()).astimezone(ET)
             leg["endedOn"] = ended.date().isoformat()
