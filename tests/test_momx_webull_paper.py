@@ -2586,3 +2586,143 @@ def test_replace_entry_touches_only_that_entry_and_an_unknown_one_is_fine(tmp_pa
     assert eng.replace_entry("e1", REPLACED) == wp.REPLACE_DONE
     assert leg_of(eng, entry="e1")["status"] == "cancelled" and leg_of(eng, entry="e2")["status"] == "buying"
     assert eng.replace_entry("nope", REPLACED) == wp.REPLACE_DONE and eng.replace_entry("", REPLACED) == wp.REPLACE_DONE
+
+
+# ---- 2026-12-07 drag a chart target ("Also sell at my target"): the Webull practice legs of that Entry sell all ----
+# they hold once the stock reaches his target. The target lives in the app (no order at Webull), so moving it sends
+# nothing; only the exit rule's next check on a fresh stock price sells.
+
+def test_open_trade_takes_his_target_and_refuses_a_bad_one(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path, "margin")
+    eng.open_trade({**SPEC, "targetStock": 106.456})
+    assert leg_of(eng)["targetStock"] == 106.46
+    eng.open_trade(dict(SPEC, entryId="e2"))
+    assert leg_of(eng, entry="e2").get("targetStock") is None          # none: the +100% rule only, as before
+    out = eng.open_trade({**SPEC, "entryId": "e3", "targetStock": "x"})
+    assert out["error"] == "The target is not a price."
+    assert not [l for l in eng.view()["legs"] if l["entryId"] == "e3"]
+
+
+def test_move_target_moves_every_live_leg_of_that_entry_and_sends_nothing(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path, "both")
+    eng.open_trade(dict(SPEC, entryId="e2"))
+    eng.open_trade(SPEC)
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+    tick(eng, clock)
+    calls = len(fake.calls)
+    assert eng.move_target("e1", 106.456) == 2
+    margin, cash, other = leg_of(eng, "margin"), leg_of(eng, "cash"), leg_of(eng, "margin", "e2")
+    assert margin["targetStock"] == 106.46 and cash["targetStock"] == 106.46
+    assert texts(margin)[-1] == "Target moved to 106.46 in the app." and texts(cash)[-1] == texts(margin)[-1]
+    assert other.get("targetStock") is None and "Target moved" not in " ".join(texts(other))
+    assert eng.move_target("e1", None) == 2
+    assert leg_of(eng, "margin").get("targetStock") is None
+    assert texts(leg_of(eng, "cash"))[-1] == "Target removed in the app."
+    assert eng.move_target("e1", 107.0) == 2
+    assert eng.move_target("nope", 107.0) == 0 and eng.move_target("e1", "x") == 0 and eng.move_target("e1", 0) == 0
+    assert len(fake.calls) == calls                            # nothing went to Webull
+    again = wp.WebullPaper(tmp_path, client=fake, quotes_fetch=quotes, clock=clock)      # saved: a restart keeps it
+    assert leg_of(again, "cash")["targetStock"] == 107.0
+
+
+def test_the_moved_target_sells_all_the_leg_holds(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)        # stock at 105, 3 held at $1.00
+    quotes.bid = 1.40
+    assert eng.move_target("e1", 106.0) == 1
+    tick(eng, clock)
+    assert not [c for c in fake.calls if c[0] == "place" and c[2]["side"] == "SELL"]      # a move never sells
+    quotes.stock = 106.2
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert "Your target: Call target 106.00 reached with the stock at 106.20, selling 3 at $1.40." in texts(leg)
+    sells = [c[2] for c in fake.calls if c[0] == "place" and c[2]["side"] == "SELL"]
+    assert len(sells) == 1 and sells[0]["quantity"] == "3"
+    fake.fill(MARGIN_ID, "SELL", 3, 1.40)
+    tick(eng, clock)
+    assert ended(eng)["outcome"] == {"key": "target", "label": "Target hit", "detail": "your target 106.00 hit"}
+    assert eng.move_target("e1", 107.0) == 0                   # finished: nothing to move
+
+
+def test_move_target_in_the_runner_phase_sells_the_rest_there_and_says_so(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    quotes.bid = 2.00
+    tick(eng, clock)
+    fake.fill(MARGIN_ID, "SELL", 2, 2.00)
+    tick(eng, clock)
+    assert eng.entry_state("e1")["phase"] == "runner"
+    assert eng.move_target("e1", 106.0) == 1                   # allowed in the trail: the rest sells at it
+    quotes.stock, quotes.bid = 106.0, 2.10
+    tick(eng, clock)
+    assert "Your target: Call target 106.00 reached with the stock at 106.00, selling 1 at $2.10." in texts(leg_of(eng))
+    fake.fill(MARGIN_ID, "SELL", 1, 2.10)
+    tick(eng, clock)
+    assert ended(eng)["outcome"] == {"key": "target", "label": "Target hit",
+                                     "detail": "+100% target $2.00 hit; the rest sold at your target 106.00"}
+
+
+def test_move_target_skips_legs_that_are_selling_or_already_sold_out(tmp_path):
+    eng, fake, clock, quotes, alerts = bought(tmp_path)
+    eng.stop_entry("e1")                                       # Stop pressed: it is selling
+    assert eng.move_target("e1", 106.0) == 0 and leg_of(eng).get("targetStock") is None
+    eng2, fake2, clock2, quotes2, _ = bought(Path(tmp_path) / "stopped")
+    quotes2.bid, quotes2.stock = 0.90, 99.0                    # the stock stop decided the sale
+    tick(eng2, clock2)
+    assert any(t.startswith("Stock stop:") for t in texts(leg_of(eng2)))
+    assert eng2.move_target("e1", 106.0) == 0
+
+
+# ---- review 2026-12-07: a leg that fills with the stock already past his target never sells at once ----
+# The target is judged once, on the first fresh stock price after the fill: past it, it is taken away with a note (the
+# +100% rule only); short of it, the stock reaching it later sells all, as before.
+
+def test_a_leg_that_fills_with_the_stock_past_his_target_drops_it_and_sells_nothing(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path, "margin")
+    eng.open_trade({**SPEC, "targetStock": 104.5})             # NVDA at 105.00 by the time Webull fills
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+    quotes.bid = 1.10
+    tick(eng, clock)
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert leg["targetStock"] is None and leg["held"] == 3
+    assert ("Your target 104.50 taken away: NVDA was already at 105.00 when the buy filled, past it. The +100% rule "
+            "only; drag a new target to set one.") in texts(leg)
+    assert not [c for c in fake.calls if c[0] == "place" and c[2]["side"] == "SELL"]
+    assert "targetStock" not in leg["levels"]
+    assert eng.entry_state("e1")["targetStock"] is None       # the Ticker trader's copy follows it
+
+
+def test_a_leg_with_no_fresh_stock_at_the_fill_judges_his_target_on_the_first_fresh_price(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path, "margin")
+    eng.open_trade({**SPEC, "targetStock": 106.0})
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+    quotes.bid, quotes.stale = 1.10, True
+    tick(eng, clock)
+    quotes.stale, quotes.stock = False, 106.5                  # first fresh price: already past 106.00
+    tick(eng, clock)
+    leg = leg_of(eng)
+    assert leg["targetStock"] is None
+    assert not [c for c in fake.calls if c[0] == "place" and c[2]["side"] == "SELL"]
+
+
+def test_a_target_the_stock_was_short_of_at_the_fill_sells_all_when_reached_and_the_journal_marks_it(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path, "margin")
+    eng.open_trade({**SPEC, "targetStock": 106.0})
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+    quotes.bid = 1.10
+    tick(eng, clock)
+    levels = leg_of(eng)["levels"]
+    assert (levels["targetStock"], levels["targetStockHit"], levels["targetHit"]) == (106.0, False, False)
+    quotes.stock, quotes.bid = 106.0, 1.60
+    tick(eng, clock)
+    assert "Your target: Call target 106.00 reached with the stock at 106.00, selling 3 at $1.60." in texts(leg_of(eng))
+    fake.fill(MARGIN_ID, "SELL", 3, 1.60)
+    tick(eng, clock)
+    row = ended(eng)
+    assert row["outcome"] == {"key": "target", "label": "Target hit", "detail": "your target 106.00 hit"}
+    # the journal row agrees with itself: his own target marked hit; the +100% option target was not reached
+    assert (row["levels"]["targetStock"], row["levels"]["targetStockHit"], row["levels"]["targetHit"]) == (
+        106.0, True, False)

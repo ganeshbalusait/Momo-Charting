@@ -266,6 +266,62 @@ export function projectRoiClampStop(result, price) {
   return round2(Math.min(limits.max, Math.max(limits.min, value)));
 }
 
+// A target priced at `stock`: the contract's projected value there, its ROI and profit against the entry. The same
+// numbers whether drawn from the plan or from a finger mid-drag (2026-12-07). No model (no contract yet): value 0.
+function targetPricedAt(model, stock, entry, contracts) {
+  const at = positive(stock);
+  const value = model && at ? projectRoiOptionValue({
+    side: model.side, spot: model.valueSpot, price: model.livePrice, delta: model.delta, gamma: model.gamma, strike: model.strike, target: at,
+  }) : 0;
+  const roiPercent = entry > 0 && value > 0 ? round2(((value - entry) / entry) * 100) : null;
+  return { stock: round2(at), value, roiPercent, profit: roiPercent == null ? null : round2((value - entry) * 100 * contracts) };
+}
+
+// The target a drag at `stock` would save (2026-12-07), priced as buildProjectRoi prices his saved target: the live
+// label while the finger moves. null without a contract or a price.
+export function projectRoiTargetAt(result, stock) {
+  const model = result?.targetModel;
+  if (!model || !positive(stock)) return null;
+  return targetPricedAt(model, stock, model.entry, model.contracts);
+}
+
+// Where a dragged target may go (2026-12-07), as stock prices: the winning side of the Entry line (a cent past it) out
+// to four expected moves from the stock (5% of the stock per move without an expected move). null when there is
+// nothing to drag. Review 2026-12-07: and a cent past the live price too. With a typed fill the Entry line is the
+// stock when he typed it, so a call target between it and a higher live price is one the stock is already past: the
+// Entry would buy and its target would sell everything on the next check.
+export function projectRoiTargetDragLimits(result) {
+  if (!result?.ready || !(result.entrySpot > 0) || !(result.spot > 0)) return null;
+  const move = positive(result.expectedMove) || result.spot * 0.05;
+  const limits = result.side === "PUT"
+    ? { min: Math.max(0.01, round2(result.spot - 4 * move)), max: round2(Math.min(result.entrySpot, result.spot) - 0.01) }
+    : { min: round2(Math.max(result.entrySpot, result.spot) + 0.01), max: round2(result.spot + 4 * move) };
+  return limits.min <= limits.max ? limits : null;
+}
+
+// A dragged target kept inside the limits, in whole cents. null when there is nothing to drag.
+export function projectRoiClampTarget(result, price) {
+  const limits = projectRoiTargetDragLimits(result);
+  const value = Number(price);
+  if (!limits || !Number.isFinite(value)) return null;
+  return round2(Math.min(limits.max, Math.max(limits.min, value)));
+}
+
+// The targetKey a drop saves (2026-12-07): the key of the line he dragged. "your target" dragged again keeps the key it
+// replaced, and so does the Odds view's one Target line once his target is saved (it is his target).
+export function projectRoiDraggedTargetKey(plan, key, { oddsView = false } = {}) {
+  const saved = typeof plan?.targetKey === "string" && plan.targetKey ? plan.targetKey : null;
+  if (key === "mine" || (oddsView && key === "target")) return saved || "target";
+  return String(key || "") || "target";
+}
+
+// The card's slider or a typed target (review 2026-12-07): the card's own target again, so his dragged target is gone
+// from the card ("your exit", no "↺ auto"). clearRunning: a dragged target was saved, so a running chart trade loses
+// it too; else it would still sell all at a price the card no longer shows. A plain slider move sends nothing.
+export function projectRoiTypedTarget(plan, target) {
+  return { changes: { target, targetKey: null }, clearRunning: Boolean(typeof plan?.targetKey === "string" && plan.targetKey) };
+}
+
 // The OI wall / level in the trade's direction closest to the exit price.
 function wallNearestExit({ walls = [], spot, target, isCall }) {
   return (Array.isArray(walls) ? walls : [])
@@ -330,7 +386,12 @@ export function buildProjectRoi({
   const ready = Boolean(price && fill.ladder.length);
 
   const liveTarget = price && expectedMove ? round2(price + sign * expectedMove) : 0;
-  const target = positive(plan?.target) || liveTarget;
+  // His dragged target (plan.targetKey, 2026-12-07): every target is first built as if none was typed (the strike
+  // too: a target drag never changes the contract), then the dragged line is swapped for his price below. Without a
+  // targetKey, plan.target is the card's typed / slider target, exactly as before.
+  const targetKey = typeof plan?.targetKey === "string" && plan.targetKey ? plan.targetKey : null;
+  const typedTarget = targetKey ? 0 : positive(plan?.target);
+  const target = typedTarget || liveTarget;
   const targetMin = price ? round2(isCall ? price : Math.max(price - 2 * (expectedMove || price * 0.02), 0.01)) : 0;
   const targetMax = price ? round2(isCall ? price + 2 * (expectedMove || price * 0.02) : price) : 0;
 
@@ -390,18 +451,15 @@ export function buildProjectRoi({
   // past the full move (1.5x the move without OI). Each carries the
   // contract's projected price there - the limit-sell for the broker.
   const [halfMove, , wallLevel] = roiAutoTargets({ rows, spot: price, side, expiry, expectedMove });
+  // What prices a target (projectRoiTargetAt prices a target drag the same way, 2026-12-07).
+  const targetModel = row ? { side, valueSpot, livePrice, delta, gamma, strike, entry, contracts } : null;
   const levelAt = (key, stock, reason) => {
-    const at = positive(stock);
-    const levelValue = row && at ? projectRoiOptionValue({ side, spot: valueSpot, price: livePrice, delta, gamma, strike, target: at }) : 0;
-    const levelRoi = entry > 0 && levelValue > 0 ? round2(((levelValue - entry) / entry) * 100) : null;
-    return {
-      key, stock: round2(at), reason, value: levelValue, roiPercent: levelRoi,
-      profit: levelRoi == null ? null : round2((levelValue - entry) * 100 * contracts),
-    };
+    const { stock: at, value: levelValue, roiPercent: levelRoi, profit: levelProfit } = targetPricedAt(targetModel, stock, entry, contracts);
+    return { key, stock: at, reason, value: levelValue, roiPercent: levelRoi, profit: levelProfit };
   };
   const candidates = [
     levelAt("t1", halfMove, "half the expected move"),
-    levelAt("target", target, positive(plan?.target) ? "your target" : "full expected move"),
+    levelAt("target", target, typedTarget ? "your target" : "full expected move"),
     levelAt("t3", wallLevel, "OI level past the move"),
   ].filter((level) => level.stock > 0);
   // How many targets to show: 1-6 (Ganesh 2026-11-11: "I use 1,2,3,4,5,6
@@ -419,8 +477,8 @@ export function buildProjectRoi({
     .map((level) => ({ ...levelAt(`lvl-${level.stock}`, level.stock, level.reason) })) : [];
   let nearTargets;
   if (levelTargets.length) {
-    const kept = unique([...levelTargets, ...(positive(plan?.target) ? [levelAt("target", target, "your target")] : [])]);
-    const fill = unique([...kept, ...candidates.filter((level) => level.key !== "target" || !positive(plan?.target))
+    const kept = unique([...levelTargets, ...(typedTarget ? [levelAt("target", target, "your target")] : [])]);
+    const fill = unique([...kept, ...candidates.filter((level) => level.key !== "target" || !typedTarget)
       .sort(nearestFirst)]).slice(kept.length);
     nearTargets = [...kept, ...fill.slice(0, Math.max(0, targetCount - kept.length))].sort(nearestFirst);
   } else {
@@ -440,7 +498,7 @@ export function buildProjectRoi({
       farthest = stock;
     });
   }
-  const targets = [...nearTargets, ...runners]
+  const autoTargets = [...nearTargets, ...runners]
     .slice(0, targetCount)
     .map((level, index) => ({ ...level, label: `T${index + 1}` }));
   // Entry and stop share one starting point (SPY 2026-11-12: the Entry line
@@ -521,6 +579,42 @@ export function buildProjectRoi({
     }
   }
 
+  // His dragged target (2026-12-07): the line he dragged (targetKey; the level nearest his price when no level has that
+  // key any more, the levels moved) becomes "mine" at his price; the others stay where they were. Valid only on the
+  // winning side of the Entry line and inside projectRoiTargetDragLimits; else the auto targets with targetInvalid.
+  let targets = autoTargets;
+  let mainTarget = target;
+  let mainValue = value;
+  let mainRoi = roiPercent;
+  let mainProfit = profit;
+  let targetMine = false;
+  let targetInvalid = false;
+  const wantedTarget = targetKey ? positive(plan?.target) : 0;
+  if (wantedTarget && ready && autoTargets.length) {
+    const at = round2(wantedTarget);
+    const limits = projectRoiTargetDragLimits({ ready, side, spot: round2(price), entrySpot: round2(entrySpot), expectedMove });
+    // past the Entry line and the live price both (review 2026-12-07: the limits hold the live price too)
+    const winning = isCall ? at > round2(Math.max(entrySpot, price)) : at < round2(Math.min(entrySpot, price));
+    if (limits && winning && at >= limits.min - 1e-9 && at <= limits.max + 1e-9) {
+      const mine = levelAt("mine", at, PROJECT_ROI_YOUR_TARGET);
+      let index = autoTargets.findIndex((level) => level.key === targetKey);
+      if (index < 0) {
+        index = autoTargets.reduce((best, level, i) => (
+          Math.abs(level.stock - at) < Math.abs(autoTargets[best].stock - at) ? i : best), 0);
+      }
+      targets = autoTargets.map((level, i) => (i === index ? mine : level))
+        .sort(nearestFirst)
+        .map((level, i) => ({ ...level, label: `T${i + 1}` }));
+      mainTarget = at;
+      mainValue = mine.value;
+      mainRoi = mine.roiPercent;
+      mainProfit = mine.profit;
+      targetMine = true;
+    } else {
+      targetInvalid = true;
+    }
+  }
+
   return {
     ready,
     spot: round2(price),
@@ -551,14 +645,21 @@ export function buildProjectRoi({
     entry: round2(entry),
     entryTyped: positive(plan?.entry) > 0,
     entrySpot: round2(entrySpot),
-    target: round2(target),
-    targetTyped: positive(plan?.target) > 0,
+    target: round2(mainTarget),
+    targetTyped: typedTarget > 0,
+    // His dragged target (2026-12-07): in use, or saved but no longer valid (the auto targets are shown instead); the
+    // key of the line it replaced, the auto main target (the card's "↺ auto"), and what prices a drag.
+    targetMine,
+    targetInvalid,
+    targetKey,
+    autoTarget: round2(target),
+    targetModel,
     targetMin,
     targetMax,
     contracts,
-    projectedValue: value,
-    roiPercent,
-    profit,
+    projectedValue: mainValue,
+    roiPercent: mainRoi,
+    profit: mainProfit,
     targets,
     targetCount,
     stopPremium,
@@ -589,6 +690,8 @@ export function buildProjectRoi({
 export const STALE_NOTE = "  ⚠ quotes old";
 // The words on a stop he dragged (line, card, odds).
 export const PROJECT_ROI_YOUR_STOP = "your stop";
+// The words on a target he dragged (line, card, odds; 2026-12-07).
+export const PROJECT_ROI_YOUR_TARGET = "your target";
 
 export function projectRoiOppositeSide(side) {
   return sideOf(side) === "CALL" ? "PUT" : "CALL";
@@ -602,6 +705,7 @@ export function projectRoiOtherPlan(plan = {}) {
     strike: other.strike ?? null,
     entry: other.entry ?? null,
     target: other.target ?? null,
+    targetKey: other.targetKey ?? null,
     stop: other.stop ?? null,
     other: undefined,
   };
@@ -617,9 +721,15 @@ export function projectRoiSwapSide(plan = {}, side = "CALL") {
     strike: other.strike ?? null,
     entry: other.entry ?? null,
     target: other.target ?? null,
-    // Each side keeps its own dragged stop: a call stop under the price never becomes a put stop.
+    // Each side keeps its own dragged stop: a call stop under the price never becomes a put stop. And its own dragged
+    // target (2026-12-07).
+    targetKey: other.targetKey ?? null,
     stop: other.stop ?? null,
-    other: { strike: plan?.strike ?? null, entry: plan?.entry ?? null, target: plan?.target ?? null, stop: plan?.stop ?? null },
+    other: {
+      strike: plan?.strike ?? null, entry: plan?.entry ?? null, target: plan?.target ?? null,
+      ...(plan?.targetKey ? { targetKey: plan.targetKey } : {}),
+      stop: plan?.stop ?? null,
+    },
   };
 }
 
@@ -657,6 +767,15 @@ export function projectRoiStopWallText(result) {
   return `  ${OI_STOP_OFFSET} ${result.side === "PUT" ? "over" : "under"} ${wall.price.toFixed(2)} OI`;
 }
 
+// A target box: "T2 207.00  +64%  205C $2.95", ending "  your target" on the one he dragged (key "mine", 2026-12-07).
+export function projectRoiTargetTitle(result, level) {
+  const contract = `${formatStrike(result?.strike)}${result?.sideLetter || ""}`;
+  const stock = Number(level?.stock) || 0;
+  const value = Number(level?.value) || 0;
+  return `${level?.label || ""} ${stock.toFixed(2)}${level?.roiPercent == null ? "" : `  ${formatPercent(level.roiPercent)}`}`
+    + `${value > 0 ? `  ${contract} $${value.toFixed(2)}` : ""}${level?.key === "mine" ? `  ${PROJECT_ROI_YOUR_TARGET}` : ""}`;
+}
+
 export function projectRoiChartLines(result) {
   if (!result?.ready || !result.contract) return [];
   const contract = `${formatStrike(result.strike)}${result.sideLetter}`;
@@ -670,12 +789,7 @@ export function projectRoiChartLines(result) {
   // there - the limit-sell price for the broker (Ganesh 2026-11-11: "target
   // and exit price to set my broker", "give me at least 3 target").
   (result.targets || []).forEach((level) => {
-    lines.push({
-      key: level.key,
-      price: level.stock,
-      color: "#3dff8a",
-      title: `${level.label} ${level.stock.toFixed(2)}${level.roiPercent == null ? "" : `  ${formatPercent(level.roiPercent)}`}${level.value > 0 ? `  ${contract} $${level.value.toFixed(2)}` : ""}`,
-    });
+    lines.push({ key: level.key, price: level.stock, color: "#3dff8a", title: projectRoiTargetTitle(result, level) });
   });
   if (result.stopStock > 0) {
     // Stock stop and the contract's stop price for the broker; past a high-OI level when the OI stop is on.

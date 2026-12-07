@@ -301,3 +301,16 @@ test("a Webull trade row's option stop names its own loss", () => {
   const old = { ...live, levels: { ...live.levels, optionStop: 0.5, stopPct: undefined } };
   assert.deepEqual(legRows({ legs: [old] })[0].levels[1], { text: "Option stop $0.50 (\u221250%)", cls: "" });
 });
+
+// Review 2026-12-07 (drag a target): a leg sold at HIS target shows "Your target 106.00 hit" beside the +100% target it
+// never reached, so the row's levels agree with its "Target hit: your target 106.00 hit" outcome.
+test("a Webull trade row shows his own target and marks it hit when it sold the leg", () => {
+  const live = { ...VIEW.legs[0], status: "open", paid: 1.0,
+    levels: { target: 2.0, optionStop: 0.5, stopStock: 100, trailStop: null, targetHit: false, stopHit: null,
+      targetStock: 106, targetStockHit: false }, outcome: null };
+  assert.deepEqual(legRows({ legs: [live] })[0].levels.slice(0, 2), [
+    { text: "Your target 106.00", cls: "" }, { text: "Target $2.00 (+100%)", cls: "" }]);
+  const sold = { ...live, status: "closed", levels: { ...live.levels, targetStockHit: true },
+    outcome: { key: "target", label: "Target hit", detail: "your target 106.00 hit" } };
+  assert.deepEqual(legRows({ legs: [sold] })[0].levels[0], { text: "Your target 106.00 hit", cls: "is-hit" });
+});

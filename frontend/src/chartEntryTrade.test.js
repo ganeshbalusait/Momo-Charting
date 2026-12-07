@@ -404,3 +404,21 @@ test("the running worker's busy refusal is told apart from every other refusal",
   assert.equal(isOldBusyReply(409, null), false);
   assert.equal(isOldBusyReply(0, null), false);
 });
+
+// 2026-12-07 drag a target: an Entry tapped while his dragged target is set sends it (targetStock), so the new trade
+// sells everything there too. Only his dragged target: the auto / typed targets are not sent (the request is as before).
+test("the Entry sends his dragged target, and only that", async () => {
+  const { entryTargetText } = await import("./chartEntryTrade.js");
+  const mine = { ...nvda, target: 106.25, targetMine: true };
+  assert.equal(entryTradeRequest("NVDA", plan, mine, { price: 1.05, qty: 1 }).targetStock, 106.25);
+  const auto = entryTradeRequest("NVDA", plan, { ...nvda, target: 106.25, targetMine: false }, { price: 1.05, qty: 1 });
+  assert.equal(Object.prototype.hasOwnProperty.call(auto, "targetStock"), false, "no targetStock key without his target");
+  assert.equal(Object.prototype.hasOwnProperty.call(entryTradeRequest("NVDA", plan, { ...nvda, targetMine: true, target: 0 }, { price: 1, qty: 1 }), "targetStock"), false);
+  // The Entry box line; the running worker learns targets at the next PC restart (its GET entry has no targetSell).
+  assert.equal(entryTargetText(mine, { ok: true, targetSell: true }), "Sells all at your target 106.25.");
+  assert.equal(entryTargetText(mine, { ok: true }), "Sells all at your target 106.25 (starts after the next PC restart).");
+  assert.equal(entryTargetText(mine, null), "Sells all at your target 106.25.", "still reading: no restart claim");
+  assert.equal(entryTargetText(mine, { ok: false }), "Sells all at your target 106.25.", "a failed read: no restart claim");
+  assert.equal(entryTargetText({ ...nvda, target: 106.25 }, { ok: true }), "");
+  assert.equal(entryTargetText(null, { ok: true }), "");
+});

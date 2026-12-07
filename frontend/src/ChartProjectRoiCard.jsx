@@ -15,12 +15,19 @@ import {
   OI_STOP_OFFSET,
   PROJECT_ROI_STORAGE_KEY,
   PROJECT_ROI_YOUR_STOP,
+  PROJECT_ROI_YOUR_TARGET,
   projectRoiClampStop,
+  projectRoiClampTarget,
+  projectRoiDraggedTargetKey,
   projectRoiPlanLines,
   projectRoiStopAt,
   projectRoiStopDragLimits,
   projectRoiStopPctText,
   projectRoiSwapSide,
+  projectRoiTargetAt,
+  projectRoiTargetDragLimits,
+  projectRoiTargetTitle,
+  projectRoiTypedTarget,
   readProjectRoiPlans,
   writeProjectRoiPlans,
 } from "./chartProjectRoi.js";
@@ -33,9 +40,12 @@ import EntryTradeBox from "./EntryTradeBox.jsx";
 import { freshRoiPlan, readRoiCarry, roiCarryFrom, roiCarryFromPlans, roiPlanOnArrival, writeRoiCarry } from "./chartRoiCarry.js";
 import TradeCheck from "./TradeCheck.jsx";
 import { useCanTrade } from "./featureAccess.js";
-import { MOVE_STOP_URL, TICKER_TRADER_URL, chartRunFor, moveStopRequest, moveStopText } from "./tickerTrader.js";
+import {
+  MOVE_STOP_URL, MOVE_TARGET_URL, TICKER_TRADER_URL, chartRunFor, moveStopRequest, moveStopText, moveTargetRequest, moveTargetText,
+} from "./tickerTrader.js";
 
 // How long the one line under the plan ("Stop moved to 189.40 in the Ticker trader + Webull practice.") stays.
+// The target drag's line ("Target moved to 195.00 ...", 2026-12-07) is the same line.
 const STOP_NOTE_MS = 6000;
 
 // One copy of the saved plans for the whole page. Every chart panel showing
@@ -99,7 +109,8 @@ export default function ChartProjectRoiCard({
   // App.jsx's price-range fit reads this, so target and stop stay on screen.
   autoscaleRef = null,
   onPlanPricesChange,
-  // App.jsx's chart gestures drag the Stop through this (2026-12-06): {hit, move, end}.
+  // App.jsx's chart gestures drag the Stop through this (2026-12-06): {hit, move, end}; and a target (2026-12-07):
+  // hit names the line, {lineY, linePrice, moveTarget, endTarget}.
   labelDragRef = null,
   open = false,
   onClose,
@@ -240,10 +251,10 @@ export default function ChartProjectRoiCard({
   }, [seriesRef, seriesVersion, lineSet]);
   const linesKey = lines.map((line) => `${line.key}:${line.price}:${line.title}`).join("|");
   useEffect(() => {
-    const dragging = primitiveRef.current?.dragging?.() === true;
+    const draggedKey = primitiveRef.current?.dragging?.() === true ? primitiveRef.current.dragKey?.() || "stop" : null;
     linesRef.current.forEach((line) => {
-      // Mid-drag the Stop's axis tag follows the finger, not the plan.
-      if (dragging && line.key === "stop") return;
+      // Mid-drag the dragged line's axis tag (the Stop, or a target since 2026-12-07) follows the finger, not the plan.
+      if (draggedKey && line.key === draggedKey) return;
       try { drawnRef.current.get(line.key)?.applyOptions({ price: line.price }); } catch { /* Rebuild in progress. */ }
     });
     if (autoscaleRef) autoscaleRef.current = linesRef.current.map((line) => line.price);
@@ -273,6 +284,8 @@ export default function ChartProjectRoiCard({
       onLabelClick: (key) => { if (key === "entry" && canTradeRef.current) setEntryAsk({ state: "ask", text: "", openedAt: Date.now() }); },
       onEntryBox: (box) => { if (markerRef.current) markerRef.current.dataset.entryBox = box; },
       onStopBox: (box) => { if (markerRef.current) markerRef.current.dataset.stopBox = box; },
+      // "t1=x,y,w,h|mine=..." for the target drag's tests (2026-12-07).
+      onTargetBoxes: (boxes) => { if (markerRef.current) markerRef.current.dataset.targetBoxes = boxes; },
     });
     primitive.setModel({ lines: linesRef.current, planTimeSec: planTimeRef.current });
     series.attachPrimitive(primitive);
@@ -313,16 +326,108 @@ export default function ChartProjectRoiCard({
   const sendRunningStopRef = useRef(sendRunningStop);
   sendRunningStopRef.current = sendRunningStop;
 
+  // A target drag (or "↺ auto", targetStock null) moved his target: a running chart-Entry trade of this ticker and side
+  // sells everything there (2026-12-07, "Also sell at my target"). Same as the stop: one GET of the Ticker trader list,
+  // then one POST move-target when a run is found, and the reply in the one line under the plan.
+  const sendRunningTarget = async (name, side, targetStock) => {
+    if (!canTradeRef.current) return;
+    let run = null;
+    try {
+      const res = await fetch(TICKER_TRADER_URL, { credentials: "include", cache: "no-store", signal: AbortSignal.timeout(15000) });
+      if (!res.ok) return;
+      run = chartRunFor(await res.json(), name, side);
+    } catch {
+      return;
+    }
+    const body = moveTargetRequest(run, targetStock);
+    if (!body) return;
+    let status = 0;
+    let reply = null;
+    try {
+      const res = await fetch(MOVE_TARGET_URL, { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+      status = res.status;
+      reply = await res.json().catch(() => null);
+    } catch { /* No answer: said below. */ }
+    if (tickerRef.current === name) setStopNote({ text: moveTargetText(status, reply, body.targetStock), ok: status >= 200 && status < 300 && reply?.ok !== false });
+  };
+  // The slider or a typed target replaces his dragged target (review 2026-12-07): off a running chart trade too, so it
+  // never sells all at a price the card stopped showing. Read from the saved plan, so a slider's many steps send once.
+  const setTypedTarget = (target) => {
+    const { changes, clearRunning } = projectRoiTypedTarget(getPlans()[ticker], target);
+    updatePlan(changes);
+    if (clearRunning) sendRunningTarget(ticker, result?.side, null);
+  };
+  const sendRunningTargetRef = useRef(sendRunningTarget);
+  sendRunningTargetRef.current = sendRunningTarget;
+
   // Drag the Stop (2026-12-06, "HOLD the SL to move above or below"). App.jsx claims the press and turns the finger
   // into prices; this moves only the Stop line, its label and its axis tag while it moves (no React render, no plan
   // save, no price-range re-fit), and saves the stop once on release.
   useEffect(() => {
     if (!labelDragRef) return undefined;
     const marker = (price) => { if (markerRef.current) markerRef.current.dataset.stopDrag = price == null ? "" : price.toFixed(2); };
+    const targetMarker = (key, price) => {
+      if (!markerRef.current) return;
+      markerRef.current.dataset.targetDrag = price == null ? "" : price.toFixed(2);
+      markerRef.current.dataset.targetDragKey = price == null ? "" : key;
+    };
+    // The live label of a dragged target: as its box will read once saved ("T1 203.50  +40%  205C $1.10  your
+    // target"; the Odds view's own Target line there).
+    const targetDragTitle = (key, priced) => {
+      const result = resultRef.current;
+      if (showRef.current === "odds") {
+        const merged = { ...result, target: priced.stock, projectedValue: priced.value, roiPercent: priced.roiPercent, targetMine: true };
+        return chartPlanLines("odds", [], merged, null).find((line) => line.key === "target")?.title || "";
+      }
+      const slot = /^T\d+/.exec(String(linesRef.current.find((line) => line.key === key)?.title || ""))?.[0] || "T";
+      return projectRoiTargetTitle(result, { ...priced, key: "mine", label: slot });
+    };
     const api = {
-      hit: (point, touch) => Boolean(resultRef.current && projectRoiStopDragLimits(resultRef.current)
-        && linesRef.current.some((line) => line.key === "stop")
-        && primitiveRef.current?.hitStop(point, { touch })),
+      // Which plan line the press is on (2026-12-07): "stop", a target's key, or null. Each only while it can move.
+      hit: (point, touch) => {
+        const result = resultRef.current;
+        const key = result ? primitiveRef.current?.hitLine(point, { touch }) : null;
+        if (!key || !linesRef.current.some((line) => line.key === key)) return null;
+        if (key === "stop") return projectRoiStopDragLimits(result) ? key : null;
+        return projectRoiTargetDragLimits(result) ? key : null;
+      },
+      // Where that line is now (pane y), and its price at the press (the commit rule's start), for any dragged line.
+      lineY: (key) => {
+        const line = linesRef.current.find((item) => item.key === key);
+        const y = line ? seriesRef?.current?.candleSeries?.priceToCoordinate(line.price) : null;
+        return Number.isFinite(y) ? y : null;
+      },
+      linePrice: (key) => {
+        const price = Number(linesRef.current.find((item) => item.key === key)?.price);
+        return Number.isFinite(price) && price > 0 ? price : null;
+      },
+      // A target follows the finger like the Stop: only its line, label and axis tag; no plan save, no re-fit.
+      moveTarget: (key, price) => {
+        const at = projectRoiClampTarget(resultRef.current, price);
+        const priced = at == null ? null : projectRoiTargetAt(resultRef.current, at);
+        if (!priced) return null;
+        primitiveRef.current?.setDragLine({ key, price: at, title: targetDragTitle(key, priced) });
+        try { drawnRef.current.get(key)?.applyOptions({ price: at }); } catch { /* Rebuild in progress. */ }
+        targetMarker(key, at);
+        return at;
+      },
+      // Released: saved once as his target for this side (dragging "your target" again keeps the key it replaced), and
+      // sent to a running chart trade. A tap (price null) puts the axis tag back.
+      endTarget: (key, price) => {
+        primitiveRef.current?.setDragLine(null);
+        targetMarker(key, null);
+        const at = price == null ? null : projectRoiClampTarget(resultRef.current, price);
+        const side = resultRef.current?.side;
+        if (at == null || !projectRoiTargetAt(resultRef.current, at)) {
+          const line = linesRef.current.find((item) => item.key === key);
+          try { if (line) drawnRef.current.get(key)?.applyOptions({ price: line.price }); } catch { /* Rebuild in progress. */ }
+          return;
+        }
+        const saved = getPlans()[tickerRef.current] || {};
+        updatePlanRef.current({ target: at, targetKey: projectRoiDraggedTargetKey(saved, key, { oddsView: showRef.current === "odds" }) });
+        sendRunningTargetRef.current(tickerRef.current, side, at);
+      },
       // Where the Stop line is now (pane y), so the line keeps its distance from the finger (the box can sit off it).
       stopY: () => {
         const line = linesRef.current.find((item) => item.key === "stop");
@@ -376,6 +481,7 @@ export default function ChartProjectRoiCard({
   // Read by tests: the chart draws the lines on a canvas, so this hidden tag
   // lists what was drawn (key:price:label) for the panel.
   // data-drawn: label boxes the overlay drew inside the pane (target|entry|stop).
+  // data-target-boxes / data-target-drag / data-target-drag-key: the target boxes and a target mid-drag (2026-12-07).
   const tagLines = lines.length ? <i hidden ref={markerRef} data-testid="chart-project-roi-lines" data-lines={linesKey} /> : null;
   // After a stop drag: where the running trade's stop went, or why not, for a few seconds (2026-12-06).
   const stopLine = stopNote ? <p role="status" data-testid="chart-stop-note" data-ok={stopNote.ok ? "1" : "0"} style={{
@@ -474,7 +580,7 @@ export default function ChartProjectRoiCard({
           max={result.targetMax}
           step={step}
           value={Math.min(Math.max(result.target, result.targetMin), result.targetMax)}
-          onChange={(event) => { setTargetDraft(null); updatePlan({ target: Number(event.target.value) }); }}
+          onChange={(event) => { setTargetDraft(null); setTypedTarget(Number(event.target.value)); }}
         />
         <div className="chart-project-roi-row">
           <span className="chart-project-roi-count">
@@ -576,12 +682,23 @@ export default function ChartProjectRoiCard({
               onChange={(event) => setTargetDraft(event.target.value)}
               onBlur={() => {
                 const value = Number.parseFloat(targetDraft);
-                if (targetDraft != null) updatePlan({ target: value > 0 ? Math.round(value * 100) / 100 : null });
+                // A typed target is the card's own target again (2026-12-07: not a dragged line any more).
+                if (targetDraft != null) setTypedTarget(value > 0 ? Math.round(value * 100) / 100 : null);
                 setTargetDraft(null);
               }}
               onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }}
+              title="Or drag a target line on the chart"
             />
-            <small>{result.targetTyped ? "your exit" : "full expected move"}</small>
+            {/* His dragged target (2026-12-07): back to the automatic targets, and off a running chart trade too. */}
+            {result.targetMine || result.targetInvalid ? <button type="button" className="chart-project-roi-ask" data-testid="chart-roi-target-auto"
+              onClick={() => {
+                setTargetDraft(null);
+                updatePlan({ target: null, targetKey: null });
+                sendRunningTarget(ticker, result.side, null);
+              }}
+              title={`Back to the automatic targets (${result.autoTarget > 0 ? result.autoTarget.toFixed(2) : "—"})`}>↺ auto</button> : null}
+            <small>{result.targetMine ? PROJECT_ROI_YOUR_TARGET : result.targetTyped ? "your exit" : "full expected move"}{result.targetInvalid
+              ? ` · ${PROJECT_ROI_YOUR_TARGET} is past the Entry line or the price, or too far` : ""}</small>
           </label>
           <label>
             <span>Stop</span>

@@ -352,7 +352,17 @@ export function ladder(trade) {
   rows.push({ key: "Entry", kind: "entry", hit: false, label: "Entry", value: `${price(trade.entrySpot)} · ask $${price(trade.entry)}`,
     note: `${trade.qty} ${Number(trade.qty) === 1 ? "contract" : "contracts"}` });
   rows.push({ key: "Stop", kind: "stop", hit: false, label: "Stop", value: price(trade.stopStock), note: stopNote(trade) });
+  // His chart target (2026-12-07): everything still held sells there, so it heads the ladder.
+  const note = targetNote(trade);
+  if (note) rows.unshift({ key: "Target", kind: "target", hit: false, label: "Your target", value: price(trade.targetStock), note });
   return rows;
+}
+
+/** "sells all at 195.00 (your target)": the target he dragged on the chart (2026-12-07), from the open trade, or from
+ *  the run's chart while it still waits to buy. "" when there is none. */
+export function targetNote(trade, run = null) {
+  const at = trade ? Number(trade.targetStock) : Number(run?.chart?.targetStock);
+  return at > 0 ? `sells all at ${price(at)} (your target)` : "";
 }
 
 /** The open trade's gain so far on the last bid, as "+38%"; "" with no bid yet. */
@@ -422,6 +432,34 @@ export function moveStopText(status, body, stopStock) {
   }
   if (!status) return "The Ticker trader did not answer; the stop there was not moved.";
   if (status === 404 && /unknown ticker trader action/i.test(String(body?.error || ""))) return MOVE_STOP_RESTART;
+  return failureText(status, body);
+}
+
+// Moving a running chart trade's target (2026-12-07, drag a chart target): POST {id, entryId, targetStock}; null
+// removes it (the +100% rule only).
+export const MOVE_TARGET_URL = `${TICKER_TRADER_URL}/move-target`;
+export const MOVE_TARGET_RESTART = "Moving a running target needs the next PC restart.";
+
+/** The move-target body for that run; targetStock null removes his target. null when there is nothing to send. */
+export function moveTargetRequest(run, targetStock) {
+  const entryId = String(run?.chart?.entryId || "").trim();
+  if (!run?.id || !entryId) return null;
+  if (targetStock === null) return { id: run.id, entryId, targetStock: null };
+  const at = Number(targetStock);
+  if (!(at > 0)) return null;
+  return { id: run.id, entryId, targetStock: Math.round(at * 100) / 100 };
+}
+
+/** The chart's one line after a target move: where it went (or that it was removed), or the reason it did not. */
+export function moveTargetText(status, body, targetStock) {
+  if (status >= 200 && status < 300 && body?.ok !== false) {
+    const at = targetStock === null ? "Target removed in the Ticker trader" : `Target moved to ${price(targetStock)} in the Ticker trader`;
+    const error = typeof body?.webull?.error === "string" ? body.webull.error.trim() : "";
+    if (error) return `${at}. Webull practice: ${error}`;
+    return Number(body?.webull?.moved) > 0 ? `${at} + Webull practice.` : `${at}.`;
+  }
+  if (!status) return "The Ticker trader did not answer; the target there was not moved.";
+  if (status === 404 && /unknown ticker trader action/i.test(String(body?.error || ""))) return MOVE_TARGET_RESTART;
   return failureText(status, body);
 }
 

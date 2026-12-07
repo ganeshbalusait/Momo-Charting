@@ -766,3 +766,47 @@ def test_a_second_entry_is_refused_once_webull_bought_the_pending_one(tmp_path, 
     assert run["chart"]["entryId"] == first["run"]["chart"]["entryId"] and run["chart"]["limit"] == 1.1
     assert [l["entryId"] for l in world.engine._legs] == [first["run"]["chart"]["entryId"]]
     assert world.engine._legs[0]["stopAsked"] is False
+
+
+def test_an_entry_with_his_target_reaches_the_run_and_the_webull_leg_which_sells_there(tmp_path, monkeypatch, world):
+    """2026-12-07 drag a target: the GET entry reply says this worker sells at a target; the Entry's targetStock
+    reaches the Ticker trader's run and the Webull practice leg; a target moved on the open followed trade moves both,
+    and when the stock reaches it Webull practice sends one sale of all 3. A bad target is refused before anything
+    goes to Webull."""
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, info = api.get(INFO, headers=ADMIN)
+            bad = api.post(ROUTE + "/entry", {**BODY, "targetStock": 90.0}, headers=ADMIN)     # under the 95 stop
+            places_after_bad = len(world.places())
+            _, out = api.post(ROUTE + "/entry", {**BODY, "targetStock": 104.0}, headers=ADMIN)
+            entry = out["run"]["chart"]["entryId"]
+            leg_start = dict(world.engine.view()["legs"][0])
+            world.work()
+            world.fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+            world.work()
+            world.trader.tick()                                     # the sim reads Webull's fill
+            opened = world.trader.chart_run("NVDA-CALL")
+            status, moved = api.post(ROUTE + "/move-target", {"id": "NVDA-CALL", "entryId": entry,
+                                                               "targetStock": 102.0}, headers=ADMIN)
+            world.quotes[CALL] = {"bid": 1.40, "ask": 1.45}
+            world.work()
+            no_sale = [o for o in world.places(MARGIN_ID) if o["side"] == "SELL"]
+            world.quotes["NVDA"] = {"last": 102.0}                  # his moved target is reached
+            world.work()
+    assert info["targetSell"] is True
+    assert bad == (400, {"ok": False, "error": "The target is not a price."}) and places_after_bad == 0
+    assert out["run"]["chart"]["targetStock"] == 104.0
+    assert (leg_start["entryId"], leg_start["targetStock"]) == (entry, 104.0)
+    assert opened["targetStock"] == 104.0
+    assert status == 200 and moved["webull"] == {"moved": 1, "error": None}
+    trade = moved["run"]["open"]
+    assert trade["targetStock"] == 102.0 and trade["events"][-1]["text"] == "Target moved to 102.00 by you."
+    assert trade["targetMoves"] == [{"at": trade["targetMoves"][0]["at"], "from": 104.0, "to": 102.0}]
+    assert no_sale == []                                        # the move itself sold nothing
+    leg = world.engine.view()["legs"][0]
+    assert leg["targetStock"] == 102.0
+    assert "Your target: Call target 102.00 reached with the stock at 102.00, selling 3 at $1.40." in [
+        e["text"] for e in leg["events"]]
+    sells = [o for o in world.places(MARGIN_ID) if o["side"] == "SELL"]
+    assert len(sells) == 1 and sells[0]["quantity"] == "3"

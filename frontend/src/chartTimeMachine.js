@@ -142,15 +142,16 @@ export function withOddsOnLines(lines = [], payload = null, result = null) {
   const odds = payload.odds || {};
   const add = {
     entry: ` · ${Math.round(odds.neither || 0)}% neither`,
-    [`${prefix}target`]: ` · ${Math.round(odds.target || 0)}%`,
     [`${prefix}stop`]: ` · ${Math.round(odds.stop || 0)}%`,
   };
+  const targetOdds = ` · ${Math.round(odds.target || 0)}%`;
   // Since 2026-12-03 the targets are the C/P Levels strikes ("lvl-<strike>"), so the line the odds were worked out
-  // for may not be called "target": it is the planned side's target line at the target's price.
-  const targetKey = (line) => line.key === `${prefix}target`
-    || (line.key.startsWith(`${prefix}lvl-`) && same(line.price, result.target));
+  // for may not be called "target": it is the planned side's target line at the target's price. His dragged target
+  // (2026-12-07) is the "mine" line; the auto "target" line then sits at another price and gets no odds.
+  const targetKey = (line) => (line.key === `${prefix}target` && (!result.targetMine || same(line.price, result.target)))
+    || ((line.key.startsWith(`${prefix}lvl-`) || line.key === `${prefix}mine`) && same(line.price, result.target));
   const out = lines.map((line) => {
-    const extra = add[line.key] || (targetKey(line) ? add[`${prefix}target`] : "");
+    const extra = add[line.key] || (targetKey(line) ? targetOdds : "");
     return extra ? { ...line, title: `${line.title}${extra}` } : line;
   });
   if (out.some(targetKey)) return out;
@@ -191,7 +192,8 @@ export function oddsOnlyLines(result = null, payload = null) {
   const stopPct = result.stopPremium > 0 ? `  ${stopLossPct}${money(result.stopPremium)}${stopWall}` : "";
   return [
     { key: "entry", price: entry, color: "#e8f4ff", title: `Entry ${Number(entry).toFixed(2)}${contract}${money(result.entry)}${tag(odds?.neither, "neither")}${short ? `: ${short}` : ""}` },
-    { key: "target", price: result.target, color: "#3dff8a", title: `Target ${Number(result.target).toFixed(2)}${targetPct}${tag(odds?.target, "odds")}` },
+    // His dragged target (2026-12-07) says so.
+    { key: "target", price: result.target, color: "#3dff8a", title: `Target ${Number(result.target).toFixed(2)}${targetPct}${result.targetMine ? "  your target" : ""}${tag(odds?.target, "odds")}` },
     { key: "stop", price: result.stopStock, color: "#ff5a6a", title: `Stop ${Number(result.stopStock).toFixed(2)}${stopPct}${tag(odds?.stop, "odds")}` },
   ];
 }

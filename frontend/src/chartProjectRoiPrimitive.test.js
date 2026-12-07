@@ -365,3 +365,124 @@ test("a stop drag commits only after a vertical move that changed the stop by at
   assert.equal(stopDragCommitPrice({ armed: true, maxDy: 30, startPrice: null, price: 96 }), 96, "no start price: the move decides");
   assert.equal(stopDragCommitPrice({ armed: true, maxDy: -30, startPrice: 95, price: 94 }), 94, "upward moves count by size");
 });
+
+// 2026-12-07 drag a target ("Target also I want move up and down like SL"): hitLine names the plan line under a press
+// (the Stop, or a target: T1..T6, a C/P Levels target, his own "mine"); never Entry, never a both-sides "c-"/"p-" line.
+const TARGET_LINES = [
+  { key: "entry", price: 100, title: "Entry 100.00  105C $1.20" },
+  { key: "t1", price: 104, title: "T1 104.00  +40%" },
+  { key: "target", price: 110, title: "T2 110.00  +250%" },
+  { key: "lvl-112", price: 112, title: "T3 112.00  +300%" },
+  { key: "stop", price: 95, title: "Stop 95.00  −50%" },
+];
+
+test("hitLine: a press on a target box or near its line names that target; the Stop is still the Stop", () => {
+  const reports = [];
+  const primitive = new ChartProjectRoiPrimitive({ onTargetBoxes: (boxes) => reports.push(boxes) });
+  linear(primitive);
+  primitive.setModel({ lines: TARGET_LINES, planTimeSec: 750 });
+  primitive.views[0].renderer().draw(fakeTarget().target);
+  const t1 = primitive.boxes.t1;
+  assert.ok(t1, "the T1 box was drawn");
+  assert.equal(primitive.hitLine({ x: t1.x + 3, y: t1.y + t1.h / 2 }), "t1", "on the T1 box");
+  assert.equal(primitive.hitLine({ x: 400, y: 112 }), "t1", "near the T1 line (y 110)");
+  assert.equal(primitive.hitLine({ x: 400, y: 52 }), "target", "near the T2 line (y 50)");
+  assert.equal(primitive.hitLine({ x: 400, y: 31 }), "lvl-112", "a C/P Levels target (y 30)");
+  assert.equal(primitive.hitLine({ x: 400, y: 202 }), "stop", "the Stop line");
+  assert.equal(primitive.hitStop({ x: 400, y: 202 }), true);
+  assert.equal(primitive.hitStop({ x: 400, y: 112 }), false, "a target is not the Stop");
+  assert.equal(primitive.hitLine({ x: 400, y: 150 }), null, "Entry is never dragged");
+  const entry = primitive.boxes.entry;
+  assert.equal(primitive.hitLine({ x: entry.x + 3, y: entry.y + entry.h / 2 }, { touch: true }), null, "the Entry box is the Entry tap");
+  assert.equal(primitive.hitLine({ x: 400, y: 80 }), null, "between lines");
+  assert.equal(primitive.hitLine({ x: 100, y: 110 }), null, "left of where the plan starts");
+  assert.equal(primitive.hitLine({ x: 620, y: 110 }, { touch: true }), null, "the price scale");
+  // Every target box is reported for tests ("key=x,y,w,h|...").
+  const last = reports.at(-1);
+  for (const key of ["t1", "target", "lvl-112"]) {
+    const box = primitive.boxes[key];
+    assert.ok(last.split("|").includes(`${key}=${[box.x, box.y, box.w, box.h].map(Math.round).join(",")}`), `${key} in ${last}`);
+  }
+  assert.doesNotMatch(last, /entry=|stop=/);
+  // An up/down cursor on a target too.
+  assert.deepEqual(primitive.hitTest(400, 111), { cursorStyle: "ns-resize", externalId: "project-roi-t1", zOrder: "top" });
+});
+
+test("hitLine: two lines close together, the label box under the press wins, then the nearest line", () => {
+  const primitive = new ChartProjectRoiPrimitive();
+  linear(primitive);
+  // T1 104.00 (y 110) and T2 104.30 (y 107): their boxes are stacked apart.
+  primitive.setModel({ lines: [TARGET_LINES[0], { key: "t1", price: 104, title: "T1 104.00" }, { key: "target", price: 104.3, title: "T2 104.30" }], planTimeSec: 750 });
+  primitive.views[0].renderer().draw(fakeTarget().target);
+  const t1 = primitive.boxes.t1;
+  const t2 = primitive.boxes.target;
+  assert.equal(primitive.hitLine({ x: t1.x + 3, y: t1.y + t1.h / 2 }, { touch: true }), "t1");
+  assert.equal(primitive.hitLine({ x: t2.x + 3, y: t2.y + t2.h / 2 }, { touch: true }), "target");
+  assert.equal(primitive.hitLine({ x: 450, y: 109.5 }), "t1", "off the boxes: the nearest line");
+  assert.equal(primitive.hitLine({ x: 450, y: 107.2 }), "target");
+});
+
+test("hitLine: both-sides lines (c- / p-) are never dragged", () => {
+  const primitive = new ChartProjectRoiPrimitive();
+  linear(primitive);
+  primitive.setModel({ lines: [TARGET_LINES[0], { key: "c-t1", price: 104, title: "T1 104.00" }, { key: "p-stop", price: 95, title: "Stop 95.00" }], planTimeSec: 750 });
+  primitive.views[0].renderer().draw(fakeTarget().target);
+  assert.equal(primitive.hitLine({ x: 400, y: 110 }), null);
+  assert.equal(primitive.hitLine({ x: 400, y: 200 }), null);
+  assert.equal(primitive.hitTest(400, 110), null);
+});
+
+test("while a target is dragged, only that line and label follow the drag price", () => {
+  const primitive = new ChartProjectRoiPrimitive();
+  linear(primitive);
+  primitive.setModel({ lines: TARGET_LINES, planTimeSec: 750 });
+  primitive.setDragLine({ key: "t1", price: 106, title: "T1 106.00  +90%  105C $2.28  your target" });
+  assert.equal(primitive.dragging(), true);
+  assert.equal(primitive.dragKey(), "t1");
+  const { calls, target } = fakeTarget();
+  primitive.views[0].renderer().draw(target);
+  assert.ok(calls.texts.some((item) => item.text === "T1 106.00  +90%  105C $2.28  your target"));
+  assert.equal(primitive.boxes.t1.y, 90 - BOX.height / 2, "the T1 box sits on the dragged line (y 90)");
+  assert.ok(calls.texts.some((item) => item.text === "Stop 95.00  −50%"), "the Stop is where it was");
+  assert.equal(primitive.hitLine({ x: 400, y: 90 }), "t1", "the dragged line is still T1");
+  primitive.setDragLine(null);
+  assert.equal(primitive.dragging(), false);
+  assert.equal(primitive.dragKey(), null);
+  // The old Stop call still works and is the Stop's drag.
+  primitive.setDragStop({ price: 97, title: "Stop 97.00" });
+  assert.equal(primitive.dragKey(), "stop");
+  primitive.setDragStop(null);
+  assert.equal(primitive.dragging(), false);
+});
+
+test("his own target (key mine) takes the colors of its slot", () => {
+  assert.equal(projectRoiLineStyle({ key: "mine", title: "T1 203.50  +40%  your target" }).line, "#9dffc4");
+  assert.equal(projectRoiLineStyle({ key: "mine", title: "T3 212.00  your target" }).line, "#00e676");
+});
+
+// Review 2026-12-07: up to six targets plus the Stop, each with a 24 px finger band, covered about half a phone candle
+// pane, and every press there was claimed (no pan, no long-tap crosshair). A finger now takes a target only on its label
+// box; the Stop keeps its band (as before targets moved). A mouse keeps the 5 px line band (its up/down cursor shows it).
+test("hitLine: a finger takes a target only on its label box; the Stop keeps its line band", () => {
+  const primitive = new ChartProjectRoiPrimitive();
+  linear(primitive);
+  primitive.setModel({ lines: TARGET_LINES, planTimeSec: 750 });
+  primitive.views[0].renderer().draw(fakeTarget().target);
+  const t1 = primitive.boxes.t1;
+  assert.equal(primitive.hitLine({ x: 400, y: 118 }, { touch: true }), null, "a finger 8 px from the T1 line pans the chart");
+  assert.equal(primitive.hitLine({ x: 400, y: 110 }, { touch: true }), null, "on the T1 line, off its box: still the chart");
+  assert.equal(primitive.hitLine({ x: t1.x + 3, y: t1.y + t1.h / 2 }, { touch: true }), "t1", "on the T1 box");
+  assert.equal(primitive.hitLine({ x: t1.x + 3, y: t1.y - 8 }, { touch: true }), "t1", "a finger's slop around the box");
+  assert.equal(primitive.hitLine({ x: 400, y: 208 }, { touch: true }), "stop", "the Stop line band, as before");
+  assert.equal(primitive.hitLine({ x: 400, y: 112 }), "t1", "a mouse near the T1 line");
+});
+
+// Review 2026-12-07: a mostly sideways swipe that started on a target (a pan that drifted a few pixels) never saves
+// a target and never moves a running trade's sell price. maxDx is passed for targets only; the Stop is unchanged.
+test("a target drag commits only when the move was more up/down than sideways", async () => {
+  const { stopDragCommitPrice } = await import("./chartProjectRoiPrimitive.js");
+  assert.equal(stopDragCommitPrice({ armed: true, maxDy: 7, maxDx: 120, startPrice: 104, price: 104.3 }), null, "a swipe left that drifted 7 px");
+  assert.equal(stopDragCommitPrice({ armed: true, maxDy: 30, maxDx: 12, startPrice: 104, price: 105 }), 105, "up with a little sideways");
+  assert.equal(stopDragCommitPrice({ armed: true, maxDy: 30, maxDx: 30, startPrice: 104, price: 105 }), 105, "as much up as sideways");
+  assert.equal(stopDragCommitPrice({ armed: true, maxDy: 7, startPrice: 95, price: 96 }), 96, "no maxDx (the Stop): as before");
+});

@@ -16685,7 +16685,8 @@ function OiFinderCandleChart({
   // distant wall or alert, a plan the trader made is always kept in view by
   // the price-range fit below (his reference card shows target and stop).
   const projectRoiAutoscaleRef = useRef([]);
-  // The ROI card's Stop drag ({hit, move, end}, 2026-12-06): the chart's gesture handlers below drive it.
+  // The ROI card's Stop drag ({hit, move, end}, 2026-12-06) and target drag ({lineY, linePrice, moveTarget, endTarget},
+  // 2026-12-07): the chart's gesture handlers below drive it.
   const chartLabelDragRef = useRef(null);
   // Which symbol the current Lightweight Charts tree was built for. The tree
   // is torn down and rebuilt whenever an indicator activates, and only a
@@ -21433,8 +21434,9 @@ function OiFinderCandleChart({
       forceCandlePriceFit = true;
       requestAnimationFrame(scheduleVisibleCandlePriceRange);
     };
-    // Drag the ROI plan's Stop (2026-12-06, Ganesh: "HOLD the SL to move above or below"). A press on the Stop line or
-    // its label is claimed HERE, registered before releaseAutomaticTimeFrame on the same element (so only
+    // Drag the ROI plan's Stop (2026-12-06, Ganesh: "HOLD the SL to move above or below"), and since 2026-12-07 any
+    // target line the same way ("Target also I want move up and down like SL"). A press on the line or its label is
+    // claimed HERE, registered before releaseAutomaticTimeFrame on the same element (so only
     // stopImmediatePropagation keeps the mouse body pan from arming) and above chartHost's beginTouchAlertHold (the
     // 550 ms phone price alert). The compatibility mousedown / touchstart / touchmove are swallowed while it lasts, so
     // Lightweight Charts never sees the press: no touch pan, no long-tap crosshair, no click. The card moves only the
@@ -21476,7 +21478,9 @@ function OiFinderCandleChart({
       if (!drag?.armed || drag.pendingY == null) return;
       const price = Number(candleSeries.coordinateToPrice(stopDragPanePoint(0, drag.pendingY).y - drag.grabOffsetY));
       if (!Number.isFinite(price) || price <= 0) return;
-      const shown = chartLabelDragRef.current?.move(price);
+      const shown = drag.key === "stop"
+        ? chartLabelDragRef.current?.move(price)
+        : chartLabelDragRef.current?.moveTarget?.(drag.key, price);
       if (shown != null) drag.price = shown;
     };
     const endStopDrag = (commit) => {
@@ -21498,7 +21502,17 @@ function OiFinderCandleChart({
       nativeTosPrimitive?.setInteractionActive(false);
       releasePriceScaleAfterStopDrag(drag);
       // Saved only after a real up/down move that changed the stop by a cent (review 2026-12-06): a finger held then
-      // lifted, or a sideways swipe, saves nothing and sends nothing.
+      // lifted, or a sideways swipe, saves nothing and sends nothing. A target (2026-12-07) by the same rule.
+      if (drag.key !== "stop") {
+        chartLabelDragRef.current?.endTarget?.(drag.key, commit ? stopDragCommitPrice({
+          armed: drag.armed,
+          maxDy: drag.maxDy,
+          maxDx: drag.maxDx,
+          startPrice: drag.startPrice,
+          price: drag.price,
+        }) : null);
+        return;
+      }
       chartLabelDragRef.current?.end(commit ? stopDragCommitPrice({
         armed: drag.armed,
         maxDy: drag.maxDy,
@@ -21518,12 +21532,16 @@ function OiFinderCandleChart({
       const touch = event.pointerType === "touch" || event.pointerType === "pen";
       const drag = chartLabelDragRef.current;
       const pressedAt = stopDragPanePoint(event.clientX, event.clientY);
-      if (!drag || !drag.hit(pressedAt, touch)) return;
-      const lineY = drag.stopY?.();
+      // Which plan line the press is on (2026-12-07): "stop", or a target's key ("t1", "lvl-210", "mine"...).
+      const key = drag ? drag.hit(pressedAt, touch) : null;
+      if (!key) return;
+      const lineY = key === "stop" ? drag.stopY?.() : drag.lineY?.(key);
       event.stopImmediatePropagation();
       event.preventDefault();
       stopDrag = {
         pointerId: event.pointerId,
+        // The line being dragged: the Stop or a target; the move and the release go to it.
+        key,
         touch,
         startX: Number(event.clientX),
         startY: Number(event.clientY),
@@ -21533,9 +21551,11 @@ function OiFinderCandleChart({
         // The press may be on the label box, off the line: the line keeps that distance from the finger.
         grabOffsetY: Number.isFinite(lineY) ? pressedAt.y - lineY : 0,
         price: null,
-        // The stop at the press and the farthest the pointer went up or down: a release saves only a real move.
-        startPrice: Number(drag.stopPrice?.()) || null,
+        // The line's price at the press and the farthest the pointer went up or down: a release saves only a real move.
+        startPrice: Number(key === "stop" ? drag.stopPrice?.() : drag.linePrice?.(key)) || null,
         maxDy: 0,
+        // The farthest it went sideways (review 2026-12-07): a target's release saves nothing after a pan that drifted.
+        maxDx: 0,
         holdTimer: 0,
         autoScaleWasOn: false,
       };
@@ -21553,6 +21573,7 @@ function OiFinderCandleChart({
       if (!drag || event.pointerId !== drag.pointerId) return;
       if (event.cancelable) event.preventDefault();
       drag.maxDy = Math.max(drag.maxDy, Math.abs(Number(event.clientY) - drag.startY) || 0);
+      drag.maxDx = Math.max(drag.maxDx, Math.abs(Number(event.clientX) - drag.startX) || 0);
       if (!drag.armed && stopDragArmed({
         touch: drag.touch,
         dx: Number(event.clientX) - drag.startX,
@@ -21568,6 +21589,7 @@ function OiFinderCandleChart({
       if (event.type === "pointerup") {
         stopDrag.pendingY = Number(event.clientY);
         stopDrag.maxDy = Math.max(stopDrag.maxDy, Math.abs(Number(event.clientY) - stopDrag.startY) || 0);
+        stopDrag.maxDx = Math.max(stopDrag.maxDx, Math.abs(Number(event.clientX) - stopDrag.startX) || 0);
       }
       endStopDrag(event.type === "pointerup");
     };

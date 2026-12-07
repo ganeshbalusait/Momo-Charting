@@ -215,3 +215,61 @@ def test_the_oi_option_stop_is_never_zero_and_its_text_says_the_sent_loss():
     for _ in range(6):
         act = step(s, bid=0.54, entry=1.37, held=1, side="CALL", stock=None, stop_stock=None, option_stop=0.54) or act
     assert "(the stop is 60%)" in act["text"]
+
+
+# ---- 2026-12-07 drag a chart target ("Target also I want move up and down like SL", "Also sell at my target"): ----
+# a running chart trade sells everything still held when the stock reaches his target, as well as by the +100% rule.
+
+def test_a_call_target_reached_sells_all_held():
+    s = new_state()
+    act = step(s, bid=1.60, entry=1.10, held=3, side="CALL", stock=195.0, stop_stock=180.0, target_stock=195.0)
+    assert act == {"qty": 3, "kind": "target", "text": (
+        "Your target: Call target 195.00 reached with the stock at 195.00, sold 3 at $1.60.")}
+    assert s["phase"] == "before"
+
+
+def test_a_put_target_reached_sells_all_held_and_says_selling_for_webull():
+    s = new_state()
+    act = step(s, bid=1.40, entry=1.10, held=2, side="PUT", stock=94.5, stop_stock=103.0, verb="selling",
+               target_stock=95.0)
+    assert act["kind"] == "target" and act["qty"] == 2
+    assert act["text"] == "Your target: Put target 95.00 reached with the stock at 94.50, selling 2 at $1.40."
+
+
+def test_a_target_not_reached_sells_nothing_and_the_old_rules_still_run():
+    s = new_state()
+    assert step(s, bid=1.30, entry=1.10, held=3, side="CALL", stock=194.99, stop_stock=None, target_stock=195.0) is None
+    assert step(s, bid=1.30, entry=1.10, held=3, side="PUT", stock=95.01, stop_stock=None, target_stock=95.0) is None
+    act = step(s, bid=2.20, entry=1.10, held=3, side="CALL", stock=190.0, stop_stock=None, target_stock=195.0)
+    assert act["kind"] == "double" and act["qty"] == 2              # +100% before the target: today's rule
+
+
+def test_the_runner_phase_sells_the_rest_at_the_target_first():
+    s = new_state()
+    step(s, bid=2.20, entry=1.10, held=3, side="CALL", stock=190.0, stop_stock=None, target_stock=195.0)
+    assert s["phase"] == "runner"
+    assert step(s, bid=2.50, entry=1.10, held=1, side="CALL", stock=194.0, stop_stock=None, target_stock=195.0) is None
+    act = step(s, bid=2.60, entry=1.10, held=1, side="CALL", stock=195.2, stop_stock=None, target_stock=195.0)
+    assert act == {"qty": 1, "kind": "target", "text": (
+        "Your target: Call target 195.00 reached with the stock at 195.20, sold 1 at $2.60.")}
+
+
+def test_the_stock_stop_comes_before_the_target_and_the_target_before_the_option_stop():
+    s = new_state()
+    act = step(s, bid=0.50, entry=1.10, held=2, side="CALL", stock=97.0, stop_stock=98.0, target_stock=96.0)
+    assert act["kind"] == "stock-stop"                              # a broken dragged target can never outrank the stop
+    s = new_state()
+    s["stopChecks"] = 1
+    act = step(s, bid=0.50, entry=1.10, held=2, side="CALL", stock=196.0, stop_stock=None, target_stock=195.0)
+    assert act["kind"] == "target" and s["stopChecks"] == 1
+
+
+def test_no_target_or_no_stock_price_is_todays_rule_exactly():
+    for target, stock in ((None, 300.0), (195.0, None)):
+        s, old = new_state(), new_state()
+        for bid in (1.30, 0.55, 0.55, 2.20, 3.00, 1.50, 1.40):
+            got = step(s, bid=bid, entry=1.10, held=3, side="CALL", stock=stock, stop_stock=None, target_stock=target)
+            want = step(old, bid=bid, entry=1.10, held=3, side="CALL", stock=stock, stop_stock=None)
+            assert got == want and s == old
+    s = new_state()
+    assert step(s, bid=1.60, entry=1.10, held=0, side="CALL", stock=200.0, stop_stock=None, target_stock=195.0) is None

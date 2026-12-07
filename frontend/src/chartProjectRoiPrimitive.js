@@ -23,10 +23,13 @@ export function stopDragArmed({ touch = false, dx = 0, dy = 0, heldMs = 0 } = {}
 // What a release saves (review 2026-12-06): the dragged stop, only when the press really moved up or down (past
 // STOP_DRAG_MOVE_PX at its farthest) and the stop ended at least a cent from where it was at the press. A finger
 // held then lifted, a sideways swipe, or a move back to the same cent returns null: nothing saved, nothing sent.
-export function stopDragCommitPrice({ armed = false, maxDy = 0, startPrice = null, price = null } = {}) {
+// maxDx (review 2026-12-07, targets only): the farthest it went sideways. A press that went more sideways than up or
+// down was a pan that drifted, not a target move: nothing saved, a running trade's sell price untouched.
+export function stopDragCommitPrice({ armed = false, maxDy = 0, maxDx = null, startPrice = null, price = null } = {}) {
   const at = Number(price);
   if (!armed || price == null || !Number.isFinite(at) || at <= 0) return null;
   if (!(Math.abs(Number(maxDy) || 0) > STOP_DRAG_MOVE_PX)) return null;
+  if (maxDx != null && Math.abs(Number(maxDx) || 0) > Math.abs(Number(maxDy) || 0)) return null;
   const start = Number(startPrice);
   if (startPrice != null && Number.isFinite(start) && start > 0 && Math.round(Math.abs(at - start) * 100) < 1) return null;
   return at;
@@ -53,16 +56,24 @@ const baseKey = (key) => String(key || "").replace(/^[cp]-/, "");
 // Without this they fell back to the white Entry style (his IBM screenshot,
 // "Why I see targets are white?").
 const SLOT_STYLE = { 1: "t1", 2: "target", 3: "t3", 4: "t4", 5: "t5", 6: "t6" };
+// His dragged target (key "mine", 2026-12-07) takes its slot's colors the same way.
 export function projectRoiLineStyle(line) {
   const key = baseKey(line?.key);
   if (STYLE[key]) return STYLE[key];
-  if (key.startsWith("lvl-")) {
+  if (key.startsWith("lvl-") || key === "mine") {
     const slot = /^T(\d)\b/.exec(String(line?.title || ""));
     return STYLE[SLOT_STYLE[slot ? Number(slot[1]) : 0]] || STYLE.target;
   }
   return STYLE.entry;
 }
 const styleOf = (key, title) => projectRoiLineStyle({ key, title });
+
+// The plan lines a press may drag (2026-12-07): the Stop and every target (T1..T6, a C/P Levels target, his own
+// "mine"). Never Entry (a tap there trades it), never a both-sides "c-" / "p-" line (which side would it move?).
+export function projectRoiDraggableKey(key) {
+  const name = String(key || "");
+  return name === "stop" || name === "mine" || name === "target" || /^t[1-6]$/.test(name) || name.startsWith("lvl-");
+}
 
 // Bar the plan starts on: the last bar at or before the plan time; the first
 // bar when the plan is older than the loaded tape.
@@ -101,7 +112,8 @@ export class ChartProjectRoiPrimitive {
   // onLabelClick(key): a click / tap on a label box (2026-11-30: tapping Entry trades it in the Ticker trader).
   // onColors("key=#color|..."): the color each drawn label box got, for tests (the chart is a canvas).
   // onStopBox("x,y,w,h"): where the Stop box is in the pane, for tests (2026-12-06 drag the Stop).
-  constructor({ onDrawn = null, onLabelClick = null, onEntryBox = null, onColors = null, onStopBox = null } = {}) {
+  // onTargetBoxes("t1=x,y,w,h|mine=x,y,w,h"): where each target box is, for tests (2026-12-07 drag a target).
+  constructor({ onDrawn = null, onLabelClick = null, onEntryBox = null, onColors = null, onStopBox = null, onTargetBoxes = null } = {}) {
     this.onDrawn = onDrawn;
     this.onColors = onColors;
     this.onLabelClick = onLabelClick;
@@ -110,7 +122,9 @@ export class ChartProjectRoiPrimitive {
     this.entryBoxKey = null;
     this.onStopBox = onStopBox;
     this.stopBoxKey = null;
-    // The Stop line's price while he drags it ({price, title}), null otherwise.
+    this.onTargetBoxes = onTargetBoxes;
+    this.targetBoxesKey = null;
+    // The line he drags and its price while he drags it ({key, price, title}; the Stop or a target), null otherwise.
     this.drag = null;
     this.lastStartX = null;
     // The pane's width at the last draw: the Stop line ends there (the price scale is not the line).
@@ -152,44 +166,77 @@ export class ChartProjectRoiPrimitive {
     this.requestUpdate?.();
   }
 
-  // While the Stop is dragged (2026-12-06): its line, label and box follow `drag.price` / `drag.title` with no
-  // React render and no other line moving. null ends the drag (the plan's own stop is drawn again).
-  setDragStop(drag) {
+  // While a plan line is dragged (the Stop 2026-12-06, a target 2026-12-07): that line, its label and box follow
+  // `drag.price` / `drag.title` with no React render and no other line moving. null ends the drag (the plan's own
+  // line is drawn again).
+  setDragLine(drag) {
     const price = Number(drag?.price);
-    this.drag = drag && Number.isFinite(price) && price > 0 ? { price, title: String(drag.title || "") } : null;
+    const key = String(drag?.key || "");
+    this.drag = drag && key && Number.isFinite(price) && price > 0 ? { key, price, title: String(drag.title || "") } : null;
     this.requestUpdate?.();
+  }
+
+  // The Stop's own drag (2026-12-06), kept for its callers.
+  setDragStop(drag) {
+    this.setDragLine(drag ? { ...drag, key: "stop" } : null);
   }
 
   dragging() {
     return Boolean(this.drag);
   }
 
-  // Is a press at `point` (pane media pixels) on the Stop: its label box, or near its line right of where the plan
-  // starts? A finger gets more room than a mouse (the box is only 14 px tall). A press on the Entry box is always the
-  // Entry tap, even with the Stop dragged close under it (review 2026-12-06), and the line ends at the pane's right
-  // edge, so a drag on the price scale at the stop's level stays the axis drag.
-  hitStop(point, { touch = false } = {}) {
-    if (!point || !this.series || !this.model) return false;
-    const x = Number(point.x);
-    const y = Number(point.y);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
-    if (labelAt(this.boxes, point) === "entry") return false;
-    const line = this.model.lines.find((item) => item.key === "stop");
-    if (!line) return false;
-    const width = Number(this.paneWidth);
-    if (Number.isFinite(width) && width > 0 && x > width) return false;   // the price scale is not the Stop
-    const box = this.boxes.stop;
-    const slop = touch ? 10 : 2;
-    if (box && x >= box.x - slop && x <= box.x + box.w + slop && y >= box.y - slop && y <= box.y + box.h + slop) return true;
-    const lineY = this.series.priceToCoordinate(this.drag ? this.drag.price : line.price);
-    if (lineY == null || !Number.isFinite(lineY)) return false;
-    const near = touch ? 12 : 5;
-    return Math.abs(y - lineY) <= near && x >= (this.lastStartX ?? 0);
+  // The key of the line being dragged ("stop", "t1", "mine"...), null when none.
+  dragKey() {
+    return this.drag ? this.drag.key : null;
   }
 
-  // Lightweight Charts asks this under the mouse: the Stop gets an up/down cursor.
+  // Which plan line a press at `point` (pane media pixels) is on: its label box, or near its line right of where the
+  // plan starts. "stop", a target's key, or null (2026-12-07; it was the Stop only). A finger gets more room than a
+  // mouse (the boxes are only 14 px tall). Two lines close together: the label box under the press wins, then the
+  // nearest line. A finger takes a target only on its label box (review 2026-12-07: six target bands plus the Stop's
+  // covered half a phone pane, and every press there lost the pan and the long-tap crosshair); the Stop keeps its band. A press on the Entry box is always the Entry tap, even with a line dragged close under it (review
+  // 2026-12-06), and the lines end at the pane's right edge, so a drag on the price scale stays the axis drag.
+  hitLine(point, { touch = false } = {}) {
+    if (!point || !this.series || !this.model) return null;
+    const x = Number(point.x);
+    const y = Number(point.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    if (labelAt(this.boxes, point) === "entry") return null;
+    const lines = this.model.lines.filter((item) => projectRoiDraggableKey(item.key));
+    if (!lines.length) return null;
+    const width = Number(this.paneWidth);
+    if (Number.isFinite(width) && width > 0 && x > width) return null;   // the price scale is not a plan line
+    const slop = touch ? 10 : 2;
+    let onBox = null;
+    for (const line of lines) {
+      const box = this.boxes[line.key];
+      if (!box || x < box.x - slop || x > box.x + box.w + slop) continue;
+      const off = y < box.y ? box.y - y : y > box.y + box.h ? y - (box.y + box.h) : 0;
+      if (off <= slop && (!onBox || off < onBox.off)) onBox = { key: line.key, off };
+    }
+    if (onBox) return onBox.key;
+    if (x < (this.lastStartX ?? 0)) return null;
+    const near = touch ? 12 : 5;
+    let onLine = null;
+    for (const line of lines) {
+      if (touch && line.key !== "stop") continue;          // a finger: a target's box only (above)
+      const lineY = this.series.priceToCoordinate(this.drag?.key === line.key ? this.drag.price : line.price);
+      if (lineY == null || !Number.isFinite(lineY)) continue;
+      const off = Math.abs(y - lineY);
+      if (off <= near && (!onLine || off < onLine.off)) onLine = { key: line.key, off };
+    }
+    return onLine ? onLine.key : null;
+  }
+
+  // Is a press on the Stop (2026-12-06)? Kept for its callers and tests.
+  hitStop(point, options = {}) {
+    return this.hitLine(point, options) === "stop";
+  }
+
+  // Lightweight Charts asks this under the mouse: the Stop and every target get an up/down cursor.
   hitTest(x, y) {
-    return this.hitStop({ x, y }) ? { cursorStyle: "ns-resize", externalId: "project-roi-stop", zOrder: "top" } : null;
+    const key = this.hitLine({ x, y });
+    return key ? { cursorStyle: "ns-resize", externalId: `project-roi-${key}`, zOrder: "top" } : null;
   }
 
   updateAllViews() {}
@@ -219,7 +266,7 @@ export class ChartProjectRoiPrimitive {
     target.useMediaCoordinateSpace(({ context: ctx, mediaSize: { width, height } }) => {
       const drag = this.drag;
       const byKey = Object.fromEntries(this.model.lines.map((line) => {
-        const shown = drag && line.key === "stop" ? { ...line, price: drag.price, title: drag.title || line.title } : line;
+        const shown = drag && line.key === drag.key ? { ...line, price: drag.price, title: drag.title || line.title } : line;
         return [line.key, { ...shown, y: this.series.priceToCoordinate(shown.price) }];
       }));
       const entry = byKey.entry;
@@ -300,6 +347,14 @@ export class ChartProjectRoiPrimitive {
       if (stopBox !== this.stopBoxKey) {
         this.stopBoxKey = stopBox;
         this.onStopBox?.(stopBox);
+      }
+      const targetBoxes = Object.entries(boxes)
+        .filter(([key]) => key !== "stop" && projectRoiDraggableKey(key))
+        .map(([key, box]) => `${key}=${[box.x, box.y, box.w, box.h].map(Math.round).join(",")}`)
+        .join("|");
+      if (targetBoxes !== this.targetBoxesKey) {
+        this.targetBoxesKey = targetBoxes;
+        this.onTargetBoxes?.(targetBoxes);
       }
       ctx.restore();
     });

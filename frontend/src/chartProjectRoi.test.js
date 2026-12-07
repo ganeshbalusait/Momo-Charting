@@ -594,3 +594,159 @@ test("drag stop: switching Call <-> Put keeps each side's own stop", () => {
   assert.equal(projectRoiOtherPlan(back).stop, 203.2);
   assert.equal(projectRoiOtherPlan(plan).stop, null);
 });
+
+// 2026-12-07 drag a target ("Target also I want move up and down like SL"): the trader presses a target line (T1..T6)
+// and drops it; that one line becomes "your target" (plan.target + plan.targetKey), every other target stays where
+// it was, and the main target / ROI / profit use it. No targetKey = today's typed-target path, unchanged.
+const dragOf = (extra = {}, more = {}) => buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls: WALLS, defaultExpiry: DAY1, ...more, plan: { entrySpot: SPOT, ...extra } });
+const stocks = (result) => result.targets.map((level) => [level.label, level.key, level.stock]);
+
+test("drag target: T1 dropped higher becomes your target; T2 and T3 stay where they were", async () => {
+  const { PROJECT_ROI_YOUR_TARGET } = await import("./chartProjectRoi.js");
+  assert.equal(PROJECT_ROI_YOUR_TARGET, "your target");
+  const auto = dragOf();
+  assert.deepEqual(stocks(auto), [["T1", "t1", 202.9], ["T2", "target", 205.4], ["T3", "t3", 210]]);
+  const result = dragOf({ target: 203.5, targetKey: "t1" });
+  assert.deepEqual(stocks(result), [["T1", "mine", 203.5], ["T2", "target", 205.4], ["T3", "t3", 210]]);
+  assert.equal(result.targetMine, true);
+  assert.equal(result.targetInvalid, false);
+  assert.equal(result.targetKey, "t1");
+  assert.equal(result.autoTarget, 205.4, "the auto main target, for the card's ↺ auto");
+  assert.equal(result.target, 203.5, "the main target is his");
+  const mine = result.targets[0];
+  assert.equal(mine.reason, "your target");
+  assert.equal(result.projectedValue, mine.value);
+  assert.equal(result.roiPercent, mine.roiPercent);
+  assert.equal(result.profit, mine.profit);
+  assert.ok(result.roiPercent < auto.roiPercent, "a nearer target pays less than the full move");
+  const line = projectRoiChartLines(result).find((item) => item.key === "mine");
+  assert.match(line.title, /^T1 203\.50 {2}\+\d+% {2}205C \$\d+\.\d\d {2}your target$/);
+  assert.equal(line.price, 203.5);
+});
+
+test("drag target: T2 and T3 dropped are replaced in place; a drop past another target re-sorts the labels", () => {
+  assert.deepEqual(stocks(dragOf({ target: 207, targetKey: "target" })), [["T1", "t1", 202.9], ["T2", "mine", 207], ["T3", "t3", 210]]);
+  assert.deepEqual(stocks(dragOf({ target: 212, targetKey: "t3" })), [["T1", "t1", 202.9], ["T2", "target", 205.4], ["T3", "mine", 212]]);
+  // T1 dragged past T2: nearest first again, so it is T2 now and the old T2 is T1.
+  assert.deepEqual(stocks(dragOf({ target: 206, targetKey: "t1" })), [["T1", "target", 205.4], ["T2", "mine", 206], ["T3", "t3", 210]]);
+});
+
+test("drag target: a C/P Levels target and a runner are replaced; the others stay", () => {
+  const levels = dragOf({ target: 211, targetKey: "lvl-210" }, { levelRows: LEVELS });
+  assert.deepEqual(stocks(levels), [["T1", "lvl-205", 205], ["T2", "mine", 211], ["T3", "lvl-215", 215]]);
+  const runner = dragOf({ target: 216, targetKey: "t5", targetCount: 6 });
+  assert.deepEqual(stocks(runner), [
+    ["T1", "t1", 202.9], ["T2", "target", 205.4], ["T3", "t3", 210], ["T4", "t4", 212.5], ["T5", "mine", 216], ["T6", "t6", 217.5],
+  ]);
+});
+
+test("drag target: a key no level has any more replaces the level nearest in price", () => {
+  assert.deepEqual(stocks(dragOf({ target: 209, targetKey: "lvl-999" })), [["T1", "t1", 202.9], ["T2", "target", 205.4], ["T3", "mine", 209]]);
+});
+
+test("drag target: a saved target on the losing side of Entry, or past four moves, falls back to the auto targets", () => {
+  for (const target of [199, 200.4, 221]) {
+    const result = dragOf({ target, targetKey: "t1" });
+    assert.equal(result.targetMine, false, `${target}`);
+    assert.equal(result.targetInvalid, true, `${target}`);
+    assert.deepEqual(stocks(result), stocks(dragOf()), `${target}: the auto targets`);
+    assert.equal(result.target, 205.4);
+  }
+  const put = dragOf({ side: "PUT", target: 201, targetKey: "t1" });
+  assert.equal(put.targetInvalid, true, "a put target over the Entry line");
+  const putMine = dragOf({ side: "PUT", target: 196.5, targetKey: "t1" });
+  assert.equal(putMine.targetMine, true);
+  assert.deepEqual(putMine.targets.map((level) => level.stock), [196.5, 195.4, 195]);
+});
+
+test("drag target: no targetKey is today's typed target, and a drag never changes the strike", () => {
+  const typed = dragOf({ target: 214 });
+  assert.equal(typed.targetMine, false);
+  assert.equal(typed.targetInvalid, false);
+  assert.equal(typed.targetTyped, true);
+  assert.equal(typed.strike, 215, "a typed target picks the strike from the wall nearest it (today's rule)");
+  const dragged = dragOf({ target: 214, targetKey: "t3" });
+  assert.equal(dragged.strike, dragOf().strike, "a dragged target keeps the auto strike");
+  assert.equal(dragged.strike, 205);
+  assert.equal(dragged.target, 214);
+  assert.equal(dragged.targetTyped, false);
+});
+
+test("drag target: switching Call <-> Put keeps each side's own dragged target", () => {
+  const plan = { side: "CALL", strike: 210, target: 203.5, targetKey: "t1" };
+  const put = projectRoiSwapSide(plan, "PUT");
+  assert.equal(put.targetKey, null, "a call target never becomes a put target");
+  assert.equal(put.target, null);
+  assert.equal(put.other.targetKey, "t1");
+  assert.equal(put.other.target, 203.5);
+  const back = projectRoiSwapSide({ ...put, target: 196.5, targetKey: "lvl-197.5" }, "CALL");
+  assert.equal(back.targetKey, "t1");
+  assert.equal(back.target, 203.5);
+  assert.equal(back.other.targetKey, "lvl-197.5");
+  assert.equal(projectRoiOtherPlan(back).targetKey, "lvl-197.5");
+  assert.equal(projectRoiOtherPlan(plan).targetKey, null);
+});
+
+test("drag target: limits are the winning side of Entry up to four expected moves; clamp and price a drag", async () => {
+  const { projectRoiTargetDragLimits, projectRoiClampTarget, projectRoiTargetAt, projectRoiDraggedTargetKey } = await import("./chartProjectRoi.js");
+  const call = dragOf();
+  assert.deepEqual(projectRoiTargetDragLimits(call), { min: 200.41, max: 220.4 });
+  const put = dragOf({ side: "PUT" });
+  assert.deepEqual(projectRoiTargetDragLimits(put), { min: 180.4, max: 200.39 });
+  // No expected move: 5% of the stock per move.
+  assert.deepEqual(projectRoiTargetDragLimits({ ready: true, side: "CALL", spot: 100, entrySpot: 100, expectedMove: 0 }), { min: 100.01, max: 120 });
+  assert.equal(projectRoiTargetDragLimits({ ready: false }), null);
+  assert.equal(projectRoiTargetDragLimits(null), null);
+  assert.equal(projectRoiClampTarget(call, 250), 220.4);
+  assert.equal(projectRoiClampTarget(call, 150), 200.41);
+  assert.equal(projectRoiClampTarget(call, 203.456), 203.46);
+  assert.equal(projectRoiClampTarget(call, Number.NaN), null);
+  assert.equal(projectRoiClampTarget(null, 203), null);
+  // A drag at 203.50 is priced exactly as the saved target will be.
+  const mine = dragOf({ target: 203.5, targetKey: "t1" }).targets[0];
+  assert.deepEqual(projectRoiTargetAt(call, 203.5), { stock: 203.5, value: mine.value, roiPercent: mine.roiPercent, profit: mine.profit });
+  assert.equal(projectRoiTargetAt(call, 0), null);
+  assert.equal(projectRoiTargetAt({}, 203), null, "no contract: nothing to price");
+  // Dragging "your target" again keeps the key it replaced; a drag on another line takes that line's key.
+  assert.equal(projectRoiDraggedTargetKey({ targetKey: "t1" }, "mine"), "t1");
+  assert.equal(projectRoiDraggedTargetKey({ targetKey: "t1" }, "t3"), "t3");
+  assert.equal(projectRoiDraggedTargetKey({}, "mine"), "target");
+  // The Odds view draws one Target line (key "target"): with his target saved it is his target.
+  assert.equal(projectRoiDraggedTargetKey({ targetKey: "lvl-210" }, "target", { oddsView: true }), "lvl-210");
+  assert.equal(projectRoiDraggedTargetKey({}, "target", { oddsView: true }), "target");
+});
+
+// Review 2026-12-07: with a typed fill, entrySpot is the stock when he typed it, not the live price. A target between
+// the two is one the stock is already past: the Entry would buy and sell at once. It is not "your target" and the drag
+// cannot drop there; the edge is a cent past whichever of the Entry line and the live price is farther on.
+test("drag target: a target the live price is already past is not his target, and the drag stops short of it", async () => {
+  const { projectRoiTargetDragLimits, projectRoiClampTarget } = await import("./chartProjectRoi.js");
+  const typed = { entry: 1.05, entrySpot: 195 };            // typed at NVDA 195; live 200.40
+  const past = dragOf({ ...typed, target: 198, targetKey: "t1" });
+  assert.equal(past.entrySpot, 195);
+  assert.equal(past.targetMine, false);
+  assert.equal(past.targetInvalid, true);
+  assert.equal(projectRoiTargetDragLimits(past).min, 200.41);
+  assert.equal(projectRoiClampTarget(past, 198), 200.41);
+  assert.equal(dragOf({ ...typed, target: 203.5, targetKey: "t1" }).targetMine, true);
+  // A put typed over the live price: a target between them is past too.
+  const putTyped = { side: "PUT", entry: 1.05, entrySpot: 205 };
+  const putPast = dragOf({ ...putTyped, target: 202, targetKey: "t1" });
+  assert.equal(putPast.targetInvalid, true);
+  assert.equal(projectRoiTargetDragLimits(putPast).max, 200.39);
+  assert.equal(dragOf({ ...putTyped, target: 199, targetKey: "t1" }).targetMine, true);
+});
+
+// Review 2026-12-07: the card's slider or a typed target replaces his dragged target on the card ("your exit"), so a
+// running chart trade must lose it too (else it still sells all at a price the card no longer shows). Only when a
+// dragged target was saved: a slider move on the card's own target sends nothing.
+test("drag target: a slider or typed target replaces his dragged target and takes it off a running trade", async () => {
+  const { projectRoiTypedTarget } = await import("./chartProjectRoi.js");
+  assert.deepEqual(projectRoiTypedTarget({ target: 203.5, targetKey: "t1" }, 208),
+    { changes: { target: 208, targetKey: null }, clearRunning: true });
+  assert.deepEqual(projectRoiTypedTarget({ target: 207 }, 208), { changes: { target: 208, targetKey: null }, clearRunning: false });
+  assert.deepEqual(projectRoiTypedTarget(null, null), { changes: { target: null, targetKey: null }, clearRunning: false });
+  // after the change the saved plan has no targetKey: the next slider step sends nothing more
+  const next = { target: 203.5, targetKey: "t1", ...projectRoiTypedTarget({ targetKey: "t1" }, 208).changes };
+  assert.equal(projectRoiTypedTarget(next, 209).clearRunning, false);
+});

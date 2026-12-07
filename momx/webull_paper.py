@@ -70,6 +70,14 @@ def _num(value: Any) -> float | None:
     return out if out == out else None
 
 
+def _target_price(value: Any) -> float | None:
+    """His dragged target in whole cents (2026-12-07), or None: not a number, a yes/no, infinite, or not over 0."""
+    out = None if isinstance(value, bool) else _num(value)
+    if out is None or not math.isfinite(out) or round(out, 2) <= 0:
+        return None
+    return round(out, 2)
+
+
 def _int(value: Any) -> int | None:
     out = _num(value)
     return int(out) if out is not None else None
@@ -580,7 +588,7 @@ def in_session(now: datetime) -> bool:
 # ---- 2026-12-03 his "Targets and stop loss ... Journal, we know how much target hit or stop loss hit, BE or order
 # cancelled": the levels the exit rule works to, and how a finished leg ended. ----
 EXIT_PREFIXES = (("Stock stop:", "stock-stop"), ("Option stop:", "option-stop"), ("Up 100%:", "double"),
-                 ("Trailing stop:", "trail"))
+                 ("Trailing stop:", "trail"), ("Your target:", "target"))
 BREAK_EVEN_SHARE = 0.01      # closed within 1% of what was paid = break-even
 
 
@@ -614,11 +622,17 @@ def leg_levels(leg: Mapping) -> dict | None:
     state = leg.get("exit") or {}
     stop = next((k for k in reversed(exits) if k in ("stock-stop", "option-stop")), None)
     pct = _num(leg.get("stopLossPct"))
-    return {"target": round(2 * paid, 2), "optionStop": _option_stop(leg, paid), "stopPct": int(pct) if pct is not None else 50,
-            "stopStock": _num(leg.get("stopStock")),
-            "trailStop": runner_exit.trail_stop(state, paid) if isinstance(state, Mapping) else None,
-            "targetHit": "double" in exits or state.get("phase") == "runner",
-            "stopHit": stop.split("-")[0] if stop else None}
+    out = {"target": round(2 * paid, 2), "optionStop": _option_stop(leg, paid), "stopPct": int(pct) if pct is not None else 50,
+           "stopStock": _num(leg.get("stopStock")),
+           "trailStop": runner_exit.trail_stop(state, paid) if isinstance(state, Mapping) else None,
+           "targetHit": "double" in exits or state.get("phase") == "runner",
+           "stopHit": stop.split("-")[0] if stop else None}
+    mine = _num(leg.get("targetStock"))
+    if mine is not None:
+        # review 2026-12-07: his own dragged target beside the +100% one, marked hit when it sold the leg, so the
+        # Journal row's levels agree with its "Target hit: your target ... hit" outcome. Absent when he set none.
+        out.update(targetStock=mine, targetStockHit="target" in exits)
+    return out
 
 
 def leg_outcome(leg: Mapping) -> dict | None:
@@ -630,10 +644,16 @@ def leg_outcome(leg: Mapping) -> dict | None:
     if status == "cancelled" or int(leg.get("filled") or 0) <= 0:
         return {"key": "cancelled", "label": "Cancelled", "detail": reason or "The buy was not filled"}
     exits, paid = _exits(leg), _num(leg.get("paid")) or 0.0
+    # 2026-12-07 his dragged target ("Also sell at my target"): the leg's target when it sold (it cannot move after)
+    level = _num(leg.get("targetStock"))
+    mine = f"your target {level:.2f}" if level is not None else "your target"
     if "double" in exits:
         detail = f"+100% target ${2 * paid:.2f} hit"
-        return {"key": "target", "label": "Target hit",
-                "detail": detail + ("; the rest sold on the trailing stop" if "trail" in exits else "")}
+        rest = ("; the rest sold on the trailing stop" if "trail" in exits else
+                f"; the rest sold at {mine}" if "target" in exits else "")
+        return {"key": "target", "label": "Target hit", "detail": detail + rest}
+    if "target" in exits:
+        return {"key": "target", "label": "Target hit", "detail": f"{mine} hit"}
     cost = paid * 100 * int(leg.get("filled") or 0)
     pl = _num(leg.get("pl"))
     if cost and pl is not None and abs(pl) <= cost * BREAK_EVEN_SHARE:
@@ -784,6 +804,12 @@ def _clean_spec(spec: Any) -> dict:
     if qty is None or qty != int(qty) or not 1 <= qty <= 20:
         raise ValueError("Contracts must be a whole number from 1 to 20.")
     out.update(strike=strike, price=round(price, 2), qty=int(qty), stopStock=_num(spec.get("stopStock")))
+    target = spec.get("targetStock")
+    if target is not None:
+        # 2026-12-07 his dragged target, sold at by the exit rule (the Ticker trader checked it against the stop)
+        out["targetStock"] = _target_price(target)
+        if out["targetStock"] is None:
+            raise ValueError("The target is not a price.")
     loss = spec.get("stopLossPct")
     if loss is None or loss == "":
         out["stopLossPct"] = None
@@ -926,7 +952,7 @@ class WebullPaper:
                        "day": now.date().isoformat(), "openedAt": now.isoformat(timespec="seconds"),
                        "ticker": clean["ticker"], "side": clean["side"], "contract": clean["contract"],
                        "symbol": webull_symbol(clean["contract"]), "strike": clean["strike"],
-                       "expiry": clean["expiry"], "stopStock": clean["stopStock"],
+                       "expiry": clean["expiry"], "stopStock": clean["stopStock"], "targetStock": clean.get("targetStock"),
                        "stopLossPct": clean["stopLossPct"], "limit": clean["price"],
                        "qty": clean["qty"], "status": "buying", "buy": buy, "sells": [], "filled": 0, "paid": None,
                        "held": 0, "keep": 0, "sold": 0, "outside": 0, "realized": 0.0, "attempt": 1,
@@ -1030,6 +1056,37 @@ class WebullPaper:
                 self._save()
             return moved
 
+    def move_target(self, entry_id: Any, target_stock: Any) -> int:
+        """He dragged a chart target line (2026-12-07, "Also sell at my target"): every live leg of THAT entry takes
+        it, and the exit rule sells all the leg still holds once the stock reaches it; None takes it away (the +100%
+        rule only). Allowed in the +100% trail (there it sells the rest). A leg already selling everything (Stop /
+        sell-off, or a stop, trail or target sale decided) keeps what it has. The target lives in the app: nothing is
+        sent to Webull and nothing is sold here. Returns how many legs moved."""
+        wanted = str(entry_id or "")
+        target = _target_price(target_stock) if target_stock is not None else None
+        if not wanted or (target_stock is not None and target is None):
+            return 0
+        now = self._clock().astimezone(ET)
+        with self._lock:
+            moved = 0
+            for leg in self._legs:
+                if (leg["entryId"] != wanted or not _active(leg) or leg.get("sellAll") or leg.get("stopAsked")
+                        or any(k in ("stock-stop", "option-stop", "trail", "target") for k in _exits(leg))):
+                    continue
+                leg["targetStock"] = target
+                # review 2026-12-07: a filled leg's new target was just checked against a fresh price by the Ticker
+                # trader, so the stock reaching it is a sale; a leg not filled yet is judged at its fill (_check_target)
+                if target is not None and leg["paid"]:
+                    leg["targetArmed"] = True
+                else:
+                    leg.pop("targetArmed", None)
+                self._event(leg, f"Target moved to {target:.2f} in the app." if target is not None else
+                            "Target removed in the app.", now)
+                moved += 1
+            if moved:
+                self._save()
+            return moved
+
     def has_entry(self, entry_id: Any) -> bool:
         wanted = str(entry_id or "")
         with self._lock:
@@ -1067,6 +1124,8 @@ class WebullPaper:
                     "lastBid": leg.get("lastBid"), "bidAt": leg.get("bidAt"),
                     # the exit rule's phase: "runner" once +100% put the trail in charge (a stop move is refused)
                     "phase": (leg.get("exit") or {}).get("phase"),
+                    # review 2026-12-07: his target as this leg holds it (None once taken away at the fill)
+                    "targetStock": _num(leg.get("targetStock")),
                     "final": _active(leg) or not _watched(leg, self._clock().astimezone(ET))}
 
     def _review_inputs(self, account: str, rng: str, today: str) -> tuple[list, int, str]:
@@ -1969,6 +2028,21 @@ class WebullPaper:
         quotes = doc.get("quotes") if isinstance(doc, Mapping) else None
         return quotes if isinstance(quotes, Mapping) else {}
 
+    def _check_target(self, leg: dict, stock: float | None, now: datetime) -> None:
+        """Review 2026-12-07: his target is judged once, on the first fresh stock price after the fill. Already past
+        it (the stock ran through it before Webull filled the buy): taken away with a note, never sold at once (the
+        Ticker trader refuses such a move for the same reason). Short of it: armed, and the exit rule sells all once
+        the stock gets there. Until then the exit rule is not given it."""
+        target = _num(leg.get("targetStock"))
+        if target is None or leg.get("targetArmed") or not stock:
+            return
+        if (stock >= target) if leg["side"] == "CALL" else (stock <= target):
+            leg["targetStock"] = None
+            self._event(leg, f"Your target {target:.2f} taken away: {leg['ticker']} was already at {stock:.2f} when the "
+                             "buy filled, past it. The +100% rule only; drag a new target to set one.", now)
+        else:
+            leg["targetArmed"] = True
+
     def _decide(self, leg: dict, quotes: Mapping, now: datetime, can_send: bool, cancels: list, sends: list) -> None:
         quote = quotes.get(leg["contract"])
         bid = _num(quote.get("bid")) if fresh(quote, now) else None
@@ -1977,12 +2051,15 @@ class WebullPaper:
             leg["lastBid"], leg["bidAt"], leg["lastBidTs"] = bid, now.isoformat(timespec="seconds"), now.timestamp()
         stock_quote = quotes.get(leg["ticker"])
         stock = _num(stock_quote.get("last")) if fresh(stock_quote, now) else None   # no time on it: not used
+        if leg["paid"] and leg["keep"] > 0:
+            self._check_target(leg, stock, now)
 
         # the exit rule, on this account's own fill price and count; only on a fresh bid
         if bid and leg["paid"] and leg["keep"] > 0 and not leg["sellAll"]:
             step = runner_exit.step(leg["exit"], bid=bid, entry=leg["paid"], held=leg["keep"], side=leg["side"],
                                     stock=stock, stop_stock=leg["stopStock"], verb="selling",
-                                    option_stop=_option_stop(leg, leg["paid"]))
+                                    option_stop=_option_stop(leg, leg["paid"]),
+                                    target_stock=_num(leg.get("targetStock")) if leg.get("targetArmed") else None)
             if step:
                 self._event(leg, step["text"], now)
                 leg.setdefault("exits", []).append(step["kind"])

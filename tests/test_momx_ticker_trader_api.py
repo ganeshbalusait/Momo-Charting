@@ -615,3 +615,80 @@ def test_dragging_the_stop_moves_a_running_chart_trade_and_its_webull_leg_throug
     assert viewer[0] == 403
     assert trader.chart_run("NVDA-CALL")["stopStock"] == 98.5 and engine.view()["legs"][0]["stopStock"] == 98.5
     assert fake.calls == []
+
+
+def test_dragging_a_target_moves_a_running_chart_trade_and_its_webull_leg_through_the_proxy(tmp_path, monkeypatch,
+                                                                                             trader):
+    """2026-12-07 ("Target also I want move up and down like SL", "Also sell at my target"): the chart's move-target
+    request through the proxy sets the run's target and the Webull practice leg's; null takes it away; a target the
+    stock is already past is refused in plain words and nothing moves; no run is a 404; a viewer is refused. Webull is
+    a fake and the route sends it nothing (the Webull practice target lives in the app)."""
+    from momx import webull_paper
+    from test_momx_webull_paper import FakeWebull
+    fake = FakeWebull()
+    engine = webull_paper.WebullPaper(tmp_path / "momx_webull_paper", client=fake, clock=trader._clock)
+    monkeypatch.setattr(webull_paper, "_ENGINES", [engine])
+    body = {"ticker": "NVDA", "side": "CALL", "contract": CALL, "strike": 104, "expiry": "2026-11-20",
+            "price": 1.10, "qty": 3, "stopStock": 95.0}
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            _, started = api.post(ROUTE + "/entry", body, headers=ADMIN)
+            entry = started["run"]["chart"]["entryId"]
+            status, moved = api.post(ROUTE + "/move-target", {"id": "NVDA-CALL", "entryId": entry,
+                                                               "targetStock": 103.5}, headers=ADMIN)
+            leg_moved = dict(engine.view()["legs"][0])
+            past = api.post(ROUTE + "/move-target", {"id": "NVDA-CALL", "entryId": entry, "targetStock": 99.5},
+                            headers=ADMIN)
+            bad = api.post(ROUTE + "/move-target", {"id": "NVDA-CALL", "entryId": entry, "targetStock": "x"},
+                           headers=ADMIN)
+            stale = api.post(ROUTE + "/move-target", {"id": "NVDA-CALL", "entryId": "NVDA-CALL-1",
+                                                      "targetStock": 104.0}, headers=ADMIN)
+            missing = api.post(ROUTE + "/move-target", {"id": "AAPL-CALL", "entryId": "x", "targetStock": 104.0},
+                               headers=ADMIN)
+            viewer = api.post(ROUTE + "/move-target", {"id": "NVDA-CALL", "entryId": entry, "targetStock": 104.0},
+                              headers=USER)
+            kept = trader.chart_run("NVDA-CALL").get("targetStock")
+            clear_status, cleared = api.post(ROUTE + "/move-target", {"id": "NVDA-CALL", "entryId": entry,
+                                                                       "targetStock": None}, headers=ADMIN)
+    assert status == 200 and moved["ok"] is True and moved["webull"] == {"moved": 1, "error": None}
+    assert moved["run"]["chart"]["targetStock"] == 103.5 and moved["run"]["chart"]["stopStock"] == 95.0
+    assert "cash" in moved["account"]
+    assert (leg_moved["entryId"], leg_moved["targetStock"]) == (entry, 103.5)
+    assert leg_moved["events"][-1]["text"] == "Target moved to 103.50 in the app."
+    assert past == (409, {"ok": False, "error": "NVDA is at 100.00, already past that target: it would sell at once. "
+                                                "Use Stop to sell now."})
+    assert bad == (400, {"ok": False, "error": "The new target is not a price."})
+    assert stale[0] == 409 and missing == (404, {"ok": False, "error": "No running chart trade for AAPL Call."})
+    assert viewer[0] == 403 and kept == 103.5
+    assert clear_status == 200 and "targetStock" not in cleared["run"]["chart"] and cleared["webull"]["moved"] == 1
+    leg = engine.view()["legs"][0]
+    assert leg["targetStock"] is None and leg["events"][-1]["text"] == "Target removed in the app."
+    assert "targetStock" not in trader.chart_run("NVDA-CALL")
+    assert fake.calls == []
+
+
+def test_an_entry_whose_target_the_stock_is_already_past_is_refused_through_the_proxy(tmp_path, monkeypatch, trader):
+    """Review 2026-12-07: a target sent with the chart Entry is checked against a fresh stock price, as a move is. NVDA
+    at 100.00 and a Call target of 99.50: refused in plain words, no run and no Webull practice leg (it would sell the
+    moment it bought). A target over 100.00 rides the Entry to the run and to the Webull practice leg."""
+    from momx import webull_paper
+    from test_momx_webull_paper import FakeWebull
+    fake = FakeWebull()
+    engine = webull_paper.WebullPaper(tmp_path / "momx_webull_paper", client=fake, clock=trader._clock)
+    monkeypatch.setattr(webull_paper, "_ENGINES", [engine])
+    body = {"ticker": "NVDA", "side": "CALL", "contract": CALL, "strike": 104, "expiry": "2026-11-20",
+            "price": 1.10, "qty": 3, "stopStock": 95.0}
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            past = api.post(ROUTE + "/entry", {**body, "targetStock": 99.5}, headers=ADMIN)
+            legs_after_past = list(engine.view()["legs"])
+            run_after_past = trader.chart_run("NVDA-CALL")
+            status, started = api.post(ROUTE + "/entry", {**body, "targetStock": 103.5}, headers=ADMIN)
+    assert past == (409, {"ok": False, "error": "NVDA is at 100.00, already past your target 99.50: it would sell as "
+                                                "soon as it buys. Move the target or take it away."})
+    assert legs_after_past == [] and run_after_past is None
+    assert status == 200 and started["run"]["chart"]["targetStock"] == 103.5
+    assert engine.view()["legs"][0]["targetStock"] == 103.5
+    assert fake.calls == []

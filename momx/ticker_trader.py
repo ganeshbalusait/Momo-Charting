@@ -418,6 +418,24 @@ def clean_stop_stock(value: Any) -> float | None:
     return round(stop, 2)
 
 
+def clean_target_stock(value: Any, side: str, stop: float | None) -> float | None:
+    """His dragged target sent with a chart Entry (2026-12-07), or None (the +100% rule only, as before). A target on
+    the losing side of his own stop (a call's at or under it, a put's at or over it) is not a target."""
+    if value is None:
+        return None
+    target = _pos(value)
+    target = round(target, 2) if target is not None else None
+    if not target or (stop is not None and ((target <= stop) if side == "CALL" else (target >= stop))):
+        raise TraderError(400, "The target is not a price.")
+    return target
+
+
+def target_passed(target: float, side: str, stock: float) -> bool:
+    """True when the stock is already at or past his target (a call's at or over it, a put's at or under it): the
+    exit rule would sell all on its next check. Review 2026-12-07: an Entry's target is checked the way a move is."""
+    return (stock >= target) if side == "CALL" else (stock <= target)
+
+
 def size_for(balance: float, ask: float, cash: float | None = None) -> int:
     """3 contracts, fewer when 3 would cost more than 10% of the account (`balance`) or more
     than the `cash` left in it. When 10% does not cover even one, one contract is bought if
@@ -618,7 +636,8 @@ class TickerTrader:
 
     def start_chart(self, ticker: Any, side: Any, *, contract: Any, strike: Any, expiry: Any, price: Any, qty: Any,
                     stop_stock: Any, follow: bool = False, stop_loss_pct: Any = None,
-                    replace: Callable[[str, str], bool] | None = None) -> dict:
+                    replace: Callable[[str, str], bool] | None = None, target_stock: Any = None,
+                    stock_now: Any = None) -> dict:
         """His chart Entry tap (2026-12-01): a run for the chart's exact contract, bought when its live ask is at or
         under his limit `price`, `qty` contracts (fewer only when the cash is short), sold by his exit rule
         (momx/runner_exit.py) instead of T1/T2/T3. No saved chain is needed: the contract is given.
@@ -628,7 +647,12 @@ class TickerTrader:
         webull_paper's replace_entry(old entryId, why). "held" (or False): one of its legs bought: a trade, refused,
         nothing changes. "cancelling" (review 2026-12-07): its buy is at Webull and could fill before the app reads
         it, so it is only cancelled now and the run keeps following it; this Entry is refused until Webull settles
-        it. "replaced" (or True): nothing at Webull, the new Entry takes over. A held trade is always refused."""
+        it. "replaced" (or True): nothing at Webull, the new Entry takes over. A held trade is always refused.
+
+        `target_stock` (2026-12-07 drag a target): his dragged target, sold at by runner_exit; None = the +100% rule
+        only. A replacing Entry carries its own (or none), never the old one's. `stock_now` (review 2026-12-07): a
+        fresh stock price read outside the lock, or None; a target the stock is already past is refused, as a move is
+        (it would sell the moment it buys). With no price it is taken and the buy checks it (_check_target)."""
         name, which = clean_ticker(ticker), clean_side(side)
         symbol = clean_contract(contract, name, which)
         chart = {"contract": symbol, "strike": clean_strike(strike), "expiry": clean_expiry(expiry),
@@ -636,6 +660,13 @@ class TickerTrader:
         loss = clean_stop_loss_pct(stop_loss_pct)
         if loss is not None:
             chart["stopLossPct"] = loss          # the option stop sells at this loss (2026-12-06 OI stop)
+        target = clean_target_stock(target_stock, which, chart["stopStock"])
+        price = _pos(stock_now) if target is not None else None
+        if price and target_passed(target, which, price):
+            raise TraderError(409, f"{name} is at {price:.2f}, already past your target {target:.2f}: it would sell as "
+                                   "soon as it buys. Move the target or take it away.")
+        if target is not None:
+            chart["targetStock"] = target        # absent, not None: a run without one is byte-for-byte as before
         with self._lock:
             now = self._clock()
             stamp = now.replace(microsecond=0).isoformat()
@@ -842,6 +873,61 @@ class TickerTrader:
                 chart["stopStock"] = stop
                 if loss is not None:
                     chart["stopLossPct"] = loss
+            self._save()
+            return self._public(run)
+
+    def move_target(self, run_id: Any, entry_id: Any, target_stock: Any, stock_now: Any) -> dict:
+        """He dragged a chart target line (2026-12-07, "Target also I want move up and down like SL", "Also sell at my
+        target"): a running chart Entry (waiting or open) sells all it still holds once the stock reaches it; None
+        takes it away (the +100% rule only, as before). Allowed in the +100% trail too: there it sells the rest.
+        `stock_now` is a fresh stock price read outside the lock; a target the stock is already past is refused, so a
+        move never sells from here: only runner_exit.step sells, on its next fresh stock price."""
+        target = None
+        if target_stock is not None:
+            target = _pos(target_stock)
+            target = round(target, 2) if target is not None else None
+            if not target:
+                raise TraderError(400, "The new target is not a price.")
+        with self._lock:
+            key = str(run_id or "")
+            run = self._runs.get(key)
+            ticker, _, side = key.rpartition("-")
+            what = f"{ticker} {side.title()}" if ticker and side in ("CALL", "PUT") else "that ticker"
+            chart = run.get("chart") if run else None
+            trade = run.get("open") if run else None
+            if (not isinstance(chart, dict) or run.get("status") not in ("waiting", "open")
+                    or (trade and trade.get("mode") != "chart")):
+                raise TraderError(404, f"No running chart trade for {what}.")
+            ticker, side = run["ticker"], run["side"]
+            if str(entry_id or "") != str((trade or chart).get("entryId") or ""):
+                raise TraderError(409, f"A newer Entry is running on {what}: reload the chart and move the target again.")
+            if run.get("stopping"):
+                raise TraderError(409, "This trade is stopping: its target can no longer move.")
+            if target is not None:
+                price = _pos(stock_now)
+                if not price:
+                    raise TraderError(409, f"No live {ticker} price to check the target against.")
+                if target_passed(target, side, price):
+                    raise TraderError(409, f"{ticker} is at {price:.2f}, already past that target: it would sell at "
+                                           "once. Use Stop to sell now.")
+            stamp = self._clock().replace(microsecond=0).isoformat()
+            if trade:
+                was = _num(trade.get("targetStock"))
+                trade.setdefault("targetMoves", []).append({"at": stamp, "from": was, "to": target})
+                text = (f"Target moved to {target:.2f} by you." if target is not None else
+                        "Target removed by you: the +100% rule only.")
+                trade.setdefault("events", []).append({"at": stamp, "text": text})
+            for where in (chart, trade) if trade else (chart,):
+                if target is None:
+                    where.pop("targetStock", None)     # absent, as a run that never had one
+                else:
+                    where["targetStock"] = target      # the chart copy: the waiting buy takes it, the screen shows it
+            if trade:
+                # review 2026-12-07: checked just now against a fresh price, so the stock reaching it later is a sale
+                if target is None:
+                    trade.pop("targetArmed", None)
+                else:
+                    trade["targetArmed"] = True
             self._save()
             return self._public(run)
 
@@ -1226,10 +1312,22 @@ class TickerTrader:
                 "why": f"From the chart, sent to Webull {name}: Webull bought {filled} at ${paid:.2f} "
                        f"(your limit ${float(chart['limit']):.2f}). This follows Webull's own fills.",
             }
+            if _pos(chart.get("targetStock")):
+                # 2026-12-07 his dragged target, shown here; the Webull leg is the one that sells at it
+                trade["targetStock"] = _pos(chart.get("targetStock"))
             run.update(status="open", pick=None)
             if not stopping:
                 self._note(run, f"In a trade: {filled} x {float(chart['strike']):g} {run['side'].title()} (follows Webull {name})", stamp)
         changed = False
+        if "targetStock" in state and not _pos(state.get("targetStock")) and trade.get("targetStock"):
+            # review 2026-12-07: the Webull leg sells at his target and judged it at its fill; the stock was already
+            # past it, so the leg took it away. The copy shown here goes too (the leg's own note says why).
+            trade.pop("targetStock", None)
+            if isinstance(run.get("chart"), dict):
+                run["chart"].pop("targetStock", None)
+            trade["events"].append({"at": stamp, "text": f"Webull {name} took your target away: {run['ticker']} was "
+                                                         "already past it when the buy filled."})
+            changed = True
         if filled > 0 and paid and (filled != trade["qty"] or round(paid, 2) != trade["entry"]):
             trade.update(qty=filled, entry=round(paid, 2), cost=round(paid * 100 * filled, 2),
                          stopOption=chart_option_stop(paid, chart))
@@ -1327,6 +1425,9 @@ class TickerTrader:
             "mode": "chart", "entryId": chart["entryId"], "limit": limit, "exit": runner_exit.new_state(),
             "why": f"From the chart: bought {qty} at the ask ${ask:.2f} (your limit ${limit:.2f}).",
         }
+        if _pos(chart.get("targetStock")):
+            run["open"]["targetStock"] = _pos(chart.get("targetStock"))    # 2026-12-07 his dragged target sells all
+            self._check_target(run, run["open"], spot, stamp)              # already past at the buy: taken away
         run.update(status="open", pick=None)
         if spot:
             run.update(stock=round(spot, 2), stockAt=stamp)
@@ -1566,10 +1667,12 @@ class TickerTrader:
             return self._note(run, self._chart_note(trade), stamp) or changed
         state = trade.get("exit") if isinstance(trade.get("exit"), dict) else runner_exit.new_state()
         before = json.dumps(state, sort_keys=True)
+        changed |= self._check_target(run, trade, stock, stamp)
         act = runner_exit.step(state, bid=bid, entry=float(trade["entry"]), held=int(trade["held"]),
                                side="PUT" if trade["side"] == "PUT" else "CALL",
                                stock=round(stock, 2) if stock else None, stop_stock=_num(trade.get("stopStock")),
-                               option_stop=option_stop(trade))
+                               option_stop=option_stop(trade),
+                               target_stock=_pos(trade.get("targetStock")) if trade.get("targetArmed") else None)
         trade["exit"] = state
         changed |= json.dumps(state, sort_keys=True) != before
         if act:
@@ -1584,6 +1687,26 @@ class TickerTrader:
                 self._close(run, trade, stamp)
                 return True
         return self._note(run, self._chart_note(trade), stamp) or changed
+
+    @staticmethod
+    def _check_target(run: dict, trade: dict, stock: float | None, stamp: str) -> bool:
+        """Review 2026-12-07: his target is judged once, on the first fresh stock price after the buy. Already past it
+        (the stock ran through it before the ask came down): taken away with a note, never sold at once (a move is
+        refused for the same reason). Short of it: armed, and runner_exit sells all once the stock gets there. Until
+        then it is not handed to runner_exit at all. True when the trade changed."""
+        target = _pos(trade.get("targetStock"))
+        if not target or trade.get("targetArmed") or not stock:
+            return False
+        if target_passed(target, "PUT" if trade["side"] == "PUT" else "CALL", stock):
+            trade.pop("targetStock", None)
+            if isinstance(run.get("chart"), dict):
+                run["chart"].pop("targetStock", None)     # the chart's copy too: the screen shows no target it lost
+            trade.setdefault("events", []).append({"at": stamp, "text": (
+                f"Your target {target:.2f} taken away: {trade['ticker']} was already at {stock:.2f} when it bought, "
+                "past it. The +100% rule only; drag a new target to set one.")})
+        else:
+            trade["targetArmed"] = True
+        return True
 
     @staticmethod
     def _chart_note(trade: Mapping) -> str:

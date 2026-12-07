@@ -84,7 +84,20 @@ export function entryTradeRequest(ticker, plan, result, form) {
     // The stop's loss (50, or the OI stop's 51-75): the robot's option stop sells at this loss, so its fixed -50%
     // sale cannot fire before the stock reaches the OI stop (2026-12-06). Only with a stock stop.
     stopLossPct: entryStopLossPct(result, price),
+    // His dragged target (2026-12-07): the new trade sells everything there too. Only a target he dragged; the
+    // request is otherwise exactly as before.
+    ...(result.targetMine && positive(result.target) ? { targetStock: round2(positive(result.target)) } : {}),
   };
+}
+
+/** "Sells all at your target 195.00.": the Entry box line when his dragged target goes with the Entry (2026-12-07).
+ *  The running worker learns targets at the next PC restart: its entry read has no `targetSell`, and the line says
+ *  so. While reading, or when the read failed, no restart is claimed. "" without his target. */
+export function entryTargetText(result, info) {
+  const at = result?.targetMine ? positive(result.target) : 0;
+  if (!at) return "";
+  const later = info?.ok === true && info.targetSell !== true ? " (starts after the next PC restart)" : "";
+  return `Sells all at your target ${round2(at).toFixed(2)}${later}.`;
 }
 
 // The OI stop's loss against the price the robot pays (the chart worked it out against its own entry): the option's

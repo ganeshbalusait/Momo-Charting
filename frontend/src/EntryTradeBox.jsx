@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   CLOSE_UNKNOWN_TEXT, CLOSE_WAIT_TEXT, ENTRY_URL, MAX_QTY, REPLACE_LIMIT_MS, REPLACE_POLL_MS, REPLACE_RETRY_MS,
   REPLACE_TIMEOUT_TEXT, cancellingText, cancellingWaitText, chainMid, chainPriceNote, closeStep, closedReplyStep,
-  entryBlock, entryContractLabel, entryDestination, entryDoneText, entryPending, entryRunOf, entryTradeRequest,
+  entryBlock, entryContractLabel, entryDestination, entryDoneText, entryPending, entryRunOf, entryTargetText, entryTradeRequest,
   entryTradeWaiting, isCancellingReply, isOldBusyReply, pendingLineText, readRunsDoc, replaceFilledText, replaceStep, runStopping, stopTakenAfterCloseText,
 } from "./chartEntryTrade.js";
 import { TICKER_TRADER_URL, failureText } from "./tickerTrader.js";
@@ -115,6 +115,8 @@ export default function EntryTradeBox({ ticker, result, plan, openedAt = 0, onCl
   const pending = readOk ? entryPending(info, runsDoc, ticker, side) : null;
   const blocked = entryBlock(readOk ? (pending?.legacy ? { ...info, busy: false } : info) : null, Date.now());
   const pendingText = pending ? pendingLineText(pending) : "";
+  // His dragged target goes with the Entry (2026-12-07): "Sells all at your target 195.00."
+  const targetText = request?.targetStock ? entryTargetText(result, info) : "";
   const sending = ask.state === "busy";
   // Still reading what is running on this ticker and side (2-4 s): Trade waits, or it would go out blind.
   const reading = entryTradeWaiting(info);
@@ -283,6 +285,7 @@ export default function EntryTradeBox({ ticker, result, plan, openedAt = 0, onCl
       {priceNote ? <small data-testid="chart-entry-asof">{priceNote}</small> : null}
       <small data-testid="chart-entry-dest">Goes to: {readOk && typeof info.destination === "string" && info.destination
         ? info.destination : entryDestination(readOk ? info.mode : null)}</small>
+      {targetText ? <small data-testid="chart-entry-target">{targetText}</small> : null}
       {!blocked && !held && pendingText ? <p className="is-info" data-testid="chart-entry-pending">{pendingText}</p> : null}
       {sending && ask.text ? <p className="is-info" data-testid="chart-entry-replacing">{ask.text}</p> : null}
       {blocked ? <p className="is-error">{blocked}</p>

@@ -58,15 +58,32 @@ def option_stop_pct(paid_c, stop_c):
     return int(round((paid_c - stop_c) / paid_c * 100))
 
 
-def step(state, *, bid, entry, held, side, stock, stop_stock, verb="sold", option_stop=None):
+def _target_sale(bid, held, side, stock, target_stock, verb):
+    """His dragged target (2026-12-07, "Also sell at my target"): everything still held is sold once the stock reaches
+    it. Only on a stock price: no price, no target sale (the option rules still run)."""
+    if target_stock is None or stock is None or held <= 0:
+        return None
+    if not (stock >= target_stock if side == "CALL" else stock <= target_stock):
+        return None
+    word = "Call" if side == "CALL" else "Put"
+    return {"qty": held, "kind": "target", "text": (
+        f"Your target: {word} target {target_stock:.2f} reached with the stock at {stock:.2f}, "
+        f"{verb} {held} at ${bid:.2f}.")}
+
+
+def step(state, *, bid, entry, held, side, stock, stop_stock, verb="sold", option_stop=None, target_stock=None):
     """One check of the rule. verb: "sold" where the sale is booked at once (the Simulation); "selling" where
     it is only decided and the broker still has to fill it (Webull, 2026-12-03: never claim a sale it did not make).
-    option_stop: the option stop's bid (option_stop_price); None is half the entry, as before."""
+    option_stop: the option stop's bid (option_stop_price); None is half the entry, as before.
+    target_stock (2026-12-07): his dragged target; None is today's rule exactly."""
     bid_c, entry_c = _c(bid), _c(entry)
     stop_at_c = _c(option_stop) if option_stop is not None and option_stop > 0 else entry_c // 2
     held = int(held)
 
     if state["phase"] == "runner":
+        target = _target_sale(bid, held, side, stock, target_stock, verb)
+        if target:
+            return target           # the runner's rest goes at his target, before the trail is even counted
         if state["peak"] is None or bid_c > _c(state["peak"]):
             state["peak"] = bid
         stop_c = _stop_c(state, entry)
@@ -93,6 +110,11 @@ def step(state, *, bid, entry, held, side, stock, stop_stock, verb="sold", optio
             return {"qty": held, "kind": "stock-stop", "text": (
                 f"Stock stop: {word} stop {stop_stock:.2f} reached with the stock at {stock:.2f}, "
                 f"{verb} {held} at ${bid:.2f}.")}
+
+    # after the stock stop (a stop always outranks a target), before the option-stop count and the +100% step
+    target = _target_sale(bid, held, side, stock, target_stock, verb)
+    if target:
+        return target
 
     if bid_c <= stop_at_c:
         state["stopChecks"] += 1

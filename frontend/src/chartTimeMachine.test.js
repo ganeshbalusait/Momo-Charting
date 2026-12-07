@@ -174,3 +174,24 @@ test("odds-only stop line: his dragged stop says your stop, and the odds plan as
   assert.equal(oddsOnlyLines(result, answer)[2].title, "Stop 721.10  −31%  $0.56  your stop · 50% odds");
   assert.match(timeMachinePlan({ ...result, spot: 723.3 }, "SPY").url, /stop=721\.10/);
 });
+
+// 2026-12-07 drag a target: the odds are asked for his target; the odds-only Target line says "your target", and with
+// ROI boxes the target odds go on his line ("mine"), never on the auto "target" line left at another price.
+test("odds: his dragged target says your target and carries the target odds", async () => {
+  const { oddsOnlyLines, withOddsOnLines } = await import("./chartTimeMachine.js");
+  const result = { ready: true, side: "CALL", spot: 723.3, entrySpot: 723.3, target: 730, stopStock: 719.5, roiPercent: 120, stopPremium: 0.4,
+    stopPct: -50, stopWall: null, targetMine: true, strike: 735, sideLetter: "C", entry: 0.81, projectedValue: 1.78 };
+  const answer = { ok: true, side: "CALL", target: 730, stop: 719.5, odds: { target: 35, stop: 45, neither: 20 } };
+  assert.equal(oddsOnlyLines(result, answer)[1].title, "Target 730.00  +120%  $1.78  your target · 35% odds");
+  assert.equal(oddsOnlyLines({ ...result, targetMine: false }, answer)[1].title, "Target 730.00  +120%  $1.78 · 35% odds");
+  assert.match(timeMachinePlan(result, "SPY").url, /target=730\.00/);
+  const lines = [
+    { key: "entry", price: 723.3, title: "Entry" },
+    { key: "mine", price: 730, title: "T1 730.00  +120%  your target" },
+    { key: "target", price: 735.2, title: "T2 735.20  +300%" },
+    { key: "stop", price: 719.5, title: "Stop 719.50" },
+  ];
+  assert.deepEqual(withOddsOnLines(lines, answer, result).map((line) => line.title), [
+    "Entry · 20% neither", "T1 730.00  +120%  your target · 35%", "T2 735.20  +300%", "Stop 719.50 · 45%",
+  ]);
+});

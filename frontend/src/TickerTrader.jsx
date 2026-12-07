@@ -12,7 +12,7 @@ import {
   ALL_SCOPE, DEFAULT_SIZE, JOURNAL_POLL_MS, accountOldNote, accountTiles, oldPriceMark, NOTE_MAX, NOTE_URL, REVIEW_LABEL, REVIEW_URL, SIMULATED_NOTE, SIZE_CHOICES, TICKER_CHIPS,
   TICKER_TRADER_POLL_MS, TICKER_TRADER_URL, nextReadMs, readProblem, breakdownTables, chartLink, cleanTicker, contractLabel, equityDays, failureText, improveItems,
   journalStats, journalTrades, journalUrl, ladder, money, noteProblem, openGain, quoteWarning, latestTradeFacts, parseSize, tickersDashboard, rowMoney, rowPercent, runLine, runningCount, sortRuns, splitRuns, saveSize, shouldAskReview,
-  sideLabel, signedMoney, sizeChip, sizeProblem, statusLabel, tickerProblem, timeEt, tone, tradeDetail, tradeRows, winsLabel,
+  sideLabel, signedMoney, sizeChip, sizeProblem, statusLabel, targetNote, tickerProblem, timeEt, tone, tradeDetail, tradeRows, winsLabel,
 } from "./tickerTrader.js";
 import "./tickerTrader.css";
 
@@ -475,6 +475,9 @@ function RunView({ run, busy, onBack, onAct, onJournal }) {
         <div className="tt-card">
           <div className="tt-card-head"><h4>NO TRADE OPEN</h4></div>
           <span className="tt-why">{run.status === "waiting" ? "The bot buys as soon as it has a fresh price." : "The bot does not buy again by itself."}</span>
+          {/* His chart target (2026-12-07): the trade it is waiting to buy sells all there. */}
+          {run.status === "waiting" && targetNote(null, run)
+            ? <span className="tt-why" data-testid="tt-target-note">Then {targetNote(null, run)}.</span> : null}
           {canAgain ? <button type="button" className="tt-primary" disabled={Boolean(busy)} data-testid="tt-again"
             onClick={() => onAct("again", { id: run.id })}>Trade again</button> : null}
         </div>

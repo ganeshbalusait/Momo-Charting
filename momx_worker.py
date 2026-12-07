@@ -586,6 +586,9 @@ class Handler(BaseHTTPRequestHandler):
                     "defaultQty": _tt.default_qty(_en_mid) if _en_mid else None,
                     "busy": _en_info["busy"], "busyText": _en_info["busyText"], "pending": _en_info.get("pending"),
                     "windowOpen": _en_info["windowOpen"],
+                    # 2026-12-07: this worker sells at a dragged target (the chart's Entry box says so, or that the
+                    # next PC restart is needed while an older worker still runs)
+                    "targetSell": True,
                     "account": _en_info["account"], "mode": _wb_mode, "destination": _webull_destination(_wb_mode)})
                 return
             if path == "/api/momx-scanner/ticker-trader/webull":
@@ -922,7 +925,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     body = {}
                 if _tt_action not in ("start", "stop", "reset", "again", "note", "review", "entry", "webull-mode",
-                                      "webull-stop", "webull-journal-review", "move-stop"):
+                                      "webull-stop", "webull-journal-review", "move-stop", "move-target"):
                     self._json(HTTPStatus.NOT_FOUND, {"error": "unknown Ticker trader action"})
                     return
                 from momx import webull_paper
@@ -1006,6 +1009,34 @@ class Handler(BaseHTTPRequestHandler):
                             _ms_out = {"moved": 0, "error": "Webull practice could not move the stop."}
                     self._json(HTTPStatus.OK, {"ok": True, "run": _tt_run, "account": _tt.account(), "webull": _ms_out})
                     return
+                if _tt_action == "move-target":
+                    # He dragged a chart target line (2026-12-07, "Also sell at my target"): a running chart Entry
+                    # sells all it holds once the stock reaches it, and so do its Webull practice legs (their target
+                    # lives in the app: nothing goes to Webull). targetStock null takes it away. Like move-stop, the
+                    # stock price is read fresh here, outside every lock, and a move never sells: a target the stock
+                    # is already past is refused.
+                    _mt_id = str(body.get("id") or "")[:40]
+                    _mt_ticker = _mt_id.rpartition("-")[0]
+                    _mt_target = body.get("targetStock")
+                    _mt_stock = _tt.stock_now(_mt_ticker) if _mt_ticker and _mt_target is not None else None
+                    try:
+                        _tt_run = _tt.move_target(_mt_id, body.get("entryId"), _mt_target, _mt_stock)
+                    except ticker_trader.TraderError as exc:
+                        self._json(HTTPStatus(exc.status), {"ok": False, "error": exc.message})
+                        return
+                    _mt_chart = _tt_run.get("chart") or {}
+                    _mt_open = _tt_run.get("open") or {}
+                    _mt_followed = bool(_mt_open.get("follow") or _mt_chart.get("follow"))
+                    _mt_entry = _mt_open.get("entryId") or _mt_chart.get("entryId")
+                    _mt_out = {"moved": 0, "error": WEBULL_NOT_RUNNING if _mt_followed else None}
+                    if _wb is not None:
+                        try:
+                            _mt_out = {"moved": int(_wb.move_target(_mt_entry, _mt_target)), "error": None}
+                        except Exception as exc:  # noqa: BLE001 - the Ticker trader's move stands regardless
+                            print(f"[webull-paper] target move not passed on: {type(exc).__name__}: {exc}", flush=True)
+                            _mt_out = {"moved": 0, "error": "Webull practice could not move the target."}
+                    self._json(HTTPStatus.OK, {"ok": True, "run": _tt_run, "account": _tt.account(), "webull": _mt_out})
+                    return
                 try:
                     if _tt_action == "note":
                         # His note on one journal trade: plain text, size-limited, kept on the server.
@@ -1036,12 +1067,18 @@ class Handler(BaseHTTPRequestHandler):
                         # Review 2026-12-07: one Entry at a time, from the replace to the Webull legs and
                         # set_follow. Two taps at once (phone + desktop, two chart boxes) otherwise both
                         # replace the same pending run and both send a live buy, one followed by nothing.
+                        # Review 2026-12-07: a target rides this Entry, so a fresh stock price is read first, outside
+                        # every lock (as move-target does): a target the stock is already past is refused.
+                        _en_target_now = (_tt.stock_now(body.get("ticker"))
+                                          if body.get("targetStock") is not None else None)
                         with _ENTRY_LOCK:
                             _tt_run = _tt.start_chart(
                                 body.get("ticker"), body.get("side"), contract=body.get("contract"),
                                 strike=body.get("strike"), expiry=body.get("expiry"), price=body.get("price"),
                                 qty=body.get("qty"), stop_stock=body.get("stopStock"), follow=_wb_on,
                                 stop_loss_pct=body.get("stopLossPct"),
+                                # 2026-12-07 drag a target: his dragged target rides the Entry (absent = +100% only)
+                                target_stock=body.get("targetStock"), stock_now=_en_target_now,
                                 # 2026-12-07: a pending Entry (nothing bought) is replaced; its Webull practice legs are
                                 # cancelled in the app inside the Ticker trader's lock (its tick takes the same order).
                                 replace=_wb.replace_entry if _wb is not None else None)
@@ -1056,7 +1093,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "strike": _tt_chart.get("strike"), "expiry": _tt_chart.get("expiry"),
                                         "price": _tt_chart.get("limit"), "qty": _tt_chart.get("qty"),
                                         "stopStock": _tt_chart.get("stopStock"),
-                                        "stopLossPct": _tt_chart.get("stopLossPct")})
+                                        "stopLossPct": _tt_chart.get("stopLossPct"),
+                                        "targetStock": _tt_chart.get("targetStock")})
                                 except Exception as exc:  # noqa: BLE001 - the simulated trade stands regardless
                                     print(f"[webull-paper] open_trade failed: {type(exc).__name__}: {exc}", flush=True)
                                     _wb_out = {"mode": None, "accounts": [],

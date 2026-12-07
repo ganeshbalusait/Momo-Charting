@@ -242,6 +242,11 @@ function levelItems(levels) {
   if (!levels || typeof levels !== "object") return [];
   const money = (v) => `$${Number(v).toFixed(2)}`;
   const out = [];
+  if (num(levels.targetStock) !== null) {
+    // review 2026-12-07: his own dragged target, first; marked hit when it sold the leg
+    const level = Number(levels.targetStock).toFixed(2);
+    out.push(levels.targetStockHit ? { text: `Your target ${level} hit`, cls: "is-hit" } : { text: `Your target ${level}`, cls: "" });
+  }
   if (num(levels.target) !== null) {
     out.push(levels.targetHit ? { text: `Target ${money(levels.target)} hit`, cls: "is-hit" } : { text: `Target ${money(levels.target)} (+100%)`, cls: "" });
   }

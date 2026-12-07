@@ -2159,3 +2159,256 @@ def test_entry_info_is_busy_when_the_webull_leg_bought_before_the_sim_read_it(wo
     webull.by_id[entry] = leg_state(filled=1, paid=1.05)
     info = trader.entry_info("NVDA", "CALL")
     assert info["busy"] is True and info["busyText"] == HOLDING and info["pending"] is None
+
+
+# ---- 2026-12-07 drag a chart target: a running chart trade sells all it holds at his target (move_target) ----
+# His "Target also I want move up and down like SL" and "Also sell at my target". Like move_stop: the route reads a
+# fresh stock price outside the lock (stock_now) and hands it in; a move never sells by itself, only runner_exit does.
+
+def test_move_target_on_a_waiting_chart_run_is_the_target_the_bought_trade_sells_at(world):
+    trader = world.trader()
+    start_on_chart(trader, price=1.10, stop_stock=97.5)
+    out = trader.move_target("NVDA-CALL", entry_of(trader), 102.456, 100.0)
+    assert out["status"] == "waiting" and out["chart"]["targetStock"] == 102.46
+    assert out["chart"]["stopStock"] == 97.5                    # the stop is not touched
+    out = trader.move_target("NVDA-CALL", entry_of(trader), None, None)       # removed: no price is needed
+    assert "targetStock" not in out["chart"]
+    out = trader.move_target("NVDA-CALL", entry_of(trader), 102.0, 100.0)
+    world.set(100.0, bid=1.0, ask=1.10)
+    world.step(trader)
+    trade = run_of(trader)["open"]
+    assert trade["targetStock"] == 102.0 and "targetMoves" not in trade
+    world.set(101.9, bid=1.5, ask=1.6)
+    world.step(trader)
+    assert run_of(trader)["open"]["held"] == 3                 # not reached: nothing sold
+    world.set(102.0, bid=1.6, ask=1.7)
+    world.step(trader)
+    done = run_of(trader)["trades"][0]
+    assert done["reason"].endswith("Your target: Call target 102.00 reached with the stock at 102.00, sold 3 at $1.60.")
+    assert "stopFired" not in done and done["pl"] == round((1.60 - 1.10) * 100 * 3, 2)
+
+
+def test_move_target_on_an_open_chart_trade_records_the_move_and_sells_there(world):
+    trader = chart_bought(world, price=1.10, ask=1.10, stop_stock=97.5)
+    world.step(trader, 5)
+    stamp = world.now.replace(microsecond=0).isoformat()
+    out = trader.move_target("NVDA-CALL", entry_of(trader), 103.0, 100.0)
+    trade = out["open"]
+    assert trade["targetStock"] == 103.0 and out["chart"]["targetStock"] == 103.0
+    assert trade["targetMoves"] == [{"at": stamp, "from": None, "to": 103.0}]
+    assert trade["events"][-1] == {"at": stamp, "text": "Target moved to 103.00 by you."}
+    assert (trade["stopStock"], trade["stopKind"]) == (97.5, "stop") and trade["held"] == 3
+    out = trader.move_target("NVDA-CALL", entry_of(trader), 101.5, 100.0)
+    assert out["open"]["targetMoves"][1] == {"at": stamp, "from": 103.0, "to": 101.5}
+    world.set(101.6, bid=1.4, ask=1.5)
+    world.step(trader)
+    done = run_of(trader)["trades"][0]
+    assert done["reason"].startswith("Target moved to 103.00 by you. Target moved to 101.50 by you.")
+    assert done["reason"].endswith("Your target: Call target 101.50 reached with the stock at 101.60, sold 3 at $1.40.")
+    assert "stopFired" not in done and done["held"] == 0
+
+
+def test_move_target_removed_is_the_plus_100_rule_only(world):
+    trader = chart_bought(world, price=1.10, ask=1.10)
+    trader.move_target("NVDA-CALL", entry_of(trader), 101.0, 100.0)
+    stamp = world.now.replace(microsecond=0).isoformat()
+    out = trader.move_target("NVDA-CALL", entry_of(trader), None, None)
+    trade = out["open"]
+    assert "targetStock" not in trade and "targetStock" not in out["chart"]
+    assert trade["targetMoves"][-1] == {"at": stamp, "from": 101.0, "to": None}
+    assert trade["events"][-1]["text"] == "Target removed by you: the +100% rule only."
+    world.set(105.0, bid=1.5, ask=1.6)
+    world.step(trader, 3)
+    assert run_of(trader)["open"]["held"] == 3                 # past the old target: nothing sold
+
+
+def test_move_target_on_a_put_needs_the_target_under_the_stock(world):
+    trader = world.trader()
+    start_on_chart(trader, side="PUT", contract=PUT, strike=96, stop_stock=102.0)
+    entry = entry_of(trader, "NVDA-PUT")
+    with pytest.raises(TraderError) as refused:
+        trader.move_target("NVDA-PUT", entry, 98.0, 97.5)
+    assert (refused.value.status, refused.value.message) == (
+        409, "NVDA is at 97.50, already past that target: it would sell at once. Use Stop to sell now.")
+    assert trader.move_target("NVDA-PUT", entry, 97.0, 97.5)["chart"]["targetStock"] == 97.0
+
+
+def test_move_target_refusals_change_nothing(world):
+    trader = chart_bought(world, stop_stock=97.5)
+    entry = entry_of(trader)
+    before = json.dumps(run_of(trader)["open"], sort_keys=True)
+
+    def refused(*args):
+        with pytest.raises(TraderError) as caught:
+            trader.move_target(*args)
+        return caught.value.status, caught.value.message
+
+    assert refused("AAPL-CALL", entry, 103.0, 100.0) == (404, "No running chart trade for AAPL Call.")
+    assert refused("NVDA-CALL", "NVDA-CALL-1", 103.0, 100.0) == (
+        409, "A newer Entry is running on NVDA Call: reload the chart and move the target again.")
+    assert refused("NVDA-CALL", entry, 100.0, 100.0) == (
+        409, "NVDA is at 100.00, already past that target: it would sell at once. Use Stop to sell now.")
+    assert refused("NVDA-CALL", entry, 99.0, 100.0)[0] == 409
+    assert refused("NVDA-CALL", entry, 103.0, None) == (409, "No live NVDA price to check the target against.")
+    for bad in ("x", 0, -1, True, "", float("nan")):
+        assert refused("NVDA-CALL", entry, bad, 100.0) == (400, "The new target is not a price.")
+    assert json.dumps(run_of(trader)["open"], sort_keys=True) == before
+    trader.stop("NVDA-CALL")
+    assert refused("NVDA-CALL", entry, 103.0, 100.0) == (409, "This trade is stopping: its target can no longer move.")
+    world.step(trader)
+    assert refused("NVDA-CALL", entry, 103.0, 100.0) == (404, "No running chart trade for NVDA Call.")
+    page = bought(World(world.dir.parent / "page"))            # a Ticker-page run: its T1/T2/T3 are not his to drag
+    with pytest.raises(TraderError) as caught:
+        page.move_target("NVDA-CALL", "NVDA-CALL-1", 103.0, 100.0)
+    assert caught.value.status == 404
+
+
+def test_move_target_in_the_runner_phase_sells_the_rest_there(world):
+    trader = chart_bought(world, price=1.10, qty=3, ask=1.10)
+    world.set(100.5, bid=2.20, ask=2.30)                       # +100%: 2 sold, the runner trails
+    world.step(trader)
+    assert run_of(trader)["open"]["held"] == 1 and run_of(trader)["open"]["exit"]["phase"] == "runner"
+    out = trader.move_target("NVDA-CALL", entry_of(trader), 102.0, 100.5)
+    assert out["open"]["targetStock"] == 102.0
+    world.set(102.1, bid=2.60, ask=2.70)
+    world.step(trader)
+    done = run_of(trader)["trades"][0]
+    assert done["reason"].endswith("Your target: Call target 102.00 reached with the stock at 102.10, sold 1 at $2.60.")
+
+
+def test_start_chart_takes_his_target_and_checks_it_against_the_stop(world):
+    trader = world.trader()
+    out = trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.10, qty=3,
+                             stop_stock=97.5, target_stock=103.456)
+    assert out["chart"]["targetStock"] == 103.46
+    assert "targetStock" not in start_on_chart(World(world.dir.parent / "none").trader())["chart"]   # none: today's
+    for side, contract, stop, bad in (("CALL", CALL, 97.5, 97.5), ("CALL", CALL, 97.5, 90.0), ("PUT", PUT, 102.0, 102.0),
+                                      ("PUT", PUT, 102.0, 110.0), ("CALL", CALL, None, "x"), ("CALL", CALL, None, 0),
+                                      ("CALL", CALL, None, True)):
+        fresh = World(world.dir.parent / f"bad-{side}-{bad}").trader()
+        with pytest.raises(TraderError) as caught:
+            fresh.start_chart("NVDA", side, contract=contract, strike=104 if side == "CALL" else 96, expiry=EXPIRY,
+                              price=1.10, qty=3, stop_stock=stop, target_stock=bad)
+        assert (caught.value.status, caught.value.message) == (400, "The target is not a price.")
+        assert fresh.snapshot()["runs"] == []
+    no_stop = World(world.dir.parent / "nostop").trader()
+    assert no_stop.start_chart("NVDA", "PUT", contract=PUT, strike=96, expiry=EXPIRY, price=1.10, qty=3,
+                               stop_stock=None, target_stock=95.0)["chart"]["targetStock"] == 95.0
+
+
+def test_a_replacing_entry_carries_its_own_target_not_the_old_one(world):
+    trader = world.trader()
+    trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.10, qty=3, stop_stock=97.5,
+                       target_stock=103.0)
+    out = trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.20, qty=3,
+                             stop_stock=97.5, target_stock=104.0, replace=lambda old, why: True)
+    assert out["chart"]["targetStock"] == 104.0
+    out = trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.30, qty=3,
+                             stop_stock=97.5, replace=lambda old, why: True)
+    assert "targetStock" not in out["chart"]                   # his newest Entry had none: the +100% rule only
+
+
+def test_a_followed_webull_fill_carries_the_charts_target(world):
+    webull = WebullState()
+    trader = TickerTrader(world.dir, quotes_fetch=world.fetch, chain_fetch=world.chain_of, clock=lambda: world.now,
+                          follow_fetch=webull)
+    out = trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.10, qty=3,
+                             stop_stock=97.5, follow=True, target_stock=103.0)
+    entry = out["chart"]["entryId"]
+    webull.by_id[entry] = leg_state(filled=3, paid=1.00, bid=1.0)
+    world.step(trader)
+    assert run_of(trader)["open"]["targetStock"] == 103.0
+    out = trader.move_target("NVDA-CALL", entry, 104.0, 100.0)
+    assert out["open"]["targetStock"] == 104.0 and out["chart"]["targetStock"] == 104.0
+    webull.by_id[entry] = leg_state(filled=3, paid=1.05, bid=1.0)      # Webull's fill update keeps the moved target
+    world.step(trader)
+    assert run_of(trader)["open"]["targetStock"] == 104.0
+
+
+# ---- review 2026-12-07: an Entry's target the stock is already past never sells the moment it buys ----
+# move_target refuses such a target ("it would sell at once"); the Entry path keeps the same rule: start_chart refuses
+# it against a fresh price, and a buy that fills with the stock already past it drops the target instead of selling.
+
+def test_start_chart_refuses_a_target_the_stock_is_already_past(world):
+    for side, contract, strike, stop, target, now in (("CALL", CALL, 104, 98.0, 101.5, 102.0),
+                                                      ("CALL", CALL, 104, 98.0, 102.0, 102.0),
+                                                      ("PUT", PUT, 96, 104.0, 99.0, 98.5)):
+        fresh = World(world.dir.parent / f"past-{side}-{target}").trader()
+        with pytest.raises(TraderError) as caught:
+            fresh.start_chart("NVDA", side, contract=contract, strike=strike, expiry=EXPIRY, price=1.10, qty=3,
+                              stop_stock=stop, target_stock=target, stock_now=now)
+        assert (caught.value.status, caught.value.message) == (
+            409, f"NVDA is at {now:.2f}, already past your target {target:.2f}: it would sell as soon as it buys. "
+                 "Move the target or take it away.")
+        assert fresh.snapshot()["runs"] == []
+    ok = World(world.dir.parent / "past-ok").trader()
+    assert ok.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.10, qty=3, stop_stock=98.0,
+                          target_stock=103.0, stock_now=102.0)["chart"]["targetStock"] == 103.0
+    # no fresh price at the tap: taken, the buy checks it
+    none = World(world.dir.parent / "past-none").trader()
+    assert none.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.10, qty=3, stop_stock=98.0,
+                            target_stock=101.5, stock_now=None)["chart"]["targetStock"] == 101.5
+
+
+def test_a_buy_with_the_stock_already_past_his_target_drops_it_and_sells_nothing(world):
+    trader = world.trader()
+    trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.10, qty=3, stop_stock=98.0,
+                       target_stock=101.5, stock_now=100.0)
+    world.set(102.0, bid=1.0, ask=1.10)                         # NVDA ran past 101.50 before the ask came down
+    world.step(trader)
+    trade = run_of(trader)["open"]
+    assert trade["held"] == 3 and "targetStock" not in trade
+    assert trade["events"][-1]["text"] == ("Your target 101.50 taken away: NVDA was already at 102.00 when it bought, "
+                                           "past it. The +100% rule only; drag a new target to set one.")
+    world.step(trader, 3)
+    assert run_of(trader)["open"]["held"] == 3                 # nothing sold at once
+    world.set(103.0, bid=1.2, ask=1.3)
+    world.step(trader)
+    assert run_of(trader)["open"]["held"] == 3
+
+
+def test_a_buy_without_a_live_stock_price_checks_his_target_on_the_first_fresh_one(world):
+    trader = world.trader()
+    trader.start_chart("NVDA", "PUT", contract=PUT, strike=96, expiry=EXPIRY, price=1.10, qty=3, stop_stock=104.0,
+                       target_stock=99.0)
+    world.set(98.0, bid=1.0, ask=1.10, contract=PUT)
+    world.quotes["NVDA"]["quoteAt"] = world.now.timestamp() - 3600          # the stock quote is an hour old
+    world.step(trader)
+    trade = run_of(trader, "NVDA-PUT")["open"]
+    assert trade["held"] == 3 and trade["targetStock"] == 99.0             # bought; the target is not judged yet
+    world.set(98.0, bid=1.0, ask=1.10, contract=PUT)                        # a fresh 98.00: already past 99.00
+    world.step(trader)
+    trade = run_of(trader, "NVDA-PUT")["open"]
+    assert trade["held"] == 3 and "targetStock" not in trade
+    assert trade["events"][-1]["text"].startswith("Your target 99.00 taken away: NVDA was already at 98.00")
+
+
+def test_a_target_the_stock_was_short_of_at_the_buy_still_sells_when_reached(world):
+    trader = world.trader()
+    trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.10, qty=3, stop_stock=98.0,
+                       target_stock=101.5, stock_now=100.0)
+    world.set(100.0, bid=1.0, ask=1.10)
+    world.step(trader)
+    assert run_of(trader)["open"]["targetStock"] == 101.5
+    world.set(101.5, bid=1.5, ask=1.6)
+    world.step(trader)
+    done = run_of(trader)["trades"][0]
+    assert done["reason"].endswith("Your target: Call target 101.50 reached with the stock at 101.50, sold 3 at $1.50.")
+
+
+def test_a_followed_trade_drops_the_target_its_webull_leg_took_away_at_the_fill(world):
+    webull = WebullState()
+    trader = TickerTrader(world.dir, quotes_fetch=world.fetch, chain_fetch=world.chain_of, clock=lambda: world.now,
+                          follow_fetch=webull)
+    out = trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.10, qty=3,
+                             stop_stock=97.5, follow=True, target_stock=103.0)
+    entry = out["chart"]["entryId"]
+    webull.by_id[entry] = {**leg_state(filled=3, paid=1.00, bid=1.0), "targetStock": 103.0}
+    world.step(trader)
+    assert run_of(trader)["open"]["targetStock"] == 103.0
+    webull.by_id[entry] = {**leg_state(filled=3, paid=1.00, bid=1.0), "targetStock": None}
+    world.step(trader)
+    run = run_of(trader)
+    assert "targetStock" not in run["open"] and "targetStock" not in run["chart"]
+    assert run["open"]["events"][-1]["text"] == ("Webull Margin took your target away: NVDA was already past it when "
+                                                 "the buy filled.")

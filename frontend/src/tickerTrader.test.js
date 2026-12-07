@@ -464,3 +464,43 @@ test("move-stop sends the option stop only for the running trade's own contract"
   assert.equal(moveStopRequest({ ...waiting, chart: { entryId: "AAPL-CALL-1" } }, priced, "AAPL  261218C00200000").stopValue, null, "no run contract");
   assert.equal(moveStopRequest(waiting, priced, "AAPL  261218C00210000").stopStock, 189.4);
 });
+
+// 2026-12-07 drag a chart target: a running chart trade sells everything when the stock reaches his target (POST
+// move-target). The Ticker trader shows it; the chart builds the request and says what happened in one line.
+test("his chart target shows on the Ticker trader: sells all at it", async () => {
+  const { targetNote } = await import("./tickerTrader.js");
+  assert.equal(targetNote({ targetStock: 195 }), "sells all at 195.00 (your target)");
+  assert.equal(targetNote({ targetStock: null }), "");
+  assert.equal(targetNote(null), "");
+  // A run still waiting to buy carries it on its chart.
+  assert.equal(targetNote(null, { status: "waiting", chart: { targetStock: 196.5 } }), "sells all at 196.50 (your target)");
+  assert.equal(targetNote({ targetStock: 0 }, { chart: { targetStock: 196.5 } }), "", "an open trade's own target counts, not the chart's");
+  const rows = ladder({ ...OPEN, targetStock: 172.5 });
+  assert.deepEqual(rows.map((r) => r.key), ["Target", "T3", "T2", "T1", "Entry", "Stop"]);
+  assert.deepEqual(rows[0], { key: "Target", kind: "target", hit: false, label: "Your target", value: "172.50", note: "sells all at 172.50 (your target)" });
+  assert.deepEqual(ladder(OPEN).map((r) => r.key), ["T3", "T2", "T1", "Entry", "Stop"], "no target: the ladder as before");
+});
+
+test("the move-target request and the chart's one line after it", async () => {
+  const { MOVE_TARGET_URL, MOVE_TARGET_RESTART, moveTargetRequest, moveTargetText } = await import("./tickerTrader.js");
+  assert.equal(MOVE_TARGET_URL, "/api/momx-scanner/ticker-trader/move-target");
+  const waiting = { id: "AAPL-CALL", ticker: "AAPL", side: "CALL", status: "waiting", chart: { entryId: "AAPL-CALL-1765" } };
+  assert.deepEqual(moveTargetRequest(waiting, 195.004), { id: "AAPL-CALL", entryId: "AAPL-CALL-1765", targetStock: 195 });
+  assert.deepEqual(moveTargetRequest(waiting, null), { id: "AAPL-CALL", entryId: "AAPL-CALL-1765", targetStock: null }, "↺ auto removes it");
+  assert.equal(moveTargetRequest(waiting, 0), null);
+  assert.equal(moveTargetRequest(waiting, Number.NaN), null);
+  assert.equal(moveTargetRequest(null, 195), null);
+  assert.equal(moveTargetRequest({ ...waiting, chart: {} }, 195), null);
+  assert.equal(moveTargetText(200, { ok: true, webull: { moved: 1, error: null } }, 195), "Target moved to 195.00 in the Ticker trader + Webull practice.");
+  assert.equal(moveTargetText(200, { ok: true, webull: { moved: 0, error: null } }, 195), "Target moved to 195.00 in the Ticker trader.");
+  assert.equal(moveTargetText(200, { ok: true, webull: { moved: 2, error: null } }, null), "Target removed in the Ticker trader + Webull practice.");
+  assert.equal(moveTargetText(200, { ok: true }, null), "Target removed in the Ticker trader.");
+  assert.equal(moveTargetText(200, { ok: true, webull: { moved: 0, error: "Webull practice is busy." } }, 195),
+    "Target moved to 195.00 in the Ticker trader. Webull practice: Webull practice is busy.");
+  assert.equal(MOVE_TARGET_RESTART, "Moving a running target needs the next PC restart.");
+  assert.equal(moveTargetText(404, { error: "unknown Ticker trader action" }, 195), MOVE_TARGET_RESTART);
+  assert.equal(moveTargetText(409, { ok: false, error: "AAPL is at 195.40, already past that target: it would sell at once. Use Stop to sell now." }, 195),
+    "AAPL is at 195.40, already past that target: it would sell at once. Use Stop to sell now.");
+  assert.equal(moveTargetText(0, null, 195), "The Ticker trader did not answer; the target there was not moved.");
+  assert.equal(moveTargetText(403, { error: "admin only" }, 195), "Only the owner can use the Ticker trader.");
+});
