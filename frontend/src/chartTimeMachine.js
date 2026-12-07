@@ -183,7 +183,11 @@ export function oddsOnlyLines(result = null, payload = null) {
   const money = (value) => (Number(value) > 0 ? `  $${Number(value).toFixed(2)}` : "");
   const contract = result.strike > 0 && result.sideLetter ? `  ${formatStrike(result.strike)}${result.sideLetter}` : "";
   const targetPct = `${result.roiPercent == null ? "" : `  ${formatPercent(result.roiPercent)}`}${money(result.projectedValue)}`;
-  const stopPct = result.stopPremium > 0 ? `  −50%${money(result.stopPremium)}` : "";
+  // The stop's loss (-50%, or the OI stop's -51..-75%) and the high-OI level it sits past (2026-12-06).
+  const stopLossPct = `−${Math.abs(Number(result.stopPct) || 50)}%`;
+  const stopWall = result.stopWall?.price > 0
+    ? `  0.5 ${result.side === "PUT" ? "over" : "under"} ${Number(result.stopWall.price).toFixed(2)} OI` : "";
+  const stopPct = result.stopPremium > 0 ? `  ${stopLossPct}${money(result.stopPremium)}${stopWall}` : "";
   return [
     { key: "entry", price: entry, color: "#e8f4ff", title: `Entry ${Number(entry).toFixed(2)}${contract}${money(result.entry)}${tag(odds?.neither, "neither")}${short ? `: ${short}` : ""}` },
     { key: "target", price: result.target, color: "#3dff8a", title: `Target ${Number(result.target).toFixed(2)}${targetPct}${tag(odds?.target, "odds")}` },

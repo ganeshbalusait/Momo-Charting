@@ -117,6 +117,20 @@ for (const [name, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.match(body.expiry, /^\d{4}-\d{2}-\d{2}$/);
       assert.ok(body.strike > 0);
       assert.ok(body.stopStock === null || body.stopStock > 0);
+      // 2026-12-06 OI stop: the request carries the stop line's own loss (-50%, or -51..-75% when the stop sits
+      // 0.5 past a high-OI level), so the robot's option stop sells at the loss the chart shows.
+      const stopLine = String(await chart.locator(LINES).getAttribute("data-lines")).split("|").find((item) => item.startsWith("stop:")) || "";
+      const shownLoss = stopLine.match(/Stop [\d.]+ {2}−(\d+)%/);
+      if (body.stopStock > 0) {
+        assert.ok(shownLoss, `the stop line shows its loss: ${stopLine}`);
+        assert.ok(body.stopLossPct >= 50 && body.stopLossPct <= 75, `loss ${body.stopLossPct}`);
+        // The -50% stop sends 50. An OI stop's loss is worked out again against the price typed in the box (the
+        // chart's own percent is against its entry), so it is 50-75 but need not equal the line's number.
+        if (/0\.5 under [\d.]+ OI/.test(stopLine)) assert.ok(Number(shownLoss[1]) > 50, stopLine);
+        else assert.equal(body.stopLossPct, 50, `request loss vs stop line: ${stopLine}`);
+      } else {
+        assert.equal(body.stopLossPct, null);
+      }
       const text = await box.innerText();
       assert.ok(text.includes(`${label}: limit buy 1 at $1.05 sent. Ticker trader + Webull Margin.`), text);
       assert.equal(await box.locator("p.is-error").count(), 0, "Webull took it: no error line");

@@ -153,3 +153,14 @@ test("C/P Levels targets: the target odds go on the line at the target's price, 
     { ...answer, target: 352.38 }, full);
   assert.deepEqual(sides.map((line) => line.key), ["entry", "c-lvl-350", "c-target"]);
 });
+
+// 2026-12-06 OI stop: the odds-only Stop line says the stop's real loss and the OI level it sits past.
+test("odds-only stop line: the OI stop's loss and level", async () => {
+  const { oddsOnlyLines } = await import("./chartTimeMachine.js");
+  const result = { ready: true, side: "CALL", spot: 723.3, entrySpot: 723.3, target: 735, stopStock: 719.5, roiPercent: 200, stopPremium: 0.32,
+    stopPct: -60, stopWall: { price: 720, openInterest: 43800, title: "43.8K 12/18" }, strike: 735, sideLetter: "C", entry: 0.81, projectedValue: 2.4 };
+  const answer = { ok: true, side: "CALL", target: 735, stop: 719.5, odds: { target: 10, stop: 70, neither: 20 } };
+  assert.equal(oddsOnlyLines(result, answer)[2].title, "Stop 719.50  \u221260%  $0.32  0.5 under 720.00 OI · 70% odds");
+  assert.equal(oddsOnlyLines({ ...result, stopPct: -50, stopWall: null, stopPremium: 0.41, stopStock: 720.37 }, { ...answer, stop: 720.37 })[2].title,
+    "Stop 720.37  \u221250%  $0.41 · 70% odds");
+});

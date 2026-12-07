@@ -423,7 +423,8 @@ def test_the_charts_entry_tap_request_starts_the_trade_through_the_proxy(tmp_pat
             status, started = api.post(made["url"], made["body"], headers=ADMIN)
     assert made["url"] == ROUTE + "/entry"
     assert made["body"] == {"ticker": "NVDA", "side": "CALL", "contract": CALL, "strike": 104,
-                            "expiry": "2026-11-20", "price": 1.1, "qty": 3, "stopStock": 95}
+                            "expiry": "2026-11-20", "price": 1.1, "qty": 3, "stopStock": 95,
+                            "stopLossPct": None}
     assert status == 200 and started["ok"] is True and started["run"]["id"] == "NVDA-CALL"
     assert started["run"]["status"] == "waiting"
     assert started["run"]["chart"]["contract"] == CALL and started["run"]["chart"]["limit"] == 1.1
@@ -458,7 +459,8 @@ def test_a_chain_tap_request_starts_the_trade_with_no_chart_stop(tmp_path, monke
             status, started = api.post(made["url"], made["body"], headers=ADMIN)
             _, view = api.get(ROUTE, headers=ADMIN)
     assert made["body"] == {"ticker": "NVDA", "side": "CALL", "contract": CALL, "strike": 104,
-                            "expiry": "2026-11-20", "price": 1.08, "qty": 2, "stopStock": None}
+                            "expiry": "2026-11-20", "price": 1.08, "qty": 2, "stopStock": None,
+                            "stopLossPct": None}
     assert status == 200 and started["ok"] is True and started["run"]["id"] == "NVDA-CALL"
     assert started["run"]["status"] == "waiting"
     assert started["run"]["chart"]["contract"] == CALL and started["run"]["chart"]["limit"] == 1.08
@@ -539,3 +541,35 @@ def test_active_trades_are_split_from_the_rest_of_the_list(tmp_path, monkeypatch
     split = json.loads(subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True,
                                       check=True, timeout=30).stdout)
     assert split == {"active": ["NVDA-PUT"], "rest": ["NVDA-CALL"]}
+
+
+def test_the_oi_stops_loss_rides_the_entry_request_to_the_run_and_webull(tmp_path, monkeypatch, trader):
+    """2026-12-06 OI stop ("set SL 0.5 below here 719.5"): when the chart's stop sits past a high-OI level it
+    loses more than 50% (here 60%). The real entryTradeRequest sends stopLossPct 60; through the proxy the run's
+    chart and the Webull practice leg both keep it, so neither option stop sells at half first. Webull is a fake."""
+    import subprocess
+    from pathlib import Path
+    from momx import webull_paper
+    from test_momx_webull_paper import FakeWebull
+    module = (Path(__file__).resolve().parents[1] / "frontend" / "src" / "chartEntryTrade.js").as_uri()
+    result = {"contract": {"symbol": CALL, "bid": 1.0, "ask": 1.1}, "strike": 104, "expiry": "2026-11-20",
+              "side": "CALL", "stopStock": 95, "stopPct": -60}
+    script = (f"import {{ entryTradeRequest, ENTRY_URL }} from {json.dumps(module)};"
+              f"console.log(JSON.stringify({{url: ENTRY_URL, body: entryTradeRequest('nvda', {{ side: 'CALL' }}, "
+              f"{json.dumps(result)}, {{ price: '1.10', qty: 3 }})}}));")
+    made = json.loads(subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True,
+                                     check=True, timeout=30).stdout)
+    fake = FakeWebull()
+    engine = webull_paper.WebullPaper(tmp_path / "momx_webull_paper", client=fake, clock=trader._clock)
+    monkeypatch.setattr(webull_paper, "_ENGINES", [engine])
+    with running_worker(tmp_path, monkeypatch) as worker:
+        worker.as_admin(monkeypatch, email=OWNER)
+        with running_api(worker_port=worker.port) as api:
+            status, started = api.post(made["url"], made["body"], headers=ADMIN)
+            bad_status, bad = api.post(made["url"], {**made["body"], "stopLossPct": 90}, headers=ADMIN)
+    assert made["body"]["stopLossPct"] == 60
+    assert status == 200 and started["ok"] is True
+    assert started["run"]["chart"]["stopLossPct"] == 60
+    assert [leg["stopLossPct"] for leg in engine.view()["legs"]] == [60]
+    assert fake.calls == []
+    assert bad_status == 400 and "50 to 75" in json.dumps(bad)

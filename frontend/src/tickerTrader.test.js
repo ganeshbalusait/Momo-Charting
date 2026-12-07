@@ -376,3 +376,21 @@ test("Your tickers counts only tickers buying or holding toward the limit (2026-
   assert.equal(runningCount([], 10), "");
   assert.equal(runningCount(undefined, 10), "");
 });
+
+// 2026-12-06 OI stop: a chart trade's option stop can sell at a 51-75% loss; the Stop note says the real loss.
+test("the option stop note says the stop's own loss, 50% or the chart's OI stop", async () => {
+  const { closedStopNote, optionStopPct } = await import("./tickerTrader.js");
+  assert.equal(ladder({ ...OPEN, entry: 1.1, stopOption: 0.44, stopKind: "stop", hits: [] })[4].note, "or the option's bid at $0.44 (down 60%)");
+  assert.equal(closedStopNote({ entry: 1.1, stopOption: 0.44 }), "or the option's bid at $0.44 (down 60%)");
+  assert.equal(closedStopNote({ entry: 0.81, stopOption: 0.4 }), "or the option's bid at $0.40 (down 50%)");     // half, in whole cents
+  assert.equal(optionStopPct({ entry: 0.81, stopOption: 0.32 }), 60);
+  assert.equal(optionStopPct({ entry: 1.45 }), 50);
+  assert.equal(optionStopPct({ entry: null }), null);
+});
+
+// 2026-12-06 2nd review: $1.37 paid at a 60% stop sells at $0.54 (whole cents down); the note says 60%, not 61%.
+test("the option stop's loss reads back the percent its cents were set from", async () => {
+  const { optionStopPct } = await import("./tickerTrader.js");
+  assert.equal(optionStopPct({ entry: 1.37, stopOption: 0.54 }), 60);
+  assert.equal(optionStopPct({ entry: 1.37, stopOption: 0.68 }), 50);
+});

@@ -38,10 +38,32 @@ def trail_stop(state, entry):
     return round(_stop_c(state, entry) / 100, 2)
 
 
-def step(state, *, bid, entry, held, side, stock, stop_stock, verb="sold"):
+def option_stop_price(paid, loss_pct=None):
+    """The bid at or under which the option stop sells, in whole cents: half the price paid, or the chart stop's
+    loss (2026-12-06 OI stop, 50-75%) so the option stop never sells before the stock reaches the chart's stop."""
+    paid_c = _c(paid or 0)
+    if paid_c <= 0:
+        return None
+    if loss_pct is None:
+        return (paid_c // 2) / 100
+    return max(1, int(paid_c * (100 - int(loss_pct)) // 100)) / 100     # never $0.00 (a 3c option at 67%)
+
+
+def option_stop_pct(paid_c, stop_c):
+    """The loss an option stop was set at: the first whole percent from 50 to 75 whose cents (option_stop_price's rule)
+    are this stop, so $0.54 on $1.37 reads the 60% it came from, not the 61% it works out to; else the plain loss."""
+    for pct in range(50, 76):
+        if max(1, paid_c * (100 - pct) // 100) == stop_c:
+            return pct
+    return int(round((paid_c - stop_c) / paid_c * 100))
+
+
+def step(state, *, bid, entry, held, side, stock, stop_stock, verb="sold", option_stop=None):
     """One check of the rule. verb: "sold" where the sale is booked at once (the Simulation); "selling" where
-    it is only decided and the broker still has to fill it (Webull, 2026-12-03: never claim a sale it did not make)."""
+    it is only decided and the broker still has to fill it (Webull, 2026-12-03: never claim a sale it did not make).
+    option_stop: the option stop's bid (option_stop_price); None is half the entry, as before."""
     bid_c, entry_c = _c(bid), _c(entry)
+    stop_at_c = _c(option_stop) if option_stop is not None and option_stop > 0 else entry_c // 2
     held = int(held)
 
     if state["phase"] == "runner":
@@ -72,15 +94,16 @@ def step(state, *, bid, entry, held, side, stock, stop_stock, verb="sold"):
                 f"Stock stop: {word} stop {stop_stock:.2f} reached with the stock at {stock:.2f}, "
                 f"{verb} {held} at ${bid:.2f}.")}
 
-    if bid_c <= entry_c // 2:
+    if bid_c <= stop_at_c:
         state["stopChecks"] += 1
     else:
         state["stopChecks"] = 0
     if state["stopChecks"] >= 2 and held > 0:
         pct = int(round((entry - bid) / entry * 100))
+        stop_pct = option_stop_pct(entry_c, stop_at_c)
         return {"qty": held, "kind": "option-stop", "text": (
             f"Option stop: the bid ${bid:.2f} is down {pct}% from the ${entry:.2f} paid "
-            f"(the stop is 50%), {verb} {held} at ${bid:.2f}.")}
+            f"(the stop is {stop_pct}%), {verb} {held} at ${bid:.2f}.")}
 
     if bid_c >= 2 * entry_c:
         state["phase"] = "runner"

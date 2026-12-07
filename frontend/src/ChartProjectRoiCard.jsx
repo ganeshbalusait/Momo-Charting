@@ -12,8 +12,10 @@ import {
   formatDollars,
   formatPercent,
   formatStrike,
+  OI_STOP_OFFSET,
   PROJECT_ROI_STORAGE_KEY,
   projectRoiPlanLines,
+  projectRoiStopPctText,
   projectRoiSwapSide,
   readProjectRoiPlans,
   writeProjectRoiPlans,
@@ -290,7 +292,8 @@ export default function ChartProjectRoiCard({
               {level.label} {level.roiPercent == null ? "—" : formatPercent(level.roiPercent)} ({level.profit == null ? "—" : formatDollars(level.profit)}) if {ticker} tags {level.stock.toFixed(2)}
             </p>)}
           {side.stopStock ? <p className="chart-project-roi-line is-stop">
-            −50% ({formatDollars(side.stopLoss)}) if {ticker} tags {side.stopStock.toFixed(2)}
+            {projectRoiStopPctText(side)} ({formatDollars(side.stopLoss)}) if {ticker} tags {side.stopStock.toFixed(2)}
+            {side.stopWall ? <small> ({OI_STOP_OFFSET} {side.side === "PUT" ? "over" : "under"} the {side.stopWall.price.toFixed(2)} OI level)</small> : null}
           </p> : null}
           {/* The contract prices to type into the broker (his ask, 2026-11-11):
               buy at the entry, limit-sell at the projected target price, stop
@@ -466,7 +469,7 @@ export default function ChartProjectRoiCard({
           <label>
             <span>Stop</span>
             <input aria-label="Stop stock price" readOnly value={result.stopStock ? result.stopStock.toFixed(2) : "—"} />
-            <small>auto −50%</small>
+            <small>auto {projectRoiStopPctText(result)}{result.stopWall ? ` · ${OI_STOP_OFFSET} ${result.side === "PUT" ? "over" : "under"} ${result.stopWall.price.toFixed(2)} OI` : ""}</small>
           </label>
         </div>
         {sidePlan(result)}

@@ -1005,7 +1005,8 @@ class Handler(BaseHTTPRequestHandler):
                         _tt_run = _tt.start_chart(
                             body.get("ticker"), body.get("side"), contract=body.get("contract"),
                             strike=body.get("strike"), expiry=body.get("expiry"), price=body.get("price"),
-                            qty=body.get("qty"), stop_stock=body.get("stopStock"), follow=_wb_on)
+                            qty=body.get("qty"), stop_stock=body.get("stopStock"), follow=_wb_on,
+                            stop_loss_pct=body.get("stopLossPct"))
                         _tt_chart = _tt_run.get("chart") or {}
                         if _wb is None:
                             _wb_out = {"mode": None, "accounts": [], "error": WEBULL_NOT_RUNNING}
@@ -1016,7 +1017,8 @@ class Handler(BaseHTTPRequestHandler):
                                     "side": _tt_run.get("side"), "contract": _tt_chart.get("contract"),
                                     "strike": _tt_chart.get("strike"), "expiry": _tt_chart.get("expiry"),
                                     "price": _tt_chart.get("limit"), "qty": _tt_chart.get("qty"),
-                                    "stopStock": _tt_chart.get("stopStock")})
+                                    "stopStock": _tt_chart.get("stopStock"),
+                                    "stopLossPct": _tt_chart.get("stopLossPct")})
                             except Exception as exc:  # noqa: BLE001 - the simulated trade stands regardless
                                 print(f"[webull-paper] open_trade failed: {type(exc).__name__}: {exc}", flush=True)
                                 _wb_out = {"mode": None, "accounts": [],

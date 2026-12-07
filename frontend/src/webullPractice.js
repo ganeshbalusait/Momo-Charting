@@ -248,7 +248,7 @@ function levelItems(levels) {
   if (num(levels.trailStop) !== null) out.push({ text: `Trailing stop ${money(levels.trailStop)}`, cls: "" });
   if (num(levels.optionStop) !== null) {
     out.push(levels.stopHit === "option" ? { text: `Option stop ${money(levels.optionStop)} hit`, cls: "is-stop-hit" }
-      : { text: `Option stop ${money(levels.optionStop)} (−50%)`, cls: "" });
+      : { text: `Option stop ${money(levels.optionStop)} (−${Number(levels.stopPct) > 0 ? Number(levels.stopPct) : 50}%)`, cls: "" });
   }
   if (num(levels.stopStock) !== null) {
     const level = Number(levels.stopStock).toFixed(2);

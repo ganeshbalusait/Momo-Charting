@@ -596,6 +596,12 @@ def _half(paid: float) -> float:
     return (int(round(float(paid) * 100)) // 2) / 100       # runner_exit's option stop, in whole cents
 
 
+def _option_stop(leg: Mapping, paid: float) -> float:
+    """The leg's option stop: half the price paid, or the chart stop's loss (2026-12-06 OI stop)."""
+    pct = _num(leg.get("stopLossPct"))
+    return _half(paid) if pct is None else runner_exit.option_stop_price(paid, int(pct))
+
+
 def leg_levels(leg: Mapping) -> dict | None:
     """The +100% target, the 50% option stop, the stock stop and the trail, and which of them was hit."""
     paid = _num(leg.get("paid"))
@@ -604,7 +610,9 @@ def leg_levels(leg: Mapping) -> dict | None:
     exits = _exits(leg)
     state = leg.get("exit") or {}
     stop = next((k for k in reversed(exits) if k in ("stock-stop", "option-stop")), None)
-    return {"target": round(2 * paid, 2), "optionStop": _half(paid), "stopStock": _num(leg.get("stopStock")),
+    pct = _num(leg.get("stopLossPct"))
+    return {"target": round(2 * paid, 2), "optionStop": _option_stop(leg, paid), "stopPct": int(pct) if pct is not None else 50,
+            "stopStock": _num(leg.get("stopStock")),
             "trailStop": runner_exit.trail_stop(state, paid) if isinstance(state, Mapping) else None,
             "targetHit": "double" in exits or state.get("phase") == "runner",
             "stopHit": stop.split("-")[0] if stop else None}
@@ -633,6 +641,10 @@ def leg_outcome(leg: Mapping) -> dict | None:
         return {"key": "stop", "label": "Stop loss",
                 "detail": f"Stock stop {level:.2f} reached" if level is not None else "Stock stop reached"}
     if stop == "option-stop":
+        pct = _num(leg.get("stopLossPct"))
+        if pct is not None and int(pct) != 50:
+            return {"key": "stop", "label": "Stop loss",
+                    "detail": f"Option stop: the bid fell {int(pct)}% under the ${paid:.2f} paid (${_option_stop(leg, paid):.2f})"}
         return {"key": "stop", "label": "Stop loss",
                 "detail": f"Option stop: the bid fell to half the ${paid:.2f} paid (${_half(paid):.2f})"}
     if reason == "Stopped in the app":
@@ -764,6 +776,14 @@ def _clean_spec(spec: Any) -> dict:
     if qty is None or qty != int(qty) or not 1 <= qty <= 20:
         raise ValueError("Contracts must be a whole number from 1 to 20.")
     out.update(strike=strike, price=round(price, 2), qty=int(qty), stopStock=_num(spec.get("stopStock")))
+    loss = spec.get("stopLossPct")
+    if loss is None or loss == "":
+        out["stopLossPct"] = None
+    else:
+        number = _num(loss)
+        if number is None or number != int(number) or not 50 <= number <= 75:
+            raise ValueError("The stop loss must be a whole percent from 50 to 75.")
+        out["stopLossPct"] = int(number)
     return out
 
 
@@ -898,7 +918,8 @@ class WebullPaper:
                        "day": now.date().isoformat(), "openedAt": now.isoformat(timespec="seconds"),
                        "ticker": clean["ticker"], "side": clean["side"], "contract": clean["contract"],
                        "symbol": webull_symbol(clean["contract"]), "strike": clean["strike"],
-                       "expiry": clean["expiry"], "stopStock": clean["stopStock"], "limit": clean["price"],
+                       "expiry": clean["expiry"], "stopStock": clean["stopStock"],
+                       "stopLossPct": clean["stopLossPct"], "limit": clean["price"],
                        "qty": clean["qty"], "status": "buying", "buy": buy, "sells": [], "filled": 0, "paid": None,
                        "held": 0, "keep": 0, "sold": 0, "outside": 0, "realized": 0.0, "attempt": 1,
                        "exit": runner_exit.new_state(), "events": [], "pl": None, "closeReason": None,
@@ -1860,7 +1881,8 @@ class WebullPaper:
         # the exit rule, on this account's own fill price and count; only on a fresh bid
         if bid and leg["paid"] and leg["keep"] > 0 and not leg["sellAll"]:
             step = runner_exit.step(leg["exit"], bid=bid, entry=leg["paid"], held=leg["keep"], side=leg["side"],
-                                    stock=stock, stop_stock=leg["stopStock"], verb="selling")
+                                    stock=stock, stop_stock=leg["stopStock"], verb="selling",
+                                    option_stop=_option_stop(leg, leg["paid"]))
             if step:
                 self._event(leg, step["text"], now)
                 leg.setdefault("exits", []).append(step["kind"])

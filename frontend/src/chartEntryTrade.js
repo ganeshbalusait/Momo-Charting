@@ -81,7 +81,20 @@ export function entryTradeRequest(ticker, plan, result, form) {
     price: round2(price),
     qty,
     stopStock: positive(result.stopStock) || null,
+    // The stop's loss (50, or the OI stop's 51-75): the robot's option stop sells at this loss, so its fixed -50%
+    // sale cannot fire before the stock reaches the OI stop (2026-12-06). Only with a stock stop.
+    stopLossPct: entryStopLossPct(result, price),
   };
+}
+
+// The OI stop's loss against the price the robot pays (the chart worked it out against its own entry): the option's
+// value at the stop over that price, rounded up, 50 to 75, so the option stop is never above that value. The -50%
+// stop sends 50; no stock stop sends null.
+function entryStopLossPct(result, price) {
+  if (!positive(result.stopStock) || !(Number(result.stopPct) < 0)) return null;
+  const value = positive(result.stopValue);
+  if (!result.stopWall || !value || !price) return Math.abs(Math.round(Number(result.stopPct)));
+  return Math.min(75, Math.max(50, Math.ceil((1 - value / price) * 100 - 1e-9)));
 }
 
 export function entryTradeQuestion(request) {

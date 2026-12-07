@@ -171,3 +171,47 @@ def test_texts_are_exact():
     s = new_state()
     act = _go(s, 1.00, held=2, side="PUT", stock=103, stop_stock=103)
     assert act["text"] == "Stock stop: Put stop 103.00 reached with the stock at 103.00, sold 2 at $1.00."
+
+
+# 2026-12-06 OI stop ("set SL 0.5 below here 719.5"): the chart's stop can lose more than 50%, so the option stop
+# sells at the chart stop's loss instead, or its fixed -50% sale would fire before the stock reaches the stop.
+def test_option_stop_price_is_half_or_the_charts_loss():
+    from momx.runner_exit import option_stop_price
+    assert option_stop_price(0.81) == 0.40
+    assert option_stop_price(0.81, 60) == 0.32
+    assert option_stop_price(1.10, 50) == 0.55
+    assert option_stop_price(0) is None
+
+
+def test_a_given_option_stop_replaces_the_50_percent_stop():
+    s = new_state()
+    for _ in range(3):
+        assert step(s, bid=0.38, entry=0.81, held=2, side="CALL", stock=None, stop_stock=None, option_stop=0.32) is None
+    assert step(s, bid=0.32, entry=0.81, held=2, side="CALL", stock=None, stop_stock=None, option_stop=0.32) is None
+    act = step(s, bid=0.32, entry=0.81, held=2, side="CALL", stock=None, stop_stock=None, option_stop=0.32)
+    assert act["kind"] == "option-stop" and act["qty"] == 2
+    assert act["text"] == "Option stop: the bid $0.32 is down 60% from the $0.81 paid (the stop is 60%), sold 2 at $0.32."
+
+
+def test_a_half_option_stop_on_an_odd_cent_fill_still_says_50_percent():
+    # 2026-12-06 review: $0.81 paid, half is $0.40 (41/81 = 51%); the stop is still the 50% stop.
+    s = new_state()
+    act = None
+    for _ in range(6):
+        act = step(s, bid=0.40, entry=0.81, held=1, side="CALL", stock=None, stop_stock=None, option_stop=0.40) or act
+    assert act["kind"] == "option-stop"
+    assert "(the stop is 50%)" in act["text"]
+
+
+
+def test_the_oi_option_stop_is_never_zero_and_its_text_says_the_sent_loss():
+    # 2026-12-06 2nd review: a 3c option at a 67% stop floors to $0.00 (then the half stop sold first); it is 1c now.
+    # $1.37 paid at 60% sells at $0.54, which reads 61% recomputed; the text says the 60% that was set.
+    from momx.runner_exit import option_stop_price
+    assert option_stop_price(0.03, 67) == 0.01
+    assert option_stop_price(1.37, 60) == 0.54
+    s = new_state()
+    act = None
+    for _ in range(6):
+        act = step(s, bid=0.54, entry=1.37, held=1, side="CALL", stock=None, stop_stock=None, option_stop=0.54) or act
+    assert "(the stop is 60%)" in act["text"]

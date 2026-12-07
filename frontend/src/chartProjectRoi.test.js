@@ -392,3 +392,100 @@ test("the chart's targets are the C/P Levels; the old levels only fill when ther
   const old = buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls: WALLS, defaultExpiry: DAY1 });
   assert.deepEqual(old.targets.map((l) => l.stock), [202.9, 205.4, 210]);
 });
+
+// 2026-12-06, Ganesh (SPY 735C, -50% stop 720.37 just above the 720 43.8K OI level): "Auto set SL next high oi ... set
+// SL 0.5 below here 719.5". The stop now sits 0.5 past the first high-OI level at or beyond the -50% point (below it
+// for a call, above it for a put), never tighter than -50%. A weak level is not a high-OI level. A level so far that
+// the stop would lose more than OI_STOP_MAX_LOSS keeps the -50% stop.
+const halfStopOf = (side) => buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls: [], defaultExpiry: DAY1, plan: { side, entry: 1.2, entrySpot: SPOT } });
+
+test("OI stop: a call stop goes 0.5 under the first high-OI level past the -50% point", () => {
+  const half = halfStopOf("CALL");
+  assert.equal(half.stopPct, -50);
+  assert.equal(half.stopWall, null);
+  const level = Math.round((half.stopStock - 0.2) * 100) / 100;   // like 720 under the 720.37 stop
+  const walls = [{ price: level, side: "P", openInterest: 43800, title: "43.8K 12/18", strength: "strong" }];
+  const result = buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls, defaultExpiry: DAY1, plan: { side: "CALL", entry: 1.2, entrySpot: SPOT, strike: half.strike } });
+  assert.equal(result.stopStock, Math.round((level - 0.5) * 100) / 100);
+  assert.deepEqual(result.stopWall, { price: level, openInterest: 43800, title: "43.8K 12/18" });
+  assert.ok(result.stopPct < -50 && result.stopPct >= -75, `loss ${result.stopPct}%`);
+  assert.equal(result.stopPremium, Math.floor(1.2 * (100 + result.stopPct) + 1e-6) / 100);   // whole cents down, as the robot
+  assert.ok(result.stopValue > 0 && result.stopPremium <= result.stopValue + 1e-9, `value ${result.stopValue} at the stop`);
+  assert.equal(result.stopLoss, Math.round(-(1.2 - result.stopPremium) * 100 * result.contracts * 100) / 100);
+  const stopLine = projectRoiChartLines(result).find((line) => line.key === "stop");
+  assert.equal(stopLine.price, result.stopStock);
+  assert.equal(stopLine.title, `Stop ${result.stopStock.toFixed(2)}  −${-result.stopPct}%  ${result.strike}C $${result.stopPremium.toFixed(2)}  0.5 under ${level.toFixed(2)} OI`);
+});
+
+test("OI stop: a level closer than the -50% point is passed over for the next one beyond it", () => {
+  const half = halfStopOf("CALL");
+  const near = Math.round((half.stopStock + 0.6) * 100) / 100;   // stop would be tighter than -50%
+  const past = Math.round((half.stopStock - 0.1) * 100) / 100;
+  const walls = [{ price: near, side: "P", openInterest: 90000, strength: "strong" }, { price: past, side: "P", openInterest: 20000, strength: "moderate" }];
+  const result = buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls, defaultExpiry: DAY1, plan: { side: "CALL", entry: 1.2, entrySpot: SPOT, strike: half.strike } });
+  assert.equal(result.stopWall.price, past);
+  assert.equal(result.stopStock, Math.round((past - 0.5) * 100) / 100);
+});
+
+test("OI stop: a weak level, or one too far (over 75% lost), keeps the -50% stop", () => {
+  const half = halfStopOf("CALL");
+  const weak = [{ price: Math.round((half.stopStock - 0.2) * 100) / 100, side: "P", openInterest: 900, strength: "weak" }];
+  const far = [{ price: Math.round((half.stopStock - 6) * 100) / 100, side: "P", openInterest: 80000, strength: "strong" }];
+  for (const walls of [weak, far]) {
+    const result = buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls, defaultExpiry: DAY1, plan: { side: "CALL", entry: 1.2, entrySpot: SPOT, strike: half.strike } });
+    assert.equal(result.stopStock, half.stopStock);
+    assert.equal(result.stopPct, -50);
+    assert.equal(result.stopWall, null);
+    assert.match(projectRoiChartLines(result).find((line) => line.key === "stop").title, /^Stop \d+\.\d\d {2}−50% {2}\d+C \$\d+\.\d\d$/);
+  }
+});
+
+test("OI stop: puts mirror, 0.5 over the first high-OI level above the -50% point", () => {
+  const half = halfStopOf("PUT");
+  const level = Math.round((half.stopStock + 0.2) * 100) / 100;
+  const walls = [{ price: level, side: "C", openInterest: 30000, strength: "strong" }];
+  const result = buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls, defaultExpiry: DAY1, plan: { side: "PUT", entry: 1.2, entrySpot: SPOT, strike: half.strike } });
+  assert.equal(result.stopStock, Math.round((level + 0.5) * 100) / 100);
+  assert.ok(result.stopStock > SPOT);
+  assert.ok(result.stopPct < -50 && result.stopPct >= -75);
+  assert.match(projectRoiChartLines(result).find((line) => line.key === "stop").title, / 0\.5 over \d+\.\d\d OI$/);
+});
+
+// 2026-12-06 review: a level up to 0.5 on the near side of the -50% point is NOT beyond it. Before the fix it was
+// picked (its stop, level - 0.5, is past the -50% point) and won as the highest, so the stop landed right on the big
+// level (720.5 picked -> stop 720.00 on the 43.8K 720 level, instead of 719.50).
+test("OI stop: a level inside the 0.5 band before the -50% point is not picked", () => {
+  for (const side of ["CALL", "PUT"]) {
+    const half = halfStopOf(side);
+    const sign = side === "CALL" ? 1 : -1;
+    const inside = Math.round((half.stopStock + sign * 0.3) * 100) / 100;   // like 720.5 over the 720.37 stop
+    const past = Math.round((half.stopStock - sign * 0.2) * 100) / 100;     // like 720
+    const walls = [{ price: inside, side: "C", openInterest: 90000, strength: "strong" }, { price: past, side: "P", openInterest: 43800, strength: "strong" }];
+    const result = buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls, defaultExpiry: DAY1, plan: { side, entry: 1.2, entrySpot: SPOT, strike: half.strike } });
+    assert.equal(result.stopWall?.price, past, `${side}: ${JSON.stringify(result.stopWall)}`);
+    assert.equal(result.stopStock, Math.round((past - sign * 0.5) * 100) / 100);
+  }
+});
+
+// 2026-12-06 review: with no typed fill the entry is the bid/ask middle, which can sit over the mark the stock model
+// prices from. The OI stop's loss is measured against the entry (what the robot pays), so the robot's option stop
+// (entry x (1 - loss)) never sells before the stock reaches the OI stop.
+test("OI stop: with a live entry over the mark, the robot's option stop is not above the option's value at the stop", () => {
+  const isIt = (item) => item.side === "CALL" && item.strike === 200 && item.expiry === DAY1;
+  const wide = ROWS.map((item) => (isIt(item) ? { ...item, ask: Math.round((item.mark + 0.6) * 100) / 100 } : item));
+  const live = wide.find(isIt);
+  const half = buildProjectRoi({ now: NOW, rows: wide, spot: SPOT, walls: [], defaultExpiry: DAY1, plan: { side: "CALL", strike: 200 } });
+  assert.ok(half.entry > live.mark, `entry ${half.entry} over mark ${live.mark}`);
+  const level = Math.round((half.stopStock - 0.2) * 100) / 100;
+  const walls = [{ price: level, side: "P", openInterest: 43800, strength: "strong" }];
+  const result = buildProjectRoi({ now: NOW, rows: wide, spot: SPOT, walls, defaultExpiry: DAY1, plan: { side: "CALL", strike: 200 } });
+  assert.equal(result.entryTyped, false);
+  assert.ok(result.stopWall, "the OI stop applies");
+  const there = projectRoiOptionValue({ side: "CALL", spot: SPOT, price: live.mark, delta: live.delta, gamma: live.gamma, strike: 200, target: result.stopStock });
+  assert.ok(result.stopPremium <= there + 0.01, `option stop $${result.stopPremium} vs value $${there} at ${result.stopStock}`);
+});
+
+// 2026-12-06 2nd review: the -50% stop has no OI value to carry.
+test("OI stop: the -50% stop carries no stopValue", () => {
+  assert.equal(halfStopOf("CALL").stopValue, null);
+});

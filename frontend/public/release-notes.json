@@ -2,6 +2,17 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-06T20:37:09-05:00",
+      "heading": "Chart ROI: the stop now sits 0.5 past the next big OI level",
+      "items": [
+        "The ROI plan's stop used to be the stock price where the option is down 50%. That often sat just above a big OI level, like the SPY 735C stop at 720.37 just over the 720 level with 43.8K open interest, so a quick poke to the level stopped you out.",
+        "Now the stop goes 0.5 past the first strong or moderate OI level beyond the -50% point: 0.5 under it for a call (720 -> 719.50), 0.5 over it for a put. Weak levels are skipped.",
+        "The Stop line, the ROI card and the Odds line show the real loss at that stop (for example -60%) and say which level it sits past (\"0.5 under 720.00 OI\"). It is never tighter than -50%. If the level is so far that you would lose more than 75%, the stop stays at -50%.",
+        "Trades from the chart Entry box send that same loss to the Ticker trader and Webull practice, so their option stop sells at that loss instead of at half. The Ticker trader and Webull practice screens show the stop's real loss. The robot side starts working after the next PC restart.",
+        "This is your rule and has not been back-tested. The BOT's own plans still use the -50% stop."
+      ]
+    },
+    {
       "at": "2026-12-06T08:33:00-05:00",
       "heading": "VCP scanner: see the VCP lists now, before the scanner restart",
       "items": [

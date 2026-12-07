@@ -291,3 +291,13 @@ test("a Webull trade row shows its target and stops, and marks the one that was 
   assert.deepEqual([row.outcome, row.outcomeKey, row.outcomeDetail], ["Stop loss", "stop", "Stock stop 100.00 reached"]);
   assert.deepEqual(legRows({ legs: [{ ...VIEW.legs[0], levels: null }] })[0].levels, []);   // nothing bought yet
 });
+
+// 2026-12-06 OI stop: a leg whose option stop follows the chart's 60% stop says (-60%); no stopPct (a server not
+// restarted since) is the 50% stop it really uses.
+test("a Webull trade row's option stop names its own loss", () => {
+  const live = { ...VIEW.legs[0], status: "open", paid: 1.0,
+    levels: { target: 2.0, optionStop: 0.4, stopPct: 60, stopStock: 99.5, trailStop: null, targetHit: false, stopHit: null }, outcome: null };
+  assert.deepEqual(legRows({ legs: [live] })[0].levels[1], { text: "Option stop $0.40 (\u221260%)", cls: "" });
+  const old = { ...live, levels: { ...live.levels, optionStop: 0.5, stopPct: undefined } };
+  assert.deepEqual(legRows({ legs: [old] })[0].levels[1], { text: "Option stop $0.50 (\u221250%)", cls: "" });
+});

@@ -19,7 +19,7 @@ import "./tickerTrader.css";
 const RULES = [
   ["Direction", "You choose: Call or Put. Call is the default."],
   ["Entry", "The option's ask, the same contract as the chart's Entry line. Not bought when its buyers are already 50% or more under the ask."],
-  ["Stop", "Two stops, whichever comes first: the chart's stock price, or the option's own bid down 50% from what you paid on two price checks in a row (one bad quote does not sell). Everything is sold."],
+  ["Stop", "Two stops, whichever comes first: the chart's stock price, or the option's own bid down 50% from what you paid (from the chart Entry: the chart stop's own loss, up to 75%, when that stop sits past a big OI level) on two price checks in a row (one bad quote does not sell). Everything is sold."],
   ["Targets", "T1, T2, T3 from the chart. One contract sold at each. Stop to break-even after T1, to T1 after T2."],
   ["One contract", "When the option is up 100%, its stop moves to +30% profit, then trails at half the best bid once that is higher."],
   ["Size", "3 contracts, fewer when 3 cost more than 10% of the account. A contract that costs more than 10% is still bought, one only, when the account can pay for it."],

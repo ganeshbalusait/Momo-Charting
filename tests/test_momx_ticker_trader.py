@@ -1798,3 +1798,49 @@ def test_a_sim_only_chart_trade_still_trades_on_its_own(world):
     world.set(100.0, bid=1.0, ask=1.05)
     world.step(trader)
     assert run_of(trader)["open"]["entry"] == 1.05
+
+
+# ---- 2026-12-06 OI stop: the chart sends the stop's loss (stopLossPct 51-75); the option stop sells at that loss ----
+
+def test_start_chart_keeps_the_charts_stop_loss_and_checks_it(world):
+    trader = world.trader()
+    out = trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.10, qty=3,
+                             stop_stock=97.0, stop_loss_pct=60)
+    assert out["chart"]["stopLossPct"] == 60
+    for bad in (40, 80, "x", 60.5):
+        with pytest.raises(ticker_trader.TraderError):
+            ticker_trader.clean_stop_loss_pct(bad)
+    assert ticker_trader.clean_stop_loss_pct(None) is None
+    assert ticker_trader.clean_stop_loss_pct(50) == 50 and ticker_trader.clean_stop_loss_pct("75") == 75
+
+
+def test_a_chart_trade_with_a_60_percent_stop_holds_past_half_and_sells_at_60(world):
+    trader = world.trader()
+    trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.10, qty=3,
+                       stop_stock=None, stop_loss_pct=60)
+    world.set(100.0, bid=1.0, ask=1.10)
+    world.step(trader)
+    trade = run_of(trader)["open"]
+    assert trade["stopOption"] == 0.44
+    world.set(100.0, bid=0.55, ask=0.65)                       # half: the old stop sold here
+    world.step(trader)
+    world.step(trader)
+    assert run_of(trader)["open"]["held"] == 3
+    world.set(100.0, bid=0.44, ask=0.50)
+    world.step(trader)
+    world.step(trader)
+    trade = run_of(trader)["trades"][0]
+    assert trade["reason"] == "Option stop: the bid $0.44 is down 60% from the $1.10 paid (the stop is 60%), sold 3 at $0.44."
+    assert trade["stopFired"] == "option"
+
+
+def test_a_followed_webull_fill_uses_the_charts_stop_loss(world):
+    webull = WebullState()
+    trader = TickerTrader(world.dir, quotes_fetch=world.fetch, chain_fetch=world.chain_of, clock=lambda: world.now,
+                          follow_fetch=webull)
+    out = trader.start_chart("NVDA", "CALL", contract=CALL, strike=104, expiry=EXPIRY, price=1.10, qty=3,
+                             stop_stock=97.5, stop_loss_pct=60, follow=True)
+    webull.by_id[out["chart"]["entryId"]] = leg_state(filled=3, paid=1.00, bid=1.0)
+    world.set(100.0, bid=1.0, ask=1.05)
+    world.step(trader)
+    assert run_of(trader)["open"]["stopOption"] == 0.40

@@ -356,6 +356,24 @@ def clean_qty(value: Any) -> int:
     return int(count)
 
 
+def clean_stop_loss_pct(value: Any) -> int | None:
+    """The chart stop's loss, a whole percent from 50 to 75 (2026-12-06 OI stop), or None (the 50% option stop)."""
+    if value is None or value == "":
+        return None
+    number = _num(value)
+    if number is None or number != int(number) or not 50 <= number <= 75:
+        raise TraderError(400, "The stop loss must be a whole percent from 50 to 75.")
+    return int(number)
+
+
+def chart_option_stop(paid: float, chart: Mapping | None) -> float | None:
+    """A chart trade's option stop: at the chart stop's loss when the chart sent one, else half the price paid."""
+    pct = _num((chart or {}).get("stopLossPct"))
+    if pct is None:
+        return option_stop({"entry": round(paid, 2)})
+    return runner_exit.option_stop_price(round(paid, 2), int(pct))
+
+
 def clean_stop_stock(value: Any) -> float | None:
     """The chart's stock stop, or None (then only the option stop and the trail can sell)."""
     if value is None:
@@ -565,7 +583,7 @@ class TickerTrader:
             return self._public(run)
 
     def start_chart(self, ticker: Any, side: Any, *, contract: Any, strike: Any, expiry: Any, price: Any, qty: Any,
-                    stop_stock: Any, follow: bool = False) -> dict:
+                    stop_stock: Any, follow: bool = False, stop_loss_pct: Any = None) -> dict:
         """His chart Entry tap (2026-12-01): a run for the chart's exact contract, bought when its live ask is at or
         under his limit `price`, `qty` contracts (fewer only when the cash is short), sold by his exit rule
         (momx/runner_exit.py) instead of T1/T2/T3. No saved chain is needed: the contract is given."""
@@ -573,6 +591,9 @@ class TickerTrader:
         symbol = clean_contract(contract, name, which)
         chart = {"contract": symbol, "strike": clean_strike(strike), "expiry": clean_expiry(expiry),
                  "limit": clean_limit(price), "qty": clean_qty(qty), "stopStock": clean_stop_stock(stop_stock)}
+        loss = clean_stop_loss_pct(stop_loss_pct)
+        if loss is not None:
+            chart["stopLossPct"] = loss          # the option stop sells at this loss (2026-12-06 OI stop)
         with self._lock:
             now = self._clock()
             stamp = now.replace(microsecond=0).isoformat()
@@ -1019,7 +1040,7 @@ class TickerTrader:
                 "strike": float(chart["strike"]), "expiry": chart["expiry"], "qty": filled, "held": filled,
                 "split": [filled], "entry": round(paid, 2), "entrySpot": None, "cost": round(paid * 100 * filled, 2),
                 "boughtAt": stamp, "stopStart": _num(chart.get("stopStock")), "stopStock": _num(chart.get("stopStock")),
-                "stopKind": "stop", "stopOption": option_stop({"entry": round(paid, 2)}),
+                "stopKind": "stop", "stopOption": chart_option_stop(paid, chart),
                 "t1": None, "t2": None, "t3": None, "targets": [], "expectedMove": None, "chainAt": None,
                 "hits": [], "sells": [], "events": [{"at": stamp, "text": f"Webull {name} bought {filled} at ${paid:.2f}."}],
                 "status": "open", "pl": 0.0, "mode": "chart", "entryId": entry_id, "limit": _num(chart.get("limit")),
@@ -1033,7 +1054,7 @@ class TickerTrader:
         changed = False
         if filled > 0 and paid and (filled != trade["qty"] or round(paid, 2) != trade["entry"]):
             trade.update(qty=filled, entry=round(paid, 2), cost=round(paid * 100 * filled, 2),
-                         stopOption=option_stop({"entry": round(paid, 2)}))
+                         stopOption=chart_option_stop(paid, chart))
             trade["events"].append({"at": stamp, "text": f"Webull {name}: {filled} bought in all at ${paid:.2f}."})
             changed = True
         # Each sale and close keyed once (review 2026-12-03: matching by list position logged a close twice), in time order.
@@ -1122,7 +1143,7 @@ class TickerTrader:
             "qty": qty, "held": qty, "split": [qty],
             "entry": round(ask, 2), "entrySpot": round(spot, 2) if spot else None, "cost": round(ask * 100 * qty, 2),
             "boughtAt": stamp, "stopStart": stop, "stopStock": stop, "stopKind": "stop",
-            "stopOption": option_stop({"entry": round(ask, 2)}),
+            "stopOption": chart_option_stop(ask, chart),
             "t1": None, "t2": None, "t3": None, "targets": [], "expectedMove": None, "chainAt": None,
             "hits": [], "sells": [], "events": [], "status": "open", "pl": 0.0,
             "mode": "chart", "entryId": chart["entryId"], "limit": limit, "exit": runner_exit.new_state(),
@@ -1369,7 +1390,8 @@ class TickerTrader:
         before = json.dumps(state, sort_keys=True)
         act = runner_exit.step(state, bid=bid, entry=float(trade["entry"]), held=int(trade["held"]),
                                side="PUT" if trade["side"] == "PUT" else "CALL",
-                               stock=round(stock, 2) if stock else None, stop_stock=_num(trade.get("stopStock")))
+                               stock=round(stock, 2) if stock else None, stop_stock=_num(trade.get("stopStock")),
+                               option_stop=option_stop(trade))
         trade["exit"] = state
         changed |= json.dumps(state, sort_keys=True) != before
         if act:

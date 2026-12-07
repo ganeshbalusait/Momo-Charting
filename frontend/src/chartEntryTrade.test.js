@@ -45,7 +45,7 @@ test("the box names the contract like a trader says it", () => {
 test("the trade request is the chart's exact contract at his price and contracts", () => {
   assert.deepEqual(entryTradeRequest("nvda", plan, nvda, { price: "1.05", qty: "3" }), {
     ticker: "NVDA", side: "CALL", contract: "NVDA  261205C00104000", strike: 104, expiry: "2026-12-05",
-    price: 1.05, qty: 3, stopStock: 101.37,
+    price: 1.05, qty: 3, stopStock: 101.37, stopLossPct: null,
   });
   const put = { ...nvda, side: "PUT", stopStock: null, contract: { ...nvda.contract, symbol: "NVDA  261205P00104000" } };
   assert.equal(entryTradeRequest("NVDA", { side: "PUT", both: true }, put, { price: 1, qty: 1 }).side, "PUT");
@@ -155,7 +155,7 @@ test("a chain contract becomes the Entry box's contract, priced at its bid/ask m
   assert.equal(entryContractLabel("spy", result), "SPY 795 Call Dec 5");
   const request = entryTradeRequest("SPY", { side: result.side }, result, { price: "3.45", qty: "1" });
   assert.deepEqual(request, { ticker: "SPY", side: "CALL", contract: "SPY   261205C00795000", strike: 795,
-    expiry: "2026-12-05", price: 3.45, qty: 1, stopStock: null }, "no chart plan: no stock stop");
+    expiry: "2026-12-05", price: 3.45, qty: 1, stopStock: null, stopLossPct: null }, "no chart plan: no stock stop");
 });
 test("a put row is a put; the side comes from the half of the row he tapped", () => {
   const put = { ...CALL_ROW, symbol: "SPY   261205P00730000", side: "PUT", strike: 730, bid: 0, ask: 0.6, mark: 0.55 };
@@ -176,4 +176,26 @@ test("which half of the row a tapped cell is on: call cells, put cells, the stri
   assert.equal(chainCellSide("tos-strike"), null);
   assert.equal(chainCellSide(""), null);
   assert.equal(chainCellSide(undefined), null);
+});
+
+// 2026-12-06 OI stop: the Trade request carries the stop's loss so the robot's option stop sells at the same
+// loss as the chart stop (otherwise its fixed -50% sale fires first, before the stock reaches 719.5).
+test("the trade request carries the stop's loss for the option stop", () => {
+  assert.equal(entryTradeRequest("nvda", plan, { ...nvda, stopPct: -60 }, { price: "1.05", qty: "3" }).stopLossPct, 60);
+  assert.equal(entryTradeRequest("nvda", plan, { ...nvda, stopPct: -50 }, { price: "1.05", qty: "3" }).stopLossPct, 50);
+  assert.equal(entryTradeRequest("nvda", plan, { ...nvda, stopPct: null }, { price: "1.05", qty: "3" }).stopLossPct, null);
+  assert.equal(entryTradeRequest("nvda", plan, { ...nvda, stopPct: -60, stopStock: null }, { price: "1.05", qty: "3" }).stopLossPct, null);
+});
+
+// 2026-12-06 2nd review: the chart works the OI stop's loss out against ITS entry; the robot pays the Entry box's
+// price. The request works the loss out again against that price from the option's value at the stop, so the option
+// stop (price x (1 - loss)) is never above that value; never under 50, never over 75.
+test("the OI stop's loss is worked out against the price the robot pays", () => {
+  const oi = { ...nvda, stopPct: -60, stopValue: 0.8, stopWall: { price: 101.87 } };
+  const lossAt = (price) => entryTradeRequest("nvda", plan, oi, { price, qty: "1" }).stopLossPct;
+  assert.equal(lossAt("2.00"), 60);
+  assert.equal(lossAt("2.20"), 64);      // 1 - 0.80 / 2.20 = 63.6%, rounded up
+  assert.equal(lossAt("1.50"), 50);      // never tighter than 50
+  assert.equal(lossAt("4.00"), 75);      // never over 75
+  assert.equal(entryTradeRequest("nvda", plan, { ...nvda, stopPct: -50 }, { price: "2.20", qty: "1" }).stopLossPct, 50);
 });

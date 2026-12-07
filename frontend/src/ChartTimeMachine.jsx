@@ -59,7 +59,7 @@ export default function ChartTimeMachine({ ticker = "", result = null, machine }
   const state = { status: machine.status };
   const view = useMemo(() => timeMachineView(payload, {
     roiAtTarget: result?.roiPercent ?? null,
-    roiAtStop: result?.stopPremium && result?.entry ? -50 : null,
+    roiAtStop: result?.stopPremium && result?.entry ? (Number(result.stopPct) || -50) : null,
     roiAtNeither: payload?.ok ? roiAtPrice(result, payload.neitherMedianClose) ?? 0 : 0,
   }), [payload, result]);
   const fan = useMemo(() => timeMachineFan(payload, { width: 262, height: 120 }), [payload]);

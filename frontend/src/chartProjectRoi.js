@@ -8,7 +8,8 @@
 //  - entry: the picked contract's live ask until the trader types a fill,
 //  - projected value at the target: the Delta + Gamma path (same model as the
 //    ROI Calc stop), floored at intrinsic value,
-//  - stop: the stock price where the contract is down 50% from the entry.
+//  - stop: the stock price where the contract is down 50% from the entry, or 0.5 past the first high-OI level
+//    beyond that point (the OI stop, up to 75% lost; 2026-12-06).
 //
 // The plan (side, expiry, strike, typed entry/target, contracts, the stock
 // price when it was made) is saved per ticker so the Entry / Target / Stop
@@ -155,6 +156,34 @@ function optionValueRaw({ side = "CALL", spot = 0, price = 0, delta = 0, gamma =
   const modelled = now + ((d + endDelta) / 2) * favourable;
   const intrinsic = Math.max(isCall ? to - Number(strike) : Number(strike) - to, 0);
   return Math.max(modelled, intrinsic, 0.01);
+}
+
+// The OI stop (2026-12-06, Ganesh: "Auto set SL next high oi ... set SL 0.5 below here 719.5"). The -50% stop
+// often sat just above a big OI level (SPY 735C: 720.37 over the 720 43.8K level), so a poke to the level stopped
+// him out. The stop now goes OI_STOP_OFFSET past the first high-OI level at or beyond the -50% point: under it for a
+// call, over it for a put. Never tighter than -50%; weak levels are not high-OI levels; a level so far that the stop
+// would lose more than OI_STOP_MAX_LOSS keeps the -50% stop. Not back-tested: his rule, by his choice.
+export const OI_STOP_OFFSET = 0.5;
+export const OI_STOP_MAX_LOSS = 0.75;
+
+// The high-OI level the stop goes past, or null. `halfStop` is the -50% stop stock price; `walls` the chart's
+// drawn OI levels ({price, strength, openInterest, title}).
+export function projectRoiOiStopWall({ side = "CALL", halfStop = 0, walls = [], offset = OI_STOP_OFFSET } = {}) {
+  const half = positive(halfStop);
+  if (!half || !Array.isArray(walls)) return null;
+  const isCall = sideOf(side) === "CALL";
+  let best = null;
+  for (const wall of walls) {
+    const level = positive(wall?.price);
+    if (!level || String(wall?.strength || "").toLowerCase() === "weak") continue;
+    // The level itself must be at or beyond the -50% point: one up to 0.5 short of it would put the stop right on
+    // that big level (720.5 over a 720.37 stop -> stop 720.00 on the 720 level), the poke-out this rule avoids.
+    if (isCall ? !(level <= half) : !(level >= half)) continue;
+    if (!best || (isCall ? level > best.price : level < best.price)) {
+      best = { price: round2(level), openInterest: Number(wall.openInterest) || 0, title: String(wall.title || "") };
+    }
+  }
+  return best;
 }
 
 // Stock price where the contract is worth `stopPremium`, walking against the
@@ -367,15 +396,40 @@ export function buildProjectRoi({
   //    point with the fill price, so it always sits on the losing side.
   const entryTyped = positive(plan?.entry) > 0;
   const entrySpot = entryTyped ? (positive(plan?.entrySpot) || price) : price;
-  const stopPremium = entry > 0 ? round2(entry * 0.5) : 0;
+  const halfPremium = entry > 0 ? round2(entry * 0.5) : 0;
   const stopFrom = entryTyped ? entrySpot : valueSpot;
-  const modelStop = row && stopPremium ? projectRoiStopStock(entryTyped
-    ? { side, spot: entrySpot, price: entry, delta, gamma, strike, stopPremium }
-    : { side, spot: valueSpot, price: livePrice, delta, gamma, strike, stopPremium }) : null;
+  const modelStop = row && halfPremium ? projectRoiStopStock(entryTyped
+    ? { side, spot: entrySpot, price: entry, delta, gamma, strike, stopPremium: halfPremium }
+    : { side, spot: valueSpot, price: livePrice, delta, gamma, strike, stopPremium: halfPremium }) : null;
   // The move that halves the contract is measured from the stock price its quote belongs to, then drawn from the
   // Entry line (QBTS 2026-12-03, premarket: quotes from the 9.38 close, stock at 10.10; the put stop drew at 9.70,
   // BELOW the entry. Ganesh: "the stop loss should be above the entry?"). With fresh quotes the two are the same point.
-  const stopStock = modelStop == null ? null : Math.max(0, round2(entrySpot + (modelStop - stopFrom)));
+  const halfStop = modelStop == null ? null : Math.max(0, round2(entrySpot + (modelStop - stopFrom)));
+  // The OI stop: past the first high-OI level beyond the -50% point, priced with the same option model.
+  let stopStock = halfStop;
+  let stopPremium = halfPremium;
+  let stopPct = halfPremium ? -50 : null;
+  let stopWall = null;
+  let stopValue = null;
+  const oiWall = halfStop ? projectRoiOiStopWall({ side, halfStop, walls }) : null;
+  if (oiWall) {
+    const oiStock = Math.max(0, round2(isCall ? oiWall.price - OI_STOP_OFFSET : oiWall.price + OI_STOP_OFFSET));
+    const base = entryTyped ? entry : livePrice;
+    const valueThere = optionValueRaw({ side, spot: stopFrom, price: base, delta, gamma, strike, target: stopFrom + (oiStock - entrySpot) });
+    // The loss is against the entry (what the robot pays), rounded up, so the option stop it sells at (entry x
+    // (1 - loss)) is never above the option's value when the stock reaches the OI stop.
+    const lossShare = entry > 0 ? Math.max(0.5, 1 - valueThere / entry) : 1;
+    if (oiStock > 0 && lossShare <= OI_STOP_MAX_LOSS) {
+      stopPct = -Math.ceil(lossShare * 100 - 1e-9);
+      stopStock = oiStock;
+      // Whole cents down, the robot's own rule (runner_exit.option_stop_price), so chart and robot show one price.
+      stopPremium = Math.floor(entry * (100 + stopPct) + 1e-6) / 100;
+      // The option's value when the stock reaches the OI stop: the Entry request works the loss out again from it
+      // against the price the robot really pays (chartEntryTrade.js).
+      stopValue = Math.floor(valueThere * 100 + 1e-6) / 100;
+      stopWall = oiWall;
+    }
+  }
   const stopLoss = stopPremium ? round2(-(entry - stopPremium) * 100 * contracts) : null;
 
   return {
@@ -421,6 +475,10 @@ export function buildProjectRoi({
     stopPremium,
     stopStock,
     stopLoss,
+    // -50, or the OI stop's loss (-51 to -75), and the high-OI level it sits past (null for the -50% stop).
+    stopPct,
+    stopWall,
+    stopValue,
   };
 }
 
@@ -483,6 +541,18 @@ export function projectRoiPlanLines(primary, secondary = null) {
 }
 
 // The three chart lines. Entry sits at the stock price when the plan was made.
+// "−60%" (the stop's loss), "−50%" when no OI stop applies.
+export function projectRoiStopPctText(result) {
+  return `−${Math.abs(Number(result?.stopPct) || 50)}%`;
+}
+
+// "  0.5 under 720.00 OI" (call) / "  0.5 over 650.00 OI" (put), "" for the -50% stop.
+export function projectRoiStopWallText(result) {
+  const wall = result?.stopWall;
+  if (!wall?.price) return "";
+  return `  ${OI_STOP_OFFSET} ${result.side === "PUT" ? "over" : "under"} ${wall.price.toFixed(2)} OI`;
+}
+
 export function projectRoiChartLines(result) {
   if (!result?.ready || !result.contract) return [];
   const contract = `${formatStrike(result.strike)}${result.sideLetter}`;
@@ -504,8 +574,8 @@ export function projectRoiChartLines(result) {
     });
   });
   if (result.stopStock > 0) {
-    // Stock stop and the contract's stop price (half the entry) for the broker.
-    lines.push({ key: "stop", price: result.stopStock, color: "#ff5a6a", title: `Stop ${result.stopStock.toFixed(2)}  −50%  ${contract} $${result.stopPremium.toFixed(2)}` });
+    // Stock stop and the contract's stop price for the broker; past a high-OI level when the OI stop is on.
+    lines.push({ key: "stop", price: result.stopStock, color: "#ff5a6a", title: `Stop ${result.stopStock.toFixed(2)}  ${projectRoiStopPctText(result)}  ${contract} $${result.stopPremium.toFixed(2)}${projectRoiStopWallText(result)}` });
   }
   return lines;
 }

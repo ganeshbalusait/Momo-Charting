@@ -537,7 +537,7 @@ def test_the_webull_view_shows_target_stops_and_how_each_trade_ended(tmp_path, m
             world.work()
             _, done = api.get(ROUTE + "/webull", headers=ADMIN)
     leg = live["legs"][0]
-    assert leg["levels"] == {"target": 2.2, "optionStop": 0.55, "stopStock": 95.0, "trailStop": None,
+    assert leg["levels"] == {"target": 2.2, "optionStop": 0.55, "stopPct": 50, "stopStock": 95.0, "trailStop": None,
                              "targetHit": False, "stopHit": None}
     assert leg["outcome"] is None
     row = next(h for h in done["history"] if h["entryId"] == out["run"]["chart"]["entryId"])

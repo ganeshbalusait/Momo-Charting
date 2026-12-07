@@ -2264,7 +2264,7 @@ def ended(eng):
 def test_a_live_leg_shows_its_target_and_stops(tmp_path):
     eng, fake, clock, quotes, alerts = bought(tmp_path)
     levels = leg_of(eng)["levels"]
-    assert levels == {"target": 2.0, "optionStop": 0.5, "stopStock": 100.0, "trailStop": None,
+    assert levels == {"target": 2.0, "optionStop": 0.5, "stopPct": 50, "stopStock": 100.0, "trailStop": None,
                       "targetHit": False, "stopHit": None}
     quotes.bid = 2.00
     tick(eng, clock)
@@ -2371,3 +2371,33 @@ def test_one_contract_at_double_moves_its_stop_to_30_pct_profit_in_webull(tmp_pa
     tick(eng, clock)
     tick(eng, clock)
     assert [(o["quantity"], o["limit_price"]) for o in fake.placed(MARGIN_ID, "SELL")] == [("1", "1.30")]
+
+
+
+# ---- 2026-12-06 OI stop: the chart's stop loss (stopLossPct) moves Webull practice's option stop too ----
+
+def test_a_leg_with_the_charts_60_percent_stop_sells_at_60_not_half(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path, "margin")
+    eng.open_trade({**SPEC, "stopStock": None, "stopLossPct": 60})
+    eng.work()
+    fake.fill(MARGIN_ID, "BUY", 3, 1.00)
+    tick(eng, clock)
+    assert leg_of(eng)["levels"]["optionStop"] == 0.40
+    assert leg_of(eng)["levels"]["stopPct"] == 60
+    quotes.bid = 0.45                                       # under half: the old stop sold here
+    tick(eng, clock)
+    tick(eng, clock)
+    assert not any("Option stop" in t for t in texts(leg_of(eng)))
+    quotes.bid = 0.40
+    tick(eng, clock)
+    tick(eng, clock)
+    assert "Option stop: the bid $0.40 is down 60% from the $1.00 paid (the stop is 60%), selling 3 at $0.40." in texts(leg_of(eng))
+    fake.fill(MARGIN_ID, "SELL", 3, 0.40)
+    tick(eng, clock)
+    assert ended(eng)["outcome"]["detail"] == "Option stop: the bid fell 60% under the $1.00 paid ($0.40)"
+
+
+def test_a_bad_stop_loss_is_refused_before_anything_goes_to_webull(tmp_path):
+    eng, fake, clock, quotes, alerts = make(tmp_path, "margin")
+    out = eng.open_trade({**SPEC, "stopLossPct": 90})
+    assert out["error"] == "The stop loss must be a whole percent from 50 to 75."

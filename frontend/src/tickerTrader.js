@@ -250,13 +250,28 @@ export function optionStopPrice(trade) {
   return entry > 0 ? Math.floor(entry * 50 + 1e-6) / 100 : null;
 }
 
+/** The option stop's loss in whole percent: 50 for half the price paid (in whole cents), else the loss its saved price
+ *  stands at (a chart trade's OI stop, 51-75%, 2026-12-06). Null with no entry price. */
+export function optionStopPct(trade) {
+  const level = optionStopPrice(trade);
+  const entry = Number(trade?.entry);
+  if (level === null || !(entry > 0)) return null;
+  // The first whole percent 50-75 whose cents (the server's rule: down to whole cents, never under 1c) are this stop.
+  const paidC = Math.round(entry * 100);
+  const stopC = Math.round(level * 100);
+  for (let pct = 50; pct <= 75; pct += 1) {
+    if (Math.max(1, Math.floor((paidC * (100 - pct)) / 100)) === stopC) return pct;
+  }
+  return Math.round((1 - level / entry) * 100);
+}
+
 /** The small words beside the open trade's Stop: where the stock stop stands, and the option's own stop price. */
 export function stopNote(trade) {
   const level = optionStopPrice(trade);
   const bid = level === null ? "" : `$${price(level)}`;
   if (trade?.stopKind === "break-even") return bid ? `moved to break-even · or option bid ${bid}` : "moved to break-even";
   if (trade?.stopKind === "T1") return bid ? `moved to T1 · or option bid ${bid}` : "moved to T1";
-  return bid ? `or the option's bid at ${bid} (down 50%)` : "option down 50%";
+  return bid ? `or the option's bid at ${bid} (down ${optionStopPct(trade) ?? 50}%)` : "option down 50%";
 }
 
 const STOP_NOTES = ["Stop:", "Break-even stop:", "Stop at T1:", "Option stop:"];
@@ -291,7 +306,7 @@ export function closedStopNote(t) {
   if (fired === "option") return `option stop sold it${how}`;
   if (fired === "stock") return `stock stop sold it${how}`;
   if (t?.stopOption === null || t?.stopOption === undefined) return "option down 50%";       // bought before the option stop, and no stop sold it
-  return `or the option's bid at $${price(optionStopPrice(t))} (down 50%)`;
+  return `or the option's bid at $${price(optionStopPrice(t))} (down ${optionStopPct(t) ?? 50}%)`;
 }
 
 /** "" while the open trade's option has a live price; else the words that say its last bid is old (2026-11-24: an

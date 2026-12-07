@@ -123,7 +123,8 @@ e2eTest("desktop: Odds on the toolbar swaps ROI for the odds; the card switch pi
     assert.equal(withTargetOdds.length, 1, "the target's odds are on one line");
     assert.ok(withTargetOdds[0].key === "target" || withTargetOdds[0].key.startsWith("lvl-"), withTargetOdds[0].key);
     assert.match(withTargetOdds[0].title, /^(T\d .* · 41%|Target .* · 41% odds)$/);
-    assert.match(lines.find((line) => line.key === "stop").title, /−50% .* · 28%$/);
+    // The stop's loss: -50%, or -51..-75% with "0.5 under X OI" when it sits past a high-OI level (2026-12-06 OI stop).
+    assert.match(lines.find((line) => line.key === "stop").title, /−(50% .*|(5[1-9]|6\d|7[0-5])% .* 0\.5 (under|over) [\d.]+ OI) · 28%$/);
     assert.match(lines.find((line) => line.key === "entry").title, / · 31% neither$/);
     // Odds: just three lines, each only its price and odds.
     await pick(roi, "Odds").click();
@@ -131,7 +132,7 @@ e2eTest("desktop: Odds on the toolbar swaps ROI for the odds; the card switch pi
     assert.deepEqual(lines.map((line) => line.key), ["entry", "target", "stop"]);
     assert.match(lines[0].title, /^Entry \d+\.\d\d  [\d.]+[CP]  \$\d+\.\d\d · 31% neither$/);
     assert.match(lines[1].title, /^Target \d+\.\d\d  [+−]\d+%  \$\d+\.\d\d · 41% odds$/);
-    assert.match(lines[2].title, /^Stop \d+\.\d\d  −50%  \$\d+\.\d\d · 28% odds$/);
+    assert.match(lines[2].title, /^Stop \d+\.\d\d  −(50%  \$\d+\.\d\d|(5[1-9]|6\d|7[0-5])%  \$\d+\.\d\d  0\.5 (under|over) \d+\.\d\d OI) · 28% odds$/);
     assert.equal(await savedShow(page), "odds");
     // Run again asks once more.
     const before = asked.length;

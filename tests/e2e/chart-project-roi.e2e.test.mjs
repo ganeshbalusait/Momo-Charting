@@ -104,7 +104,7 @@ e2eTest("the chart ROI card fills from the live chain and draws Entry / Target /
     assert.ok(targets.every((line) => line.price > lines[0].price), "call targets sit above the entry");
     const stops = lines.filter((line) => line.key.endsWith("stop"));
     assert.equal(stops.length, 1, "one stop");
-    stops.forEach((line) => assert.match(line.title, /^Stop \d+\.\d\d {2}−50% {2}\d+(\.\d+)?C \$\d+\.\d\d$/));
+    stops.forEach((line) => assert.match(line.title, /^Stop \d+\.\d\d {2}−(50% {2}\d+(\.\d+)?C \$\d+\.\d\d|(5[1-9]|6\d|7[0-5])% {2}\d+(\.\d+)?C \$\d+\.\d\d {2}0\.5 (under|over) \d+\.\d\d OI)$/));
     assert.ok(stops[0].price < lines[0].price, "the call stop sits below the entry (also with quotes from the close)");
     // The card: broker prices for the one side.
     const orders = roi.locator(".chart-project-roi-orders");
