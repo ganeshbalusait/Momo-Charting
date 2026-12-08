@@ -12,11 +12,16 @@ import {
 import WebullPnl from "./WebullPnl.jsx";
 import { setChartPlanFor } from "./ChartProjectRoiCard.jsx";
 import { openAppLink } from "./appLinks.js";
+import WebullTradeChart from "./WebullTradeChart.jsx";
 import "./tickerTrader.css";   // 2026-12-02: the same boxes as the Ticker trader page
 import "./webullPractice.css";
 
+// An open trade, or a finished one with a buy or sell to show (2026-12-08 "Show that also where it hit ?").
+const hasTradeChart = (row) => Boolean(row && (row.chart || (row.ticker && row.fills?.length)));
+
 // 2026-12-08 (his "When I click the open position take me to the chart"): the chart's trade card is set to this
 // trade, then Charts & OI opens on its ticker at 5m. Drag Stop or Target there and the Webull trade follows.
+
 export function openLegChart(link) {
   if (!link) return;
   setChartPlanFor(link.ticker, (current) => legChartPlan(current, link));
@@ -148,6 +153,9 @@ export default function WebullPractice() {
   const { view, failed, reload, setView } = useWebull();
   const [saving, setSaving] = useState({ mode: "", error: "" });
   const [stopping, setStopping] = useState({ id: "", errorFor: "", error: "" });
+  // 2026-12-08 his "Simple chart see the chart in image like this": a tap opens the simple trade chart here first;
+  // its "Full chart ›" goes on to Charts & OI. Kept by entry + account so a re-read keeps the same trade open.
+  const [chartKey, setChartKey] = useState("");
 
   const mode = saving.mode || view?.mode || WEBULL_DEFAULT_MODE;
   const banner = unsoldBanner(view);
@@ -233,9 +241,9 @@ export default function WebullPractice() {
             {legs.map((l) => (
               <div className="bh-row wb-row" key={l.key} data-testid="wb-leg">
                 <span className="bh-row-l">
-                  {l.chart ? (
+                  {hasTradeChart(l) ? (
                     <button type="button" className="bh-row-t wb-leg-open" data-testid="wb-leg-chart"
-                      aria-label={"Open the chart of " + l.title} onClick={() => openLegChart(l.chart)}>
+                      aria-label={"Open the chart of " + l.title} onClick={() => setChartKey(l.key)}>
                       {l.title} <span className="wb-leg-open-hint">Chart ›</span>
                     </button>
                   ) : <span className="bh-row-t">{l.title}</span>}
@@ -293,6 +301,10 @@ export default function WebullPractice() {
             ))}
           </div>
         </div>
+      ) : null}
+      {chartKey && legs.some((l) => l.key === chartKey && hasTradeChart(l)) ? (
+        <WebullTradeChart leg={legs.find((l) => l.key === chartKey)} onClose={() => setChartKey("")}
+          onFullChart={(link) => { setChartKey(""); openLegChart(link); }} />
       ) : null}
     </section>
   );

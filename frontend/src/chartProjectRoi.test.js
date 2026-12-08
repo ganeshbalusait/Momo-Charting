@@ -750,3 +750,84 @@ test("drag target: a slider or typed target replaces his dragged target and take
   const next = { target: 203.5, targetKey: "t1", ...projectRoiTypedTarget({ targetKey: "t1" }, 208).changes };
   assert.equal(projectRoiTypedTarget(next, 209).clearRunning, false);
 });
+
+// 2026-12-08 his "Chart I see different target/SL": a plan opened from a Bot-page Webull trade draws that trade's own
+// exits - the exit rule's +100% target and its option stop - not the chart's levels.
+const tradeOf = (extra = {}) => buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls: WALLS, defaultExpiry: DAY1,
+  plan: { side: "CALL", strike: 205, expiry: DAY1, entry: 1.2, contracts: 1, stop: 198, fromTrade: true,
+    tradeExit: { target: 2.4, optionStop: 0.6 }, ...extra } });
+
+test("a Bot-page trade: one target, where the option is worth the rule's +100%, and the option stop drawn", () => {
+  const result = tradeOf();
+  assert.equal(result.fromTrade, true);
+  assert.equal(result.targets.length, 1);
+  const [t1] = result.targets;
+  assert.equal(t1.key, "target");
+  assert.equal(t1.label, "T1");
+  assert.ok(t1.stock > SPOT, "a call's target is above the stock");
+  assert.ok(Math.abs(t1.value - 2.4) <= 0.02, `worth the +100% there: ${t1.value}`);
+  assert.equal(result.target, t1.stock);
+  assert.equal(result.stopStock, 198, "his stock stop, as on the Bot page");
+  assert.equal(result.stopInvalid, false);
+  // The same stop on an ordinary plan is past the 75% point a drag stops at, so the card used its own stop there.
+  const ordinary = tradeOf({ fromTrade: false });
+  assert.equal(ordinary.stopInvalid, true);
+  assert.notEqual(ordinary.stopStock, 198);
+  assert.equal(result.tradeOptionStop, 0.6);
+  assert.ok(result.tradeOptionStopStock > 0 && result.tradeOptionStopStock < SPOT, String(result.tradeOptionStopStock));
+  const lines = projectRoiChartLines(result);
+  assert.deepEqual(lines.map((line) => line.key), ["entry", "target", "stop", "option-stop"]);
+  assert.match(lines.find((line) => line.key === "option-stop").title, /^Option stop \d+\.\d\d {2}205C \$0\.60$/);
+  assert.match(lines.find((line) => line.key === "target").title, /^T1 \d+\.\d\d {2}\+100% {2}205C \$2\.(39|40|41)$/);
+});
+
+test("a Bot-page trade: the Entry line sits where the contract is worth the fill, not at today's price", () => {
+  // The 205C is 1.28 now at 200.40; the trade paid 1.20, so the stock was a little lower at the fill.
+  const result = tradeOf();
+  assert.ok(result.entrySpot < SPOT && result.entrySpot > SPOT - 1, String(result.entrySpot));
+  const entryLine = projectRoiChartLines(result).find((line) => line.key === "entry");
+  assert.equal(entryLine.price, result.entrySpot);
+  // The stop's option price reads in that same frame: under the fill, above nothing.
+  assert.ok(result.stopValue > 0 && result.stopValue < 1.2, String(result.stopValue));
+  // The stop is priced from the contract now (1.28 at 200.40), the same way as the option stop line.
+  const now = projectRoiOptionValue({ side: "CALL", spot: SPOT, price: result.livePrice, delta: 0.45, gamma: 0.04, strike: 205, target: 198 });
+  assert.ok(Math.abs(result.stopValue - now) <= 0.011, `${result.stopValue} vs ${now}`);
+  assert.ok(Math.abs(result.stopPct + (1 - now / 1.2) * 100) <= 1.5, `${result.stopPct} vs ${now}`);
+  // A plan he typed a fill into on the chart keeps today's price, as before.
+  const typed = buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls: WALLS, defaultExpiry: DAY1, plan: { side: "CALL", strike: 205, expiry: DAY1, entry: 1.2 } });
+  assert.equal(typed.entrySpot, SPOT);
+});
+
+test("a Bot-page trade with his own target keeps the rule's +100% beside it, not dragged", () => {
+  const plain = tradeOf();
+  const mine = round2Of(plain.targets[0].stock + 1);
+  const result = tradeOf({ target: mine, targetKey: "target" });
+  assert.equal(result.targetMine, true);
+  assert.deepEqual(result.targets.map((level) => level.key).sort(), ["mine", "rule-target"]);
+  assert.equal(result.targets.find((level) => level.key === "mine").stock, mine);
+  assert.equal(result.targets.find((level) => level.key === "rule-target").stock, plain.targets[0].stock);
+});
+
+test("an ordinary plan, or one from a trade with no exit levels, keeps the chart's targets and no option stop", () => {
+  const ordinary = buildProjectRoi({ now: NOW, rows: ROWS, spot: SPOT, walls: WALLS, defaultExpiry: DAY1,
+    plan: { side: "CALL", strike: 205, expiry: DAY1, entry: 1.2, tradeExit: { target: 2.4, optionStop: 0.6 } } });
+  assert.equal(ordinary.fromTrade, false, "tradeExit counts only on a plan from a trade");
+  assert.ok(ordinary.targets.length >= 2);
+  assert.equal(ordinary.tradeOptionStopStock, 0);
+  const bare = tradeOf({ tradeExit: null });
+  assert.equal(bare.fromTrade, false);
+  assert.ok(bare.targets.length >= 2);
+});
+
+function round2Of(value) {
+  return Math.round(value * 100) / 100;
+}
+
+test("a Bot-page trade up 100% also draws the rule's trailing stop, as the journal lists it", () => {
+  const result = tradeOf({ tradeExit: { target: 2.4, optionStop: 0.6, trailStop: 1.0 } });
+  assert.equal(result.tradeTrailStop, 1);
+  assert.ok(result.tradeTrailStopStock > 0 && result.tradeTrailStopStock < SPOT, String(result.tradeTrailStopStock));
+  const line = projectRoiChartLines(result).find((item) => item.key === "trail-stop");
+  assert.match(line.title, /^Trailing stop \d+\.\d\d {2}205C \$1\.00$/);
+  assert.equal(projectRoiChartLines(tradeOf()).some((item) => item.key === "trail-stop"), false, "no trail before +100%");
+});

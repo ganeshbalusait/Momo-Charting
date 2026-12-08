@@ -478,7 +478,10 @@ export default function ChartProjectRoiCard({
           try { if (line) drawnRef.current.get("stop")?.applyOptions({ price: line.price }); } catch { /* Rebuild in progress. */ }
           return;
         }
-        updatePlanRef.current({ stop: at });
+        // A Bot-page trade's option stop follows his dragged stop at the robot (move-stop's stopValue); its old line
+        // would be wrong, so it goes (2026-12-08). The Bot page shows the new one.
+        const tradeExit = getPlans()[tickerRef.current]?.tradeExit;
+        updatePlanRef.current({ stop: at, ...(tradeExit ? { tradeExit: { ...tradeExit, optionStop: null } } : {}) });
         sendRunningStopRef.current(tickerRef.current, side, priced, resultRef.current?.contract?.symbol || "");
       },
     };

@@ -283,6 +283,10 @@ export function legRows(view) {
     sim: simText(leg.sim),
     simTone: tone(leg.sim?.pl),   // 2026-12-08 his "Positive trade make color green and red for loss"
     chart: legChartLink(leg),
+    // the simple chart's buy / sell points; a finished trade with fills opens that chart too (no Full chart)
+    fills: legFills(leg),
+    ticker: /^[A-Z][A-Z0-9.\-]{0,11}$/.test(String(leg.ticker || "").trim().toUpperCase()) ? String(leg.ticker).trim().toUpperCase() : "",
+    open: ACTIVE.has(leg.status),
     waiting: leg.waiting === true ? "Waiting for a fresh bid" : "",
     note: refusalNote(leg),
     error: ACTIVE.has(leg.status) && typeof leg.error === "string" && leg.error.trim() ? `Could not reach Webull just now (${leg.error.trim()}). The app tries again.` : "",
@@ -295,6 +299,71 @@ export function legRows(view) {
     outcomeKey: String(leg.outcome?.key || ""),
     outcomeDetail: String(leg.outcome?.detail || ""),
   }));
+}
+
+// 2026-12-08 (his "Show that also where it hit ?" on the simple trade chart): where the trade was bought and sold,
+// to the second, with the price and why it sold (the exit rule's own event just before the fill). Webull-side closes
+// ("Closed in Webull") count too. Each fill is placed on that day's stock line by the chart.
+const EXIT_WHY = [
+  [/^Your target/i, "Your target"], [/^Up 100%/i, "Up 100%"], [/^Trailing stop/i, "Trailing stop"],
+  [/^Stock stop/i, "Stock stop"], [/^Option stop/i, "Option stop"], [/^Stop pressed/i, "You pressed Stop"],
+  [/expiry day/i, "Expiry day 3:50 PM"],
+];
+const toSec = (value) => {
+  if (typeof value === "number") return Number.isFinite(value) && value > 0 ? value : null;
+  const ms = Date.parse(String(value || ""));
+  return Number.isFinite(ms) ? ms / 1000 : null;
+};
+/** "YYYY-MM-DD" on the ET calendar for epoch seconds. */
+export function etDayOf(sec) {
+  return new Date(sec * 1000).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+}
+function etClockOf(sec) {
+  return new Date(sec * 1000).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+}
+function sellWhy(events, at) {
+  // The exit rule writes why it sells a moment before the sell is sent, then "Sold" when it fills: the last reason
+  // at or before the fill, not crossing an earlier fill.
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    const evAt = toSec(ev?.at);
+    if (evAt === null || evAt > at + 2) continue;
+    const text = String(ev?.text || "");
+    const hit = EXIT_WHY.find(([re]) => re.test(text));
+    if (hit) return hit[1];
+    if (/^(Bought|Sold) /.test(text) && evAt < at - 1) return "";
+  }
+  return "";
+}
+
+/** [{key, kind: "buy"|"sell", at (epoch s), day (ET), time, qty, price, why, tone, label, short}], oldest first. */
+export function legFills(leg) {
+  if (!leg || typeof leg !== "object") return [];
+  const events = Array.isArray(leg.events) ? leg.events : [];
+  const paid = num(leg.paid) ?? num(leg.buy?.price);
+  const money = (v) => `$${Number(v).toFixed(2)}`;
+  const out = [];
+  const add = (kind, at, qty, price, why, index) => {
+    if (at === null || !(qty > 0)) return;
+    const priced = num(price) > 0 ? num(price) : null;
+    const word = kind === "buy" ? "Bought" : "Sold";
+    const tone = kind === "buy" ? "buy" : priced !== null && paid > 0 ? (priced >= paid ? "up" : "down") : "down";
+    out.push({
+      key: `${kind}-${index}`, kind, at, day: etDayOf(at), time: etClockOf(at), qty, price: priced, why, tone,
+      label: `${word} ${qty}${priced !== null ? ` at ${money(priced)}` : ""}${why ? ` · ${why}` : ""}`,
+      short: `${kind === "buy" ? "B" : "S"} ${qty}${priced !== null ? ` @${priced.toFixed(2)}` : ""}`,
+    });
+  };
+  const buy = leg.buy && typeof leg.buy === "object" ? leg.buy : null;
+  if (buy) add("buy", toSec(buy.filledAt), num(buy.filled), buy.price ?? leg.paid, "", 0);
+  (Array.isArray(leg.sells) ? leg.sells : []).forEach((sell, i) => {
+    const at = toSec(sell?.filledAt);
+    if (at !== null) add("sell", at, num(sell.filled), sell.price, sellWhy(events, at), i);
+  });
+  (Array.isArray(leg.outsideCloses) ? leg.outsideCloses : []).forEach((close, i) => {
+    add("sell", toSec(close?.at), num(close?.n), close?.price, "Closed in Webull", `w${i}`);
+  });
+  return out.sort((a, b) => a.at - b.at);
 }
 
 // 2026-12-08 (his "When I click the open position take me to the chart ... with trade took entry/target/stop loss.
@@ -321,6 +390,11 @@ export function legChartLink(leg) {
     contracts: held > 0 ? held : qty > 0 ? qty : 1,
     stop: stop > 0 ? stop : null,
     target: target > 0 ? target : null,
+    // The exit rule's own levels, as option prices (the Bot page's "Target $0.82 (+100%)" and "Option stop $0.10").
+    ruleTarget: num(leg.levels?.target) > 0 ? num(leg.levels.target) : null,
+    optionStop: num(leg.levels?.optionStop) > 0 ? num(leg.levels.optionStop) : null,
+    // Up 100% the rule trails (the journal's "Trailing stop $0.60"): drawn too (2026-12-08 "I want journal target/SL").
+    trailStop: num(leg.levels?.trailStop) > 0 ? num(leg.levels.trailStop) : null,
   };
 }
 
@@ -335,6 +409,11 @@ export function legChartPlan(plan, link) {
   const out = { ...base, side: link.side, auto: false, both: false, expiry: link.expiry, strike: link.strike,
     contracts: link.contracts, hidden: false, fromTrade: true };
   if (link.entry) out.entry = link.entry;
+  // The chart draws the trade's own exits (chartProjectRoi.js tradeExit), not its levels (2026-12-08).
+  if (link.ruleTarget || link.optionStop || link.trailStop) {
+    out.tradeExit = { target: link.ruleTarget || null, optionStop: link.optionStop || null, trailStop: link.trailStop || null };
+  }
+  else delete out.tradeExit;
   if (link.stop) out.stop = link.stop; else delete out.stop;
   if (link.target) { out.target = link.target; out.targetKey = "target"; }
   return out;

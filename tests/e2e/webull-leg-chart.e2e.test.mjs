@@ -1,7 +1,9 @@
 // Bot page -> an open Webull practice trade -> its chart (2026-12-08, his "Positive trade make color green and red
 // for loss. When I click the open position take me to the chart ... with trade took entry/target/stop loss. I can
-// move SL or target"). The Webull read is canned; the chart's own reads are left to the app. Nothing is written:
-// the plan lives in this browser, and the harness stops every POST.
+// move SL or target"). Tapping the trade opens the simple pop-up chart first (his "Simple chart see the chart in image
+// like this"): today's line with the trade's Entry, target and stops; "Full chart ›" opens Charts & OI to drag them.
+// The Webull read, NVDA's day bars and NVDA's option chain are canned; the full chart's other reads are left to the
+// app. Nothing is written: the plan lives in this browser, and the harness stops every POST.
 
 import assert from "node:assert/strict";
 
@@ -30,22 +32,51 @@ function view() {
       leg(),
       leg({ entryId: "e-amzn", ticker: "AMZN", strike: 265, stopStock: 254.5, targetStock: null, sim: { status: "open", qty: 1, entry: 0.99, pl: -15 } }),
       leg({ entryId: "e-old", ticker: "TSLA", strike: 340, status: "closed", pl: -12, closeReason: "Stop", sim: { status: "closed", qty: 1, entry: 2, pl: -12 } }),
+      // 2026-12-08 "Show that also where it hit ?": a finished trade with its buy and its stop-out
+      leg({ entryId: "e-meta", ticker: "META", strike: 640, status: "closed", paid: 0.5, pl: -30, held: 0, sold: 1,
+        buy: { filled: 1, price: 0.5, filledAt: "2026-12-08T09:40:10-05:00" },
+        sells: [{ filled: 1, price: 0.2, filledAt: "2026-12-08T10:31:05-05:00", status: "FILLED" }],
+        events: [{ at: "2026-12-08T09:40:10-05:00", text: "Bought 1 at $0.50." },
+          { at: "2026-12-08T10:31:00-05:00", text: "Option stop: the bid $0.20 is down 60% from the $0.50 paid (the stop is 50%), selling 1 at $0.20." },
+          { at: "2026-12-08T10:31:05-05:00", text: "Sold 1 at $0.20." }],
+        sim: { status: "closed", qty: 1, entry: 0.5, pl: -30 } }),
     ],
     unsold: [], journal: null,
   };
 }
 
+// NVDA at 101.40 today, and a Dec 11 chain around it (the trade is the 104 call, paid 1.08).
+const SPOT = 101.4;
+const EXPIRY = "2026-12-11";
+const optionRow = (side, strike) => {
+  const intrinsic = side === "CALL" ? Math.max(SPOT - strike, 0) : Math.max(strike - SPOT, 0);
+  const mark = Math.round((intrinsic + Math.max(0.1, 2.2 - Math.abs(SPOT - strike) * 0.3)) * 100) / 100;
+  return { side, strike, expiry: EXPIRY, days_to_expiration: 3, mark, bid: Math.round((mark - 0.05) * 100) / 100,
+    ask: Math.round((mark + 0.05) * 100) / 100, delta: side === "CALL" ? 0.4 : -0.4, gamma: 0.05, open_interest: 900, expected_move: 3 };
+};
+const CHAIN = {
+  symbol: "NVDA", underlyingPrice: SPOT, stale: false, scannedAt: new Date().toISOString(),
+  currentAtm: { expiry: EXPIRY, expectedMove: 3 }, expiryExpectedMoves: { [EXPIRY]: 3 },
+  selectedExpiryChainRows: [96, 98, 100, 102, 104, 106, 108].flatMap((k) => [optionRow("CALL", k), optionRow("PUT", k)]),
+};
+// 5m closes 9:30-11:00 ET on Dec 8 (14:30 UTC on).
+const DAY_BARS = { symbol: "NVDA", bars: Array.from({ length: 19 }, (_, i) => [Date.UTC(2026, 11, 8, 14, 30) / 1000 + i * 300, 100.2 + (i % 5) * 0.3]) };
+
 const fakes = {
-  fakeReads: { [WEBULL_READ]: { json: view() }, [DESK_READ]: { json: { asOf: "2026-12-08T09:00:00-05:00", accounts: {} } } },
+  fakeReads: {
+    [WEBULL_READ]: { json: view() }, [DESK_READ]: { json: { asOf: "2026-12-08T09:00:00-05:00", accounts: {} } },
+    "GET /api/momx-scanner/daybars": (read) => ({ json: /symbol=(NVDA|META)/.test(read.search) ? DAY_BARS : { bars: [] } }),
+    "GET /api/oi-finder": { json: CHAIN },
+  },
 };
 
 for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
-  e2eTest(`${label}: the simulation result is green when up and red when down; tapping an open trade opens its chart with its entry, target and stop`, async () => {
+  e2eTest(`${label}: the simulation result is green when up and red when down; tapping an open trade opens a simple chart with its entry, target and stops, and Full chart opens it to drag`, async () => {
     await withApp({ view: "Bot", ...(viewport ? { viewport } : {}), storage: { "bot.view": "home" }, ...fakes }, async (app) => {
       const { page } = app;
       const legs = page.locator(SECTION).locator(tid("wb-leg"));
       await legs.first().waitFor({ timeout: 60_000 });
-      assert.equal(await legs.count(), 3);
+      assert.equal(await legs.count(), 4);
 
       // Colours: +$25 green, −$15 red, read from the screen.
       const color = (i) => legs.nth(i).locator(tid("wb-leg-sim")).evaluate((el) => getComputedStyle(el).color);
@@ -56,7 +87,7 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.match(await legs.nth(0).locator(tid("wb-leg-sim")).getAttribute("class"), /is-up/);
       assert.match(await legs.nth(1).locator(tid("wb-leg-sim")).getAttribute("class"), /is-down/);
 
-      // Open trades say "Chart ›"; the finished one does not.
+      // Open trades say "Chart ›"; a finished one does only when it has a buy or sell to show.
       assert.equal(await legs.nth(0).locator(tid("wb-leg-chart")).count(), 1);
       assert.equal(await legs.nth(2).locator(tid("wb-leg-chart")).count(), 0);
       assert.match(await legs.nth(0).locator(tid("wb-leg-chart")).innerText(), /NVDA 104 Call · Margin\s+Chart ›/);
@@ -66,7 +97,54 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
         assert.equal(await overflowsSideways(page), false);
       }
 
+      // The tap opens the simple chart: today's line and the trade's own levels, named as the Journal names them.
       await legs.nth(0).locator(tid("wb-leg-chart")).click();
+      const pop = page.locator(tid("wb-trade-chart"));
+      await pop.locator(tid("wb-trade-chart-figure")).waitFor({ timeout: 30_000 });
+      assert.match(await pop.locator("h4").innerText(), /NVDA 104 Call · Margin/);
+      assert.match(await pop.locator("figcaption").innerText(), /today 4:00.20:00 ET/);
+      const labels = await pop.locator(`${tid("wb-trade-chart-labels")} li`).evaluateAll((els) => els.map((el) => [el.dataset.key, el.innerText]));
+      const byKey = Object.fromEntries(labels);
+      assert.equal(byKey.entry, "Entry $1.08");
+      assert.equal(byKey["rule-target"], "Target $2.16");
+      assert.equal(byKey.mine, "Your target 112.00");
+      assert.equal(byKey.stop, "Stop 98.50");
+      assert.equal(byKey["option-stop"], "Opt stop $0.54");
+      const lineKeys = await pop.locator("svg line.wb-tc-level").evaluateAll((els) => els.map((el) => el.dataset.key));
+      assert.deepEqual([...lineKeys].sort(), labels.map(([key]) => key).sort(), "a dashed line for every label");
+      assert.equal(await pop.locator(tid("wb-trade-chart-note")).count(), 0, "the option prices loaded");
+      assert.ok(await pop.locator("svg line.momx-daychart-line").count() > 5, "today's price line is drawn");
+      if (viewport) {
+        const box = await pop.boundingBox();
+        assert.ok(box && box.x >= 0 && box.x + box.width <= PHONE.width, JSON.stringify(box));
+        assert.equal(await overflowsSideways(page), false);
+      }
+      // × closes it; Escape too.
+      await pop.locator(tid("wb-trade-chart-close")).click();
+      assert.equal(await page.locator(tid("wb-trade-chart")).count(), 0);
+      await legs.nth(0).locator(tid("wb-leg-chart")).click();
+      await pop.waitFor({ timeout: 10_000 });
+      await page.keyboard.press("Escape");
+      assert.equal(await page.locator(tid("wb-trade-chart")).count(), 0);
+      assert.equal(await page.evaluate((key) => JSON.parse(localStorage.getItem(key) || "{}").NVDA || null, PLAN_KEY), null,
+        "the simple chart changes no chart plan");
+
+      // A finished trade: where it bought and where the stop sold it, on the line; nothing to move, so no Full chart.
+      assert.equal(await legs.nth(3).locator(tid("wb-leg-chart")).count(), 1);
+      await legs.nth(3).locator(tid("wb-leg-chart")).click();
+      await pop.locator(`${tid("wb-trade-chart-fills")} .wb-tc-dot`).nth(1).waitFor({ timeout: 30_000 });
+      const dots = await pop.locator(`${tid("wb-trade-chart-fills")} .wb-tc-dot`).evaluateAll((els) => els.map((el) => [el.dataset.key, el.className, el.innerText]));
+      assert.deepEqual(dots, [["buy-0", "wb-tc-dot is-buy", "B 1 @0.50"], ["sell-0", "wb-tc-dot is-down", "S 1 @0.20"]]);
+      const fillList = await pop.locator(`${tid("wb-trade-chart-fill-list")} li`).allInnerTexts();
+      assert.deepEqual(fillList.map((t) => t.replace(/\s+/g, " ").trim()), ["9:40 AM Bought 1 at $0.50", "10:31 AM Sold 1 at $0.20 · Option stop"]);
+      assert.equal(await pop.locator(tid("wb-trade-chart-full")).count(), 0);
+      assert.equal(await pop.locator("svg line.wb-tc-level").count(), 0, "no levels to move on a finished trade");
+      if (viewport) assert.equal(await overflowsSideways(page), false);
+      await page.keyboard.press("Escape");
+
+      // "Full chart ›" opens Charts & OI on the trade, where Stop and Target are dragged.
+      await legs.nth(0).locator(tid("wb-leg-chart")).click();
+      await pop.locator(tid("wb-trade-chart-full")).click();
       await page.locator(cardSelector("NVDA")).first().waitFor({ timeout: 90_000 });
       const plan = await page.evaluate((key) => JSON.parse(localStorage.getItem(key) || "{}").NVDA, PLAN_KEY);
       assert.equal(plan.side, "CALL");
@@ -79,6 +157,7 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       assert.equal(plan.stop, 98.5);
       assert.equal(plan.target, 112);
       assert.equal(plan.fromTrade, true);
+      assert.deepEqual(plan.tradeExit, { target: 2.16, optionStop: 0.54, trailStop: null }, "the exit rule's +100% and option stop, as on the Bot page");
       // ROI is on for NVDA on the chart's toolbar, Call picked (the lines to drag are the card's own).
       const roi = page.locator(cardSelector("NVDA")).first().locator("button.oi-finder-chart-roi");
       await roi.waitFor({ timeout: 30_000 });

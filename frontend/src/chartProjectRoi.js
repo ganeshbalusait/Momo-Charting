@@ -194,6 +194,26 @@ export function projectRoiStopStock(input = {}) {
   return raw == null ? null : round2(raw);
 }
 
+// Stock price where the contract is worth `value`, walking WITH the trade from `spot` (2026-12-08: the exit rule's
+// +100% target of a Bot-page Webull trade, drawn on its chart). Null when no move gets there.
+function winStockRaw({ side = "CALL", spot = 0, price = 0, delta = 0, gamma = 0, strike = 0, value = 0 } = {}) {
+  const from = positive(spot);
+  const now = positive(price);
+  if (!from || !now || !(value > 0)) return null;
+  if (now >= value) return from;
+  const isCall = sideOf(side) === "CALL";
+  const valueAt = (move) => optionValueRaw({ side, spot: from, price: now, delta, gamma, strike, target: isCall ? from + move : from - move });
+  let low = 0;
+  let high = isCall ? from : from * 0.99;
+  if (valueAt(high) < value) return null;
+  for (let step = 0; step < 60; step += 1) {
+    const mid = (low + high) / 2;
+    if (valueAt(mid) < value) low = mid; else high = mid;
+  }
+  const move = (low + high) / 2;
+  return isCall ? from + move : from - move;
+}
+
 function stopStockRaw({ side = "CALL", spot = 0, price = 0, delta = 0, gamma = 0, strike = 0, stopPremium = 0 } = {}) {
   const from = positive(spot);
   const now = positive(price);
@@ -510,7 +530,15 @@ export function buildProjectRoi({
   //    (`entrySpot`, saved by the card) and the stop is measured from that
   //    point with the fill price, so it always sits on the losing side.
   const entryTyped = positive(plan?.entry) > 0;
-  const entrySpot = entryTyped ? (positive(plan?.entrySpot) || price) : price;
+  // A Bot-page Webull trade knows its fill but not the stock price at the fill (2026-12-08). The Entry line goes where
+  // the contract is worth that fill now, by the same model as the targets and stops, so the Entry, stop and target
+  // all read in one frame instead of the fill being pinned to today's price.
+  const fillSpot = entryTyped && !positive(plan?.entrySpot) && plan?.fromTrade === true && row && livePrice > 0 && valueSpot > 0
+    ? (entry > livePrice
+      ? winStockRaw({ side, spot: valueSpot, price: livePrice, delta, gamma, strike, value: entry })
+      : stopStockRaw({ side, spot: valueSpot, price: livePrice, delta, gamma, strike, stopPremium: entry }))
+    : null;
+  const entrySpot = entryTyped ? (positive(plan?.entrySpot) || (fillSpot ? round2(fillSpot) : 0) || price) : price;
   const halfPremium = entry > 0 ? round2(entry * 0.5) : 0;
   const stopFrom = entryTyped ? entrySpot : valueSpot;
   const modelStop = row && halfPremium ? projectRoiStopStock(entryTyped
@@ -569,11 +597,23 @@ export function buildProjectRoi({
   if (wantedStop && stopModel) {
     const at = round2(wantedStop);
     const losingSide = isCall ? at < round2(entrySpot) : at > round2(entrySpot);
-    const withinLimit = stopLimitStock > 0 && (isCall ? at >= stopLimitStock - 1e-9 : at <= stopLimitStock + 1e-9);
+    // A Bot-page Webull trade's stock stop is what the robot sells at (2026-12-08): drawn where it is, even past the
+    // 75% point a drag stops at; the card would otherwise swap in its own stop and disagree with the Bot page.
+    const withinLimit = plan?.fromTrade === true
+      || (stopLimitStock > 0 && (isCall ? at >= stopLimitStock - 1e-9 : at <= stopLimitStock + 1e-9));
     const priced = losingSide && withinLimit ? manualStopAt(stopModel, at, contracts) : null;
     if (priced) {
       ({ stopStock, stopPct, stopValue, stopPremium, stopLoss, stopWall } = priced);
       stopManual = true;
+      if (plan?.fromTrade === true && row && livePrice > 0 && valueSpot > 0 && entry > 0) {
+        // A Bot-page trade (2026-12-08): what the contract is worth at the stop is read from its price NOW (the
+        // fill's stock price is only estimated, and time has passed), so it agrees with the option stop line.
+        const liveThere = optionValueRaw({ side, spot: valueSpot, price: livePrice, delta, gamma, strike, target: stopStock });
+        stopValue = Math.floor(liveThere * 100 + 1e-6) / 100;
+        stopPremium = stopValue;
+        stopPct = -Math.min(99, Math.max(1, Math.ceil((1 - liveThere / entry) * 100 - 1e-9)));
+        stopLoss = round2(-(entry - stopPremium) * 100 * contracts);
+      }
     } else {
       stopInvalid = true;
     }
@@ -582,27 +622,38 @@ export function buildProjectRoi({
   // His dragged target (2026-12-07): the line he dragged (targetKey; the level nearest his price when no level has that
   // key any more, the levels moved) becomes "mine" at his price; the others stay where they were. Valid only on the
   // winning side of the Entry line and inside projectRoiTargetDragLimits; else the auto targets with targetInvalid.
-  let targets = autoTargets;
-  let mainTarget = target;
-  let mainValue = value;
-  let mainRoi = roiPercent;
-  let mainProfit = profit;
+  // A plan set from a Bot-page Webull trade (fromTrade + tradeExit, 2026-12-08 his "Chart I see different target/SL"):
+  // the targets are the trade's own, not the chart's levels. The exit rule's +100% target (the option at 2x what was
+  // paid) is drawn at the stock price where the contract is worth that; his own target, when he set one, beside it.
+  const tradeExit = plan?.fromTrade === true && plan?.tradeExit && typeof plan.tradeExit === "object" ? plan.tradeExit : null;
+  const ruleValue = tradeExit ? positive(tradeExit.target) : 0;
+  const ruleStock = ruleValue && targetModel
+    ? winStockRaw({ side, spot: valueSpot, price: livePrice, delta, gamma, strike, value: ruleValue }) : null;
+  const ruleTarget = ruleStock ? { ...levelAt("target", ruleStock, "the exit rule's +100%"), label: "T1" } : null;
+  const baseTargets = ruleTarget ? [ruleTarget] : autoTargets;
+  let targets = baseTargets;
+  let mainTarget = ruleTarget ? ruleTarget.stock : target;
+  let mainValue = ruleTarget ? ruleTarget.value : value;
+  let mainRoi = ruleTarget ? ruleTarget.roiPercent : roiPercent;
+  let mainProfit = ruleTarget ? ruleTarget.profit : profit;
   let targetMine = false;
   let targetInvalid = false;
   const wantedTarget = targetKey ? positive(plan?.target) : 0;
-  if (wantedTarget && ready && autoTargets.length) {
+  if (wantedTarget && ready && baseTargets.length) {
     const at = round2(wantedTarget);
     const limits = projectRoiTargetDragLimits({ ready, side, spot: round2(price), entrySpot: round2(entrySpot), expectedMove });
     // past the Entry line and the live price both (review 2026-12-07: the limits hold the live price too)
     const winning = isCall ? at > round2(Math.max(entrySpot, price)) : at < round2(Math.min(entrySpot, price));
     if (limits && winning && at >= limits.min - 1e-9 && at <= limits.max + 1e-9) {
       const mine = levelAt("mine", at, PROJECT_ROI_YOUR_TARGET);
-      let index = autoTargets.findIndex((level) => level.key === targetKey);
+      let index = baseTargets.findIndex((level) => level.key === targetKey);
       if (index < 0) {
-        index = autoTargets.reduce((best, level, i) => (
-          Math.abs(level.stock - at) < Math.abs(autoTargets[best].stock - at) ? i : best), 0);
+        index = baseTargets.reduce((best, level, i) => (
+          Math.abs(level.stock - at) < Math.abs(baseTargets[best].stock - at) ? i : best), 0);
       }
-      targets = autoTargets.map((level, i) => (i === index ? mine : level))
+      // The exit rule's +100% stays on the chart beside his target (it still sells there); it is not dragged.
+      const kept = ruleTarget ? [{ ...ruleTarget, key: "rule-target" }] : [];
+      targets = [...baseTargets.map((level, i) => (i === index ? mine : level)), ...kept]
         .sort(nearestFirst)
         .map((level, i) => ({ ...level, label: `T${i + 1}` }));
       mainTarget = at;
@@ -678,6 +729,15 @@ export function buildProjectRoi({
     // The 75% loss point the drag clamps at, and what prices a drag (projectRoiStopAt).
     stopLimitStock,
     stopModel,
+    // A Bot-page Webull trade's option stop (2026-12-08): the exit rule also sells when the bid falls to this price;
+    // drawn at the stock price where the contract is worth it. 0 when the plan is not from a trade.
+    tradeOptionStop: tradeExit ? positive(tradeExit.optionStop) : 0,
+    tradeOptionStopStock: tradeExit && positive(tradeExit.optionStop) && row && livePrice
+      ? (projectRoiStopStock({ side, spot: valueSpot, price: livePrice, delta, gamma, strike, stopPremium: positive(tradeExit.optionStop) }) || 0) : 0,
+    tradeTrailStop: tradeExit ? positive(tradeExit.trailStop) : 0,
+    tradeTrailStopStock: tradeExit && positive(tradeExit.trailStop) && row && livePrice
+      ? (projectRoiStopStock({ side, spot: valueSpot, price: livePrice, delta, gamma, strike, stopPremium: positive(tradeExit.trailStop) }) || 0) : 0,
+    fromTrade: Boolean(tradeExit),
   };
 }
 
@@ -794,6 +854,16 @@ export function projectRoiChartLines(result) {
   if (result.stopStock > 0) {
     // Stock stop and the contract's stop price for the broker; past a high-OI level when the OI stop is on.
     lines.push({ key: "stop", price: result.stopStock, color: "#ff5a6a", title: `Stop ${result.stopStock.toFixed(2)}  ${projectRoiStopPctText(result)}  ${contract} $${result.stopPremium.toFixed(2)}${projectRoiStopWallText(result)}` });
+  }
+  if (result.tradeOptionStopStock > 0 && result.tradeOptionStop > 0) {
+    // The Webull trade's option stop (2026-12-08), as the Bot page names it. Not dragged: it moves with the stock stop.
+    lines.push({ key: "option-stop", price: result.tradeOptionStopStock, color: "#ff5a6a",
+      title: `Option stop ${result.tradeOptionStopStock.toFixed(2)}  ${contract} $${result.tradeOptionStop.toFixed(2)}` });
+  }
+  if (result.tradeTrailStopStock > 0 && result.tradeTrailStop > 0) {
+    // Up 100%, the exit rule's trailing stop (the journal's "Trailing stop $0.60"). Not dragged.
+    lines.push({ key: "trail-stop", price: result.tradeTrailStopStock, color: "#ffb020",
+      title: `Trailing stop ${result.tradeTrailStopStock.toFixed(2)}  ${contract} $${result.tradeTrailStop.toFixed(2)}` });
   }
   return lines;
 }

@@ -2,6 +2,27 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-08T12:17:00-05:00",
+      "heading": "Bot page: tap a trade for a simple chart with its Entry, target, stops and where it bought and sold",
+      "items": [
+        "Tapping an open Webull trade (\"Chart ›\") now opens a small chart right on the Bot page, like the one on the scanner's ticker card: today's price line from 4:00 to 20:00 ET with the trade's Entry, target, stock stop and option stop as dashed lines, named as the Journal names them (for example \"Target $0.82\", \"Opt stop $0.10\"). Once the trade is up 100%, the trailing stop shows too.",
+        "\"Full chart › move Stop / Target\" opens the full chart on that trade, where you drag the stop or target as before. × or Escape closes the small chart.",
+        "If the option prices do not load, the small chart still draws your stock stop and target and says why the rest is missing.",
+        "It also shows where the trade happened: a dot on the price line where it bought (white) and where it sold (green if above what you paid, red if below), with the price and why it sold, for example \"Sold 3 at $0.09 · Option stop\" or \"Trailing stop\". The same list, with times, is under the chart.",
+        "A trade that spans days gets a button per day (\"Dec 7 · bought\", \"Today\"). Finished trades open this chart too, so you can see where a stop or target hit."
+      ]
+    },
+    {
+      "at": "2026-12-08T11:59:58-05:00",
+      "heading": "Chart from a Bot trade: the same target and stops as the Bot page",
+      "items": [
+        "Opening a Webull trade's chart from the Bot page (\"Chart ›\") now draws that trade's own exits, the same as its card: T1 where the option is worth the +100% target (for example NFLX 62C $0.82), the stock stop, and the option stop (for example $0.10). Once a trade is up 100%, its trailing stop is drawn too. These are the same levels the trade's Journal lists.",
+        "Before, the chart showed its own price-level targets and, when your stock stop was very far away, its own stop instead of yours.",
+        "The Entry line sits where the stock was when the option cost your fill (estimated from the option price now), and the stop's option price is read from the option now, so it agrees with the option stop line.",
+        "If you set your own target, it shows next to the +100% target; dragging works as before. After you drag the stop, the old option stop line goes away (the Bot page shows the new one)."
+      ]
+    },
+    {
       "at": "2026-12-08T10:00:56-05:00",
       "heading": "Bot page: open Webull trades open their chart; Simulation in green or red",
       "items": [

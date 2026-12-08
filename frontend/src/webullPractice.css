@@ -165,3 +165,51 @@
 .bh .wb-leg-open { all: unset; cursor: pointer; font-family: inherit; font-weight: 600; font-size: 15px; color: inherit; text-align: left; overflow-wrap: anywhere; -webkit-tap-highlight-color: transparent; }
 .bh .wb-leg-open:focus-visible { outline: 2px solid var(--tt-cyan); outline-offset: 2px; border-radius: 4px; }
 .bh .wb-leg-open-hint { color: var(--tt-cyan); font-size: 13px; font-weight: 600; white-space: nowrap; }
+
+/* The simple trade chart pop-up (2026-12-08): today's line with the trade's levels, phone first. */
+.wb-tc-backdrop { position: fixed; inset: 0; z-index: 1200; background: rgba(4, 6, 12, 0.72); display: flex; align-items: center; justify-content: center; padding: 12px; }
+.wb-tc { width: min(560px, 100%); max-height: calc(100dvh - 24px); overflow-y: auto; background: #0f1420; border: 1px solid #22304a; border-radius: 16px; padding: 14px 14px 16px; color: #e6edf7; display: flex; flex-direction: column; gap: 8px; }
+.wb-tc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.wb-tc-head h4 { margin: 0; font-size: 17px; font-weight: 700; overflow-wrap: anywhere; }
+.wb-tc-x { all: unset; cursor: pointer; font-size: 26px; line-height: 1; padding: 2px 8px; color: #9aa8c0; }
+.wb-tc-x:focus-visible { outline: 2px solid #22d3ee; border-radius: 6px; }
+.wb-tc-sub { margin: 0; font-size: 13px; color: #9aa8c0; font-variant-numeric: tabular-nums; }
+.wb-tc-chart { margin: 4px 0 0; }
+.wb-tc .wb-tc-plot { position: relative; width: calc(100% - 108px); height: 180px; }
+.wb-tc .wb-tc-plot svg { width: 100%; height: 100%; box-sizing: border-box; }
+.wb-tc-level { stroke-width: 1.5; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; }
+.wb-tc-level.is-entry { stroke: #e8f4ff; }
+.wb-tc-level.is-target { stroke: #3dff8a; }
+.wb-tc-level.is-stop { stroke: #ff5a6a; }
+.wb-tc-level.is-trail { stroke: #ffb020; }
+.wb-tc-labels { position: absolute; left: calc(100% + 6px); top: 0; width: 102px; height: 100%; margin: 0; padding: 0; list-style: none; }
+.wb-tc-labels li { position: absolute; left: 0; transform: translateY(-50%); font-size: 11px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.wb-tc-labels li.is-entry { color: #e8f4ff; }
+.wb-tc-labels li.is-target { color: #3dff8a; }
+.wb-tc-labels li.is-stop { color: #ff8a96; }
+.wb-tc-labels li.is-trail { color: #ffb020; }
+.wb-tc-wait, .wb-tc-note { margin: 0; font-size: 13px; }
+.wb-tc-levels { margin: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; color: #c9d4e6; }
+.wb-tc-actions { display: flex; justify-content: flex-end; }
+.wb-tc-full { all: unset; cursor: pointer; padding: 9px 14px; border-radius: 999px; background: #0e3a44; color: #67e8f9; font-weight: 600; font-size: 14px; }
+.wb-tc-full:focus-visible { outline: 2px solid #22d3ee; outline-offset: 2px; }
+/* 2026-12-08 "Show that also where it hit ?": buys and sells on the trade chart */
+.wb-tc-days { display: flex; flex-wrap: wrap; gap: 6px; }
+.wb-tc-day { all: unset; cursor: pointer; padding: 5px 10px; border-radius: 999px; border: 1px solid #22304a; color: #9aa8c0; font-size: 12px; }
+.wb-tc-day.is-on { background: #16233a; color: #e6edf7; border-color: #3b82f6; }
+.wb-tc-day:focus-visible { outline: 2px solid #22d3ee; outline-offset: 2px; }
+.wb-tc-dots { position: absolute; inset: 0; pointer-events: none; }
+.wb-tc-dot { position: absolute; width: 10px; height: 10px; margin: -6px 0 0 -6px; border-radius: 50%; border: 2px solid #0b0d12; pointer-events: auto; }
+.wb-tc-dot.is-buy { background: #e8f4ff; }
+.wb-tc-dot.is-up { background: #3dff8a; }
+.wb-tc-dot.is-down { background: #ff5a6a; }
+.wb-tc-dot i { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); font-style: normal; font-size: 10px; white-space: nowrap; color: inherit; background: rgba(11, 13, 18, 0.85); padding: 0 3px; border-radius: 3px; font-variant-numeric: tabular-nums; }
+.wb-tc-dot i.is-below { bottom: auto; top: 12px; }
+.wb-tc-dot.is-buy i { color: #e8f4ff; }
+.wb-tc-dot.is-up i { color: #3dff8a; }
+.wb-tc-dot.is-down i { color: #ff8a96; }
+.wb-tc-fills { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.wb-tc-fills li.is-buy { color: #e8f4ff; }
+.wb-tc-fills li.is-up { color: #3dff8a; }
+.wb-tc-fills li.is-down { color: #ff8a96; }
+.wb-tc-fill-when { color: #8a8f9c; }

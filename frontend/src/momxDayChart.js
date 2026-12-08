@@ -27,7 +27,7 @@ function compact(n) {
  * bars: [[epochSec, close], ...]; walls: {calls:[{strike, openInterest}], puts, spot, expectedMove}.
  * Returns null when there are fewer than 2 bars. Coordinates are in a width x height box.
  */
-export function dayChartModel(bars, walls, { width = 360, height = 120, markMs = null } = {}) {
+export function dayChartModel(bars, walls, { width = 360, height = 120, markMs = null, marks = [], points = [] } = {}) {
   const pts = (Array.isArray(bars) ? bars : [])
     .map(([t, c]) => [etMinute(Number(t)), Number(c)])
     .filter(([m, c]) => m >= START_MIN && m < END_MIN && Number.isFinite(c) && c > 0);
@@ -51,6 +51,12 @@ export function dayChartModel(bars, walls, { width = 360, height = 120, markMs =
   const near = (p) => p >= low - 0.5 * span && p <= high + 0.5 * span;
   const ys = [low, high, ...levels.map((l) => l.price).filter(near)];
   if (band) ys.push(...[band.top, band.bottom].filter(near));
+  // A trade's own levels (2026-12-08, the Bot page's simple chart): Entry, target, stops. Always in range, however
+  // far: they are the point of that chart.
+  const tradeMarks = (Array.isArray(marks) ? marks : [])
+    .map((mk) => ({ ...mk, price: Number(mk && mk.price) }))
+    .filter((mk) => Number.isFinite(mk.price) && mk.price > 0);
+  ys.push(...tradeMarks.map((mk) => mk.price));
   const yMin = Math.min(...ys);
   const yMax = Math.max(...ys);
   const pad = (yMax - yMin) * 0.06 || 1;
@@ -72,6 +78,22 @@ export function dayChartModel(bars, walls, { width = 360, height = 120, markMs =
     segments,
     shade: [{ x: 0, w: x(OPEN_MIN) }, { x: x(CLOSE_MIN), w: width - x(CLOSE_MIN) }],
     walls: levels.filter((l) => near(l.price)).map((l) => ({ ...l, y: y(l.price) })),
+    marks: tradeMarks.map((mk) => ({ ...mk, y: y(mk.price) })),
+    // Moments on the drawn day (2026-12-08, the Bot chart's buys and sells): placed on the stock line at that time
+    // (the last 5m close at or before it). Another day's, or outside 04:00-20:00, are left out.
+    points: (() => {
+      const dayOf = (sec) => new Date(sec * 1000).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+      const drawn = dayOf(Number(bars[bars.length - 1][0]));
+      return (Array.isArray(points) ? points : []).flatMap((p) => {
+        const at = Number(p && p.at);
+        if (!Number.isFinite(at) || dayOf(at) !== drawn) return [];
+        const m = etMinute(at);
+        if (m < START_MIN || m >= END_MIN) return [];
+        let close = pts[0][1];
+        for (const [pm, pc] of pts) { if (pm <= m) close = pc; else break; }
+        return [{ ...p, x: x(m), y: y(close), stock: close }];
+      });
+    })(),
     // the nearest wall OFF the chart on each side, labelled at the edge - a thin name's only
     // walls can sit far away (ARQQ 35C at $24.80) and must not silently vanish
     offAbove: levels.filter((l) => !near(l.price) && l.price > high).sort((a, b) => a.price - b.price)[0] || null,

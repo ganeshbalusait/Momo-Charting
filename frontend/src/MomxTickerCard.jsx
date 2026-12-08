@@ -107,7 +107,7 @@ async function fetchChainOnce(symbol) {
  *  of this did - turned a two-second wait into "no option-chain walls for
  *  this one" for ten minutes, on BOIL, which has plenty (2026-09-02).
  */
-function loadChain(symbol) {
+export function loadChain(symbol) {
   const key = String(symbol || "").toUpperCase();
   const hit = wallsCache.get(key);
   if (hit && Date.now() - hit.at < WALLS_TTL_MS) return hit.promise;
@@ -342,7 +342,7 @@ function Cell({ label, cell, format }) {
 const dayBarsCache = new Map();
 
 /** Today's 5m closes for the mini chart, from the scanner worker. null until loaded. */
-function useDayBars(symbol, day = "") {
+export function useDayBars(symbol, day = "") {
   const key = symbol ? symbol + "|" + day : "";
   const [data, setData] = useState(() => dayBarsCache.get(key) || null);
   useEffect(() => {

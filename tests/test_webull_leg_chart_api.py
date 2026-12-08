@@ -73,7 +73,11 @@ def test_open_trade_opens_its_chart_and_a_dragged_stop_and_target_move_the_webul
     [row] = seen["rows"]
     assert row["status"] == "Open" and row["chart"] == seen["link"]
     assert seen["link"] == {"ticker": "NVDA", "side": "CALL", "expiry": "2026-11-20", "strike": 104, "entry": 1.1,
-                            "contracts": 3, "stop": 95.0, "target": None}
+                            "contracts": 3, "stop": 95.0, "target": None,
+                            "ruleTarget": 2.2, "optionStop": view["legs"][0]["levels"]["optionStop"], "trailStop": None}
+    # 2026-12-08 "Show that also where it hit ?": the buy, to the second, for the simple chart's dot.
+    assert [(f["kind"], f["qty"], f["price"], f["label"]) for f in row["fills"]] == [("buy", 3, 1.1, "Bought 3 at $1.10")]
+    assert row["ticker"] == "NVDA" and row["open"] is True
     # The simulation shares the fill and the bid: down, so red.
     assert row["simTone"] == "is-down"
     # The chart card's plan is that contract, fill and stop, Call only, ROI on.
@@ -81,6 +85,8 @@ def test_open_trade_opens_its_chart_and_a_dragged_stop_and_target_move_the_webul
     assert (plan["side"], plan["auto"], plan["expiry"], plan["strike"], plan["entry"], plan["contracts"], plan["stop"]) == (
         "CALL", False, "2026-11-20", 104, 1.1, 3, 95.0)
     assert plan["hidden"] is False and plan["fromTrade"] is True
+    # The robot's own exits go with it, as the Bot page names them: +100% of the fill and the option stop.
+    assert plan["tradeExit"] == {"target": 2.2, "optionStop": view["legs"][0]["levels"]["optionStop"], "trailStop": None}
     # A drag on that chart finds this very order and moves it, in the Ticker trader and in Webull practice.
     assert [b["entryId"] for b in seen["stop"]] == [entry_id] and [b["entryId"] for b in seen["target"]] == [entry_id]
     assert all(code == 200 for code, _ in moves), moves
@@ -92,7 +98,7 @@ def test_open_trade_opens_its_chart_and_a_dragged_stop_and_target_move_the_webul
     assert [o["side"] for o in world.places()] == ["BUY"]
 
 
-def test_a_finished_trade_has_no_chart_link(tmp_path, monkeypatch, world):
+def test_a_finished_trade_has_no_chart_link_but_shows_where_it_bought_and_sold(tmp_path, monkeypatch, world):
     with running_worker(tmp_path, monkeypatch) as worker:
         worker.as_admin(monkeypatch, email=OWNER)
         with running_api(worker_port=worker.port) as api:
@@ -112,3 +118,9 @@ def test_a_finished_trade_has_no_chart_link(tmp_path, monkeypatch, world):
     assert seen["rows"], view
     assert all(r["status"] != "Open" for r in seen["rows"]), seen["rows"]
     assert all(r["chart"] is None for r in seen["rows"])
+    # Its simple chart still opens (2026-12-08 "Show that also where it hit ?"): the buy, and the sell with why it sold.
+    [row] = seen["rows"]
+    assert row["ticker"] == "NVDA" and row["open"] is False
+    fills = [(f["kind"], f["qty"], f["price"], f["why"], f["tone"]) for f in row["fills"]]
+    assert fills == [("buy", 3, 1.1, "", "buy"), ("sell", 3, 1.0, "You pressed Stop", "down")], row["fills"]
+    assert row["fills"][0]["at"] <= row["fills"][1]["at"]

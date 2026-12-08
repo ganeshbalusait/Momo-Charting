@@ -12,12 +12,16 @@ const MSFT = {
   entryId: "e-msft", account: "margin", name: "Margin", ticker: "MSFT", side: "CALL", strike: 487.5, expiry: "2026-12-09",
   status: "open", paid: 1.08, filled: 1, held: 1, sold: 0, qty: 1, stopStock: 466.03, targetStock: null, stopLossPct: 50,
   pl: null, sim: { status: "open", qty: 1, entry: 1.08, pl: 25 },
+  levels: { target: 2.16, optionStop: 0.54, stopPct: 50, stopStock: 466.03, trailStop: null, targetHit: false, stopHit: null },
 };
 
 test("an open trade links to its chart with its own contract, fill, contracts and stop", () => {
   assert.deepEqual(legChartLink(MSFT), {
     ticker: "MSFT", side: "CALL", expiry: "2026-12-09", strike: 487.5, entry: 1.08, contracts: 1, stop: 466.03, target: null,
+    ruleTarget: 2.16, optionStop: 0.54, trailStop: null,
   });
+  assert.equal(legChartLink({ ...MSFT, levels: { ...MSFT.levels, trailStop: 1.3 } }).trailStop, 1.3);
+  assert.deepEqual([legChartLink({ ...MSFT, levels: null }).ruleTarget, legChartLink({ ...MSFT, levels: null }).optionStop], [null, null]);
   assert.equal(legChartLink({ ...MSFT, targetStock: 480 }).target, 480);
   assert.equal(legChartLink({ ...MSFT, side: "P" }).side, "PUT");
   assert.equal(legChartLink({ ...MSFT, expiry: "20261209" }).expiry, "2026-12-09", "Webull's 8-digit date too");
@@ -39,8 +43,9 @@ test("the chart's plan becomes that trade; Auto off, ROI on, marked as from the 
   const plan = legChartPlan(undefined, link);
   assert.deepEqual(plan, {
     side: "CALL", auto: false, both: false, expiry: "2026-12-09", strike: 487.5, contracts: 1, hidden: false, fromTrade: true,
-    entry: 1.08, stop: 466.03, target: 480, targetKey: "target",
+    entry: 1.08, stop: 466.03, target: 480, targetKey: "target", tradeExit: { target: 2.16, optionStop: 0.54, trailStop: null },
   });
+  assert.equal("tradeExit" in legChartPlan({ tradeExit: { target: 1 } }, { ...link, ruleTarget: null, optionStop: null }), false);
 });
 
 test("the same contract keeps the card's own fill point and choices; another contract is replaced", () => {
