@@ -14,20 +14,18 @@ import { boardReads, boardReady, liveHeaderKeys } from "./scanner-board-fixtures
 const VIEW = "MomX Scanner";
 const MAIN = "table.momx-table:not(.momx-history-table):not(.momx-other-side-table)";
 
-function etDay() {
-  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(new Date()).map((x) => [x.type, x.value]));
-  return `${p.year}-${p.month}-${p.day}`;
-}
+// The star and the count show 09:00-16:00 ET only, so every page here reads a
+// fixed clock: Tue 2026-12-08 10:00 ET (15:00 UTC), unless a test says otherwise.
+const AT_10 = Date.UTC(2026, 11, 8, 15, 0, 0);
+const AT_0850 = Date.UTC(2026, 11, 8, 13, 50, 0);
 
-// Today's count, as the page saved it earlier in the session: NVDA came into
-// the Mag7 bull top 2 twice and is out now.
+// Today's count, as the page saved it a moment ago: NVDA came into the Mag7
+// bull top 2 twice and has been in since 09:58 (2 minutes before the clock).
 function seededTracker() {
-  const now = Date.now();
+  const now = AT_10;
   return JSON.stringify({
-    day: etDay(),
-    boards: { "Mag7|bull": { lastMs: now - 5_000, syms: { NVDA: { entries: 2, heldMs: 90_000, inSince: null } } } },
+    day: "2026-12-08",
+    boards: { "Mag7|bull": { lastMs: now - 5_000, syms: { NVDA: { entries: 2, heldMs: 90_000, inSince: now - 120_000 } } } },
   });
 }
 
@@ -42,7 +40,7 @@ async function starred(page) {
 }
 
 e2eTest("Mag7: the top 2 by H/L get the star, Top 2 sits after Symbol and shows today's count", async () => {
-  await withApp({ view: VIEW, storage: storage("Mag7", { "momx.topRank.v1": seededTracker() }), fakeReads: boardReads() }, async (app) => {
+  await withApp({ view: VIEW, clockAt: AT_10, storage: storage("Mag7", { "momx.topRank.v1": seededTracker() }), fakeReads: boardReads() }, async (app) => {
     await boardReady(app.page);
     await app.page.locator(`${MAIN} [data-testid='momx-top-star']`).first().waitFor({ timeout: 15_000 });
     assert.deepEqual(await starred(app.page), ["AAPL", "NVDA"]);
@@ -50,15 +48,37 @@ e2eTest("Mag7: the top 2 by H/L get the star, Top 2 sits after Symbol and shows 
     assert.equal(keys[keys.indexOf("symbol") + 1], "topRank", keys.join(","));
     assert.equal((await app.page.locator(`${MAIN} thead th[data-col='topRank']`).innerText()).trim(), "Top 2");
     const nvda = app.page.locator(`${MAIN} tbody tr.momx-row`, { has: app.page.locator("[data-testid='momx-symbol-link']", { hasText: /^NVDA$/ }) });
-    assert.equal((await nvda.locator("[data-testid='momx-toprank-cell']").innerText()).trim(), "2×");
-    assert.match(await nvda.locator("[data-testid='momx-toprank-cell']").getAttribute("title"), /2 times today/);
+    assert.equal((await nvda.locator("[data-testid='momx-toprank-cell']").innerText()).trim(), "2× 2m00s");
+    assert.match(await nvda.locator("[data-testid='momx-toprank-cell']").getAttribute("title"), /2 times today, holding 2m00s/);
     assert.equal(app.writes.length, 0, "a label only: nothing is sent to the server");
     assert.deepEqual(app.pageErrors, []);
   });
 });
 
+// His ask 2026-12-08: "start at 9 ... when market open 9:30 if I see same
+// ticker I can trade". At 09:10 ET (premarket) the count already runs.
+e2eTest("no star at 08:50 ET; at 09:10 ET premarket the star shows and Top 2 already counts", async () => {
+  await withApp({ view: VIEW, clockAt: AT_0850, storage: storage("Mag7"), fakeReads: boardReads() }, async (app) => {
+    await boardReady(app.page);
+    await app.page.locator(`${MAIN} thead th[data-col='topRank']`).waitFor({ timeout: 15_000 });
+    await app.page.waitForTimeout(1500);
+    assert.equal(await app.page.locator(`${MAIN} [data-testid='momx-top-star']`).count(), 0, "08:50: no star yet");
+    assert.deepEqual(await app.page.locator(`${MAIN} [data-testid='momx-toprank-cell']`).allInnerTexts().then((t) => t.filter((x) => x.trim())), []);
+    // Tue 2026-12-08 09:10 ET = 14:10 UTC. Real timers keep running.
+    await app.page.clock.setFixedTime(new Date(Date.UTC(2026, 11, 8, 14, 10, 0)));
+    await app.page.locator(`${MAIN} [data-testid='momx-top-star']`).first().waitFor({ timeout: 30_000 });
+    assert.deepEqual(await starred(app.page), ["AAPL", "NVDA"]);
+    const nvda = app.page.locator(`${MAIN} tbody tr.momx-row`, { has: app.page.locator("[data-testid='momx-symbol-link']", { hasText: /^NVDA$/ }) });
+    const cell = nvda.locator("[data-testid='momx-toprank-cell']");
+    await app.page.waitForFunction((el) => /^1×/.test(el.textContent.trim()), await cell.elementHandle(), { timeout: 30_000 });
+    assert.match(await cell.getAttribute("title"), /in the top 2 now/);
+    assert.equal(app.writes.length, 0);
+    assert.deepEqual(app.pageErrors, []);
+  });
+});
+
 e2eTest("Mag7 BEAR stars the lowest H/L among the scan matches; unticked, the whole list", async () => {
-  await withApp({ view: VIEW, storage: storage("Mag7", { "momx.scanner.direction": "bear" }), fakeReads: boardReads() }, async (app) => {
+  await withApp({ view: VIEW, clockAt: AT_10, storage: storage("Mag7", { "momx.scanner.direction": "bear" }), fakeReads: boardReads() }, async (app) => {
     await boardReady(app.page);
     await app.page.locator(`${MAIN} [data-testid='momx-top-star']`).first().waitFor({ timeout: 15_000 });
     // Scan matches only (ticked by default): only SPY passes the bear scan.
@@ -72,14 +92,14 @@ e2eTest("Mag7 BEAR stars the lowest H/L among the scan matches; unticked, the wh
 });
 
 e2eTest("Watchlist reads Top 5; a list without a top has no star and no column", async () => {
-  await withApp({ view: VIEW, storage: storage("Watchlist"), fakeReads: boardReads() }, async (app) => {
+  await withApp({ view: VIEW, clockAt: AT_10, storage: storage("Watchlist"), fakeReads: boardReads() }, async (app) => {
     await boardReady(app.page);
     await app.page.locator(`${MAIN} thead th[data-col='topRank']`).waitFor({ timeout: 15_000 });
     assert.equal((await app.page.locator(`${MAIN} thead th[data-col='topRank']`).innerText()).trim(), "Top 5");
     assert.deepEqual(await starred(app.page), ["AAPL", "NVDA"], "every ranked row of a 3-ticker list is in a top 5");
     assert.deepEqual(app.pageErrors, []);
   });
-  await withApp({ view: VIEW, storage: storage("Swing"), fakeReads: boardReads() }, async (app) => {
+  await withApp({ view: VIEW, clockAt: AT_10, storage: storage("Swing"), fakeReads: boardReads() }, async (app) => {
     await boardReady(app.page);
     assert.equal(await app.page.locator(`${MAIN} thead th[data-col='topRank']`).count(), 0);
     assert.equal(await app.page.locator(`${MAIN} [data-testid='momx-top-star']`).count(), 0);
@@ -88,7 +108,7 @@ e2eTest("Watchlist reads Top 5; a list without a top has no star and no column",
 });
 
 e2eTest("on a phone the star and the Top 2 column are on screen next to the ticker", async () => {
-  await withApp({ view: VIEW, viewport: PHONE, storage: storage("Mag7"), fakeReads: boardReads() }, async (app) => {
+  await withApp({ view: VIEW, clockAt: AT_10, viewport: PHONE, storage: storage("Mag7"), fakeReads: boardReads() }, async (app) => {
     await boardReady(app.page);
     const star = app.page.locator(`${MAIN} [data-testid='momx-top-star']`).first();
     await star.waitFor({ timeout: 15_000 });
@@ -104,7 +124,7 @@ e2eTest("on a phone the star and the Top 2 column are on screen next to the tick
 });
 
 e2eTest("phone cards show the star too", async () => {
-  await withApp({ view: VIEW, viewport: PHONE, storage: storage("Mag7", { "momx.scanner.phoneView": "cards" }), fakeReads: boardReads() }, async (app) => {
+  await withApp({ view: VIEW, clockAt: AT_10, viewport: PHONE, storage: storage("Mag7", { "momx.scanner.phoneView": "cards" }), fakeReads: boardReads() }, async (app) => {
     await boardReady(app.page);
     const cards = app.page.locator("[data-testid='momx-phone-board'] [data-testid='momx-phone-card']");
     await cards.first().waitFor({ timeout: 15_000 });

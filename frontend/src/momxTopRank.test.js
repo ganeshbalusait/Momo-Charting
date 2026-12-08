@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  TOP_GAP_MS, emptyTracker, etDayKey, formatHold, inRegularSession, readTopTracker,
+  TOP_GAP_MS, emptyTracker, etDayKey, formatHold, inCountWindow, readTopTracker, topRankStarSet,
   topRankCell, topRankSize, topRankSymbols, updateTopTracker, writeTopTracker,
 } from "./momxTopRank.js";
 
@@ -92,11 +92,23 @@ test("bull and bear boards count apart", () => {
 test("session and ET day boundaries", () => {
   assert.equal(etDayKey(T10), "2026-12-08");
   assert.equal(etDayKey(Date.UTC(2026, 11, 9, 4, 30)), "2026-12-08", "23:30 ET is still the 8th");
-  assert.equal(inRegularSession(T10), true);
-  assert.equal(inRegularSession(Date.UTC(2026, 11, 8, 14, 29)), false, "09:29 ET");
-  assert.equal(inRegularSession(Date.UTC(2026, 11, 8, 14, 30)), true, "09:30 ET");
-  assert.equal(inRegularSession(Date.UTC(2026, 11, 8, 21, 0)), false, "16:00 ET");
-  assert.equal(inRegularSession(Date.UTC(2026, 11, 12, 15, 0)), false, "Saturday");
+  assert.equal(inCountWindow(T10), true);
+  assert.equal(inCountWindow(Date.UTC(2026, 11, 8, 13, 59)), false, "08:59 ET");
+  assert.equal(inCountWindow(Date.UTC(2026, 11, 8, 14, 0)), true, "09:00 ET premarket counts");
+  assert.equal(inCountWindow(Date.UTC(2026, 11, 8, 14, 29)), true, "09:29 ET");
+  assert.equal(inCountWindow(Date.UTC(2026, 11, 8, 21, 0)), false, "16:00 ET");
+  assert.equal(inCountWindow(Date.UTC(2026, 11, 12, 15, 0)), false, "Saturday");
+});
+
+test("the star shows 09:00-16:00 ET only", () => {
+  const at = (h, m) => Date.UTC(2026, 11, 8, h + 5, m);
+  assert.deepEqual([...topRankStarSet(["NVDA", "AVGO"], at(8, 59))], [], "08:59 premarket: no star");
+  assert.deepEqual([...topRankStarSet(["NVDA", "AVGO"], at(9, 0))], ["NVDA", "AVGO"]);
+  assert.deepEqual([...topRankStarSet(["NVDA"], at(15, 59))], ["NVDA"]);
+  assert.deepEqual([...topRankStarSet(["NVDA"], at(16, 0))], [], "after the close: no star");
+  assert.deepEqual([...topRankStarSet(["NVDA"], Date.UTC(2026, 11, 12, 15, 0))], [], "Saturday");
+  assert.deepEqual([...topRankStarSet(null, at(10, 0))], []);
+  assert.deepEqual([...topRankStarSet(["NVDA"], NaN)], []);
 });
 
 test("hold text", () => {

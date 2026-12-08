@@ -157,7 +157,7 @@ after(async () => {
  * touch       a touch screen; on by default for PHONE
  */
 export async function openApp({
-  view, viewport = DESKTOP, storage = {}, fakeWrites = {}, allowWrites = [], fakeReads = {}, path = "/", touch,
+  view, viewport = DESKTOP, storage = {}, fakeWrites = {}, allowWrites = [], fakeReads = {}, path = "/", touch, clockAt = null,
 } = {}) {
   const browser = await sharedBrowser();
   const seeded = {
@@ -223,6 +223,9 @@ export async function openApp({
   // alone is ~7 MB transformed), and while the watchdog's `vite build --watch` rebuild runs (225 s measured) a
   // fresh browser's first load took over 60 s once, failing the Sector panel spec before it began. Assertions
   // about the app are unchanged; each spec still has its own 180 s limit.
+  // clockAt (2026-12-08): the page's Date reads this time from the first script on; real timers still
+  // run. For screens that only show something in a time window (the scanner star, 09:00-16:00 ET).
+  if (clockAt !== null) await page.clock.setFixedTime(new Date(clockAt));
   await page.goto(new URL(path, BASE_URL).href, { waitUntil: "domcontentloaded", timeout: 120_000 });
   return {
     context, page, writes, reads, pageErrors, consoleErrors,

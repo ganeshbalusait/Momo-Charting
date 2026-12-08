@@ -6,10 +6,13 @@
 // to the name, and the "Top N" column says how many times today the ticker came
 // into the top N and how long it has held there this time.
 //
+// The star and the count both run 09:00-16:00 ET only.
+//
 // LABEL ONLY. Nothing is hidden, blocked or re-sorted. Not a tested buy signal.
 //
-// Counted in this browser while the board is open, during the regular session
-// (09:30-16:00 ET). A gap longer than TOP_GAP_MS (app closed, laptop asleep)
+// Counted in this browser while the board is open, 09:00-16:00 ET: from half an
+// hour before the open (his ask 2026-12-08: "start at 9 ... when market open
+// 9:30 if I see same ticker I can trade"), through the close. A gap longer than TOP_GAP_MS (app closed, laptop asleep)
 // ends every hold at the last time the board was seen, so a closed app never
 // reads as a 3-hour hold.
 
@@ -65,11 +68,18 @@ export function etDayKey(ms) {
   return p.year + "-" + String(p.month).padStart(2, "0") + "-" + String(p.day).padStart(2, "0");
 }
 
-/** Regular session, weekdays 09:30-16:00 ET. */
-export function inRegularSession(ms) {
+/** Counting window, weekdays 09:00-16:00 ET (premarket 9:00-9:30 included). */
+export const TOP_COUNT_START_MIN = 9 * 60;
+export function inCountWindow(ms) {
   const p = etParts(ms);
   const minute = p.hour * 60 + p.minute;
-  return isTradingDay(p.weekday) && minute >= 9 * 60 + 30 && minute < 16 * 60;
+  return isTradingDay(p.weekday) && minute >= TOP_COUNT_START_MIN && minute < 16 * 60;
+}
+
+/** The starred symbols: the current top N, but only inside the counting window
+ * (his ask 2026-12-08 "Even star also": no star before 9:00 or after 16:00 ET). */
+export function topRankStarSet(top, nowMs) {
+  return new Set(Array.isArray(top) && Number.isFinite(nowMs) && inCountWindow(nowMs) ? top : []);
 }
 
 export function emptyTracker(day) {
@@ -131,7 +141,7 @@ export function topRankCell(state, key, symbol, { n, star, nowMs }) {
   const text = entries === 0 ? "" : entries + "×" + (holding ? " " + formatHold(hold) : "");
   const title = "Top " + n + " by H/L: "
     + (star ? "in the top " + n + " now. " : "")
-    + (entries === 0 ? "not in the top " + n + " yet today (09:30-16:00 ET)."
+    + (entries === 0 ? "not in the top " + n + " yet today (counted 09:00-16:00 ET)."
       : "came into the top " + n + " " + entries + (entries === 1 ? " time" : " times") + " today"
         + (holding ? ", holding " + formatHold(hold) + " now." : ", out now."))
     + " Counted while this board is open. A label only, not a tested buy signal.";

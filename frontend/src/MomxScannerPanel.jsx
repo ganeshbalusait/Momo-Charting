@@ -38,7 +38,7 @@ import {
 } from "lucide-react";
 
 import { etParts, isTradingDay } from "./marketSession.js";
-import { etDayKey, inRegularSession, readTopTracker, topRankCell, topRankSize, topRankSymbols, updateTopTracker, withTopRankColumn, writeTopTracker } from "./momxTopRank.js";
+import { etDayKey, inCountWindow, readTopTracker, topRankCell, topRankSize, topRankStarSet, topRankSymbols, updateTopTracker, withTopRankColumn, writeTopTracker } from "./momxTopRank.js";
 import { tapeAsOfNote } from "./tapeAsOfNote.js";
 import { scannerFreshness, scannerRowFreshness, setupSourceTime } from "./scannerFreshness.js";
 import { MOMX_LIVE_RVOL_ENDPOINT, MOMX_LIVE_RVOL_MAX_AGE_MS, MOMX_LIVE_RVOL_MS, MOMX_LIVE_RVOL_TIMEOUT_MS, liveRvolCell, reuseLiveCells } from "./momxLiveRvol.js";
@@ -6542,8 +6542,8 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
       let tracker = readTopTracker(storage, day);
       // Only a live board in the session moves the count; outside the session
       // every hold is closed. A cached board leaves the count alone.
-      if (topRankLive || !inRegularSession(now)) {
-        tracker = updateTopTracker(tracker, { key: topRankKey, day, top: inRegularSession(now) ? top : [], nowMs: now });
+      if (topRankLive || !inCountWindow(now)) {
+        tracker = updateTopTracker(tracker, { key: topRankKey, day, top: inCountWindow(now) ? top : [], nowMs: now });
         writeTopTracker(storage, tracker);
       }
       setTopRankState({ tracker, nowMs: now });
@@ -6552,7 +6552,9 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
     const id = window.setInterval(step, 10_000);
     return () => window.clearInterval(id);
   }, [topRankN, topRankKey, topRankSig, topRankLive]);
-  const topRankStars = useMemo(() => new Set(topRankSymbolList), [topRankSig]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The star shows 09:00-16:00 ET only, like the count; the 10 s step re-checks the clock.
+  const topRankOpen = Boolean(topRankState && inCountWindow(topRankState.nowMs));
+  const topRankStars = useMemo(() => topRankStarSet(topRankSymbolList, topRankOpen ? topRankState.nowMs : NaN), [topRankSig, topRankOpen]); // eslint-disable-line react-hooks/exhaustive-deps
   const topRankFor = (symbol) => (topRankN && symbol
     ? topRankCell(topRankState && topRankState.tracker, topRankKey, symbol, { n: topRankN, star: topRankStars.has(symbol), nowMs: topRankState ? topRankState.nowMs : Date.now() })
     : null);
