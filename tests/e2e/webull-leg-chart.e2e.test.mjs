@@ -83,7 +83,10 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       const roi = page.locator(cardSelector("NVDA")).first().locator("button.oi-finder-chart-roi");
       await roi.waitFor({ timeout: 30_000 });
       assert.equal(await roi.getAttribute("aria-pressed"), "true");
-      assert.equal(app.writes.filter((w) => !/chart-indicator-profiles/.test(w.path)).length, 0, "nothing sent: no order, no move");
+      // Opening the chart sends its usual background posts (news refresh, load timing). None may reach the trading
+      // routes: no order, no stop, no move of a stop or target until he drags one.
+      const trading = app.writes.filter((w) => /\/ticker-trader\//.test(w.path));
+      assert.deepEqual(trading, [], "nothing sent to the trading routes");
       assert.deepEqual(app.pageErrors, []);
     });
   });
