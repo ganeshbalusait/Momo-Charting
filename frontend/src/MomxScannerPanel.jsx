@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 
 import { etParts, isTradingDay } from "./marketSession.js";
+import { etDayKey, inRegularSession, readTopTracker, topRankCell, topRankSize, topRankSymbols, updateTopTracker, withTopRankColumn, writeTopTracker } from "./momxTopRank.js";
 import { tapeAsOfNote } from "./tapeAsOfNote.js";
 import { scannerFreshness, scannerRowFreshness, setupSourceTime } from "./scannerFreshness.js";
 import { MOMX_LIVE_RVOL_ENDPOINT, MOMX_LIVE_RVOL_MAX_AGE_MS, MOMX_LIVE_RVOL_MS, MOMX_LIVE_RVOL_TIMEOUT_MS, liveRvolCell, reuseLiveCells } from "./momxLiveRvol.js";
@@ -2732,7 +2733,7 @@ function spreadTd(column, entry, className, symbol) {
   );
 }
 
-const MomxRow = memo(function MomxRow({ row, isNew, showNewTag, sinceLabel, liveLast, onNewsToggle, onOpenCard, onOpenGrade, columns, newsTime, starred, earnings, bolt, sourceWarning, liveRvol, spread }) {
+const MomxRow = memo(function MomxRow({ row, isNew, showNewTag, sinceLabel, liveLast, onNewsToggle, onOpenCard, onOpenGrade, columns, newsTime, starred, earnings, bolt, sourceWarning, liveRvol, spread, topStar = false, topText = "", topTitle = "" }) {
   const passed = Boolean(row && row.scanPass);
   // Use the same session change as the scanner, filters and sorting. A live
   // after-hours last is not the regular-session close used by this percentage;
@@ -2844,6 +2845,16 @@ const MomxRow = memo(function MomxRow({ row, isNew, showNewTag, sinceLabel, live
           );
         }
 
+        if (column.kind === "topRank") {
+          // Top 2 (Mag7) / Top 5 (Watchlist): times into the top today and the
+          // current hold (momxTopRank.js). A label only.
+          return (
+            <td key={column.key} data-col={column.key} className={"momx-cell momx-col-toprank" + (topStar ? " is-top" : "")} title={topTitle || undefined} data-testid="momx-toprank-cell">
+              {topText || ""}
+            </td>
+          );
+        }
+
         if (column.kind === "symbol") {
           // Cyan up, magenta down - the app-wide candle palette, so a symbol
           // reads the same way here as it does on a chart.
@@ -2919,6 +2930,9 @@ const MomxRow = memo(function MomxRow({ row, isNew, showNewTag, sinceLabel, live
                 >
                   🔥
                 </span>
+              ) : null}
+              {topStar ? (
+                <span className="momx-top-star" data-testid="momx-top-star" title={topTitle || undefined} aria-label="In the top of this board now">★</span>
               ) : null}
               <MomxSymbolLink className={"momx-symbol" + tone + (alertFresh ? " is-alert-fresh" : "")} symbol={(row && row.symbol) || ""} />
               {showNewTag ? (
@@ -3167,7 +3181,7 @@ function MomxPhoneHead() {
   );
 }
 
-const MomxPhoneCard = memo(function MomxPhoneCard({ row, nowMs, bolt, isNew, showNewTag, onOpenCard, onNewsToggle }) {
+const MomxPhoneCard = memo(function MomxPhoneCard({ row, nowMs, bolt, isNew, showNewTag, onOpenCard, onNewsToggle, topStar = false }) {
   const summary = phoneRowSummary(row, nowMs);
   if (!summary) return null;
   const fires = firesOf(row);
@@ -3222,6 +3236,7 @@ const MomxPhoneCard = memo(function MomxPhoneCard({ row, nowMs, bolt, isNew, sho
         <span className="momx-phone-industry" style={{ "--momx-pill": summary.industryColor || undefined }} title={summary.industry}>
           {summary.industry}
         </span>
+        {topStar ? <span className="momx-top-star" data-testid="momx-top-star" aria-label="In the top of this board now">★</span> : null}
         <MomxSymbolLink className={"momx-symbol momx-phone-symbol is-" + (summary.tone || "flat")} symbol={summary.symbol} />
         <span className="momx-phone-hl">{hlBlock(row && row.highLow)}</span>
         {summary.skittles.map((cell) => (
@@ -3240,7 +3255,7 @@ const MomxPhoneCard = memo(function MomxPhoneCard({ row, nowMs, bolt, isNew, sho
   );
 });
 
-function MomxPhoneBoard({ rows, nowMs, emptyMessage, bolts, freshSet, newTags, onOpenCard, onNewsToggle, testId = "momx-phone-board" }) {
+function MomxPhoneBoard({ rows, nowMs, emptyMessage, bolts, freshSet, newTags, onOpenCard, onNewsToggle, testId = "momx-phone-board", topStars = null }) {
   // The clock to the minute: every card is memoised, and a clock that changes
   // on every 15 s poll re-drew all 370 Watchlist cards each time.
   const minuteMs = Math.floor(Number(nowMs) / 60_000) * 60_000;
@@ -3259,6 +3274,7 @@ function MomxPhoneBoard({ rows, nowMs, emptyMessage, bolts, freshSet, newTags, o
           showNewTag={Boolean(newTags && newTags.has(row && row.symbol))}
           onOpenCard={onOpenCard}
           onNewsToggle={onNewsToggle}
+          topStar={Boolean(topStars && topStars.has(row && row.symbol))}
         />
       ))}
     </div>
@@ -4809,7 +4825,12 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
   // the memo'd rows get ONE `columns` reference until the layout or the Time
   // switch changes (never a fresh array per poll).
   const liveColumnSource = showTimeColumn || newsOnly ? MOMX_LIVE_COLUMNS : MOMX_COLUMNS;
-  const liveColumnList = useMemo(() => applyLayout(liveColumnSource, columnLayout), [liveColumnSource, columnLayout]);
+  // Top 2 (Mag7) / Top 5 (Watchlist) column right after Symbol (momxTopRank.js).
+  const topRankN = newsOnly ? 0 : topRankSize(activeList);
+  const liveColumnList = useMemo(
+    () => applyLayout(withTopRankColumn(liveColumnSource, topRankN), columnLayout),
+    [liveColumnSource, columnLayout, topRankN],
+  );
   // Frozen Symbol | Setup | Time block (usePinnedColumns): offsets are CSS
   // variables on the table, so the memo'd rows never re-render for them.
   const livePin = usePinnedColumns(liveColumnList);
@@ -6491,6 +6512,51 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
     newsOnly, filtersActive, filters, earningsMap, spreadMap, liveQuotesBySymbol, bear,
   ]);
 
+  // ---- Top 2 / Top 5 star + count (his ask 2026-12-08) --------------------
+  // Ranked on the board's DEFAULT order (H/L, bull high first, bear low first)
+  // over the rows "Scan matches only" leaves (the matches when ticked, the
+  // whole list when not), whatever column he sorted or industry he picked.
+  // Counted only from a live board (never an old cached copy) in the session.
+  // Its own count with "Scan matches only" off, so a tick of the box never reads as entries.
+  const topRankKey = (activeList || "") + "|" + direction + (matchesOnly ? "" : "|all");
+  const topRankSymbolList = useMemo(() => {
+    if (!topRankN || scanRows.length === 0) return [];
+    const now = Date.now();
+    const et = etParts(now);
+    const etMinute = et.hour * 60 + et.minute;
+    const pctSessionOk = isTradingDay(et.weekday) && etMinute >= 4 * 60 && etMinute < 16 * 60;
+    const project = liveHlRowsRef.current;
+    return topRankSymbols(scanRows.map((row) => project(row, liveQuotesBySymbol[row?.symbol], now, pctSessionOk)), { bear, n: topRankN });
+  }, [scanRows, liveQuotesBySymbol, topRankN, bear]);
+  const topRankSig = topRankSymbolList.join(",");
+  const topRankLive = Boolean(liveBoard && Array.isArray(liveBoard.rows) && liveBoard.rows.length > 0);
+  const [topRankState, setTopRankState] = useState(null);
+  useEffect(() => {
+    if (!topRankN) return undefined;
+    const top = topRankSig ? topRankSig.split(",") : [];
+    const step = () => {
+      const now = Date.now();
+      const day = etDayKey(now);
+      let storage = null;
+      try { storage = window.localStorage; } catch { storage = null; }
+      let tracker = readTopTracker(storage, day);
+      // Only a live board in the session moves the count; outside the session
+      // every hold is closed. A cached board leaves the count alone.
+      if (topRankLive || !inRegularSession(now)) {
+        tracker = updateTopTracker(tracker, { key: topRankKey, day, top: inRegularSession(now) ? top : [], nowMs: now });
+        writeTopTracker(storage, tracker);
+      }
+      setTopRankState({ tracker, nowMs: now });
+    };
+    step();
+    const id = window.setInterval(step, 10_000);
+    return () => window.clearInterval(id);
+  }, [topRankN, topRankKey, topRankSig, topRankLive]);
+  const topRankStars = useMemo(() => new Set(topRankSymbolList), [topRankSig]); // eslint-disable-line react-hooks/exhaustive-deps
+  const topRankFor = (symbol) => (topRankN && symbol
+    ? topRankCell(topRankState && topRankState.tracker, topRankKey, symbol, { n: topRankN, star: topRankStars.has(symbol), nowMs: topRankState ? topRankState.nowMs : Date.now() })
+    : null);
+
   // Lease the actual top rows the trader sees after H/L sorting/filtering,
   // including rest rows. The backend's original %Chg-ranked first 50 are a
   // different set and could leave an on-screen H/L leader without live quotes.
@@ -7963,6 +8029,7 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
           }).map((row) => row.symbol))}
           onOpenCard={onOpenCard}
           onNewsToggle={onNewsToggle}
+          topStars={topRankN ? topRankStars : null}
         />
       ) : (
       <div className="momx-table-scroll">
@@ -8066,6 +8133,7 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
                 // the NEW tag falls back to the event feed, exactly as before
                 // this stamp existed.
                 const matched = matchedSinceLabel(row && row.matchedSince, rowClockMs);
+                const topCell = topRankFor(row && row.symbol);
                 return (
                   <MomxRow
                     sourceWarning={scannerRowFreshness(row, rowClockMs)?.timeText || ""}
@@ -8089,6 +8157,9 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
                     earnings={earningsMap.get(row && row.symbol) || null}
                     bolt={bear || scannerRowFreshness(row, rowClockMs) ? null : liveBolts[row && row.symbol] || null}
                     liveRvol={(liveRvol && liveRvol.cells[row && row.symbol]) || null}
+                    topStar={Boolean(topCell && topCell.star)}
+                    topText={topCell ? topCell.text : ""}
+                    topTitle={topCell ? topCell.title : ""}
                   />
                 );
               })

@@ -20767,6 +20767,24 @@ body:has(.oi-chart-scrollbar) .auto-alert-toast { bottom: 40px; }
 }
 
 /* The Skittles star, in the symbol cell beside the lightning bolt. */
+/* Top 2 (Mag7) / Top 5 (Watchlist) star + count (momxTopRank.js, 2026-12-08). */
+.momx-scanner-panel .momx-top-star {
+  display: inline-block;
+  margin-right: 3px;
+  color: #facc15;
+  font-size: 12px;
+  line-height: 1;
+}
+.momx-scanner-panel .momx-col-toprank {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--momx-dim, #8b93a7);
+  min-width: 64px;
+}
+.momx-scanner-panel .momx-col-toprank.is-top {
+  color: #facc15;
+  font-weight: 600;
+}
 .momx-scanner-panel .momx-star {
   display: inline-flex;
   align-items: center;

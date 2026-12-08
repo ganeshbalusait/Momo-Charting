@@ -723,6 +723,18 @@
   color: #14101f;
 }
 
+:root:not([data-theme="light"])[data-agx-skin~="scanner"] .momx-scanner-panel .momx-top-star {
+  color: #facc15;
+}
+
+:root:not([data-theme="light"])[data-agx-skin~="scanner"] .momx-scanner-panel .momx-col-toprank {
+  color: var(--momx-dim, #a1a1a6);
+}
+
+:root:not([data-theme="light"])[data-agx-skin~="scanner"] .momx-scanner-panel .momx-col-toprank.is-top {
+  color: #facc15;
+}
+
 :root:not([data-theme="light"])[data-agx-skin~="scanner"] .momx-scanner-panel .momx-star {
   color: #22d3ee;
 }
