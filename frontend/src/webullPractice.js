@@ -281,6 +281,8 @@ export function legRows(view) {
     tone: tone(leg.pl),
     status: legStatus(leg),
     sim: simText(leg.sim),
+    simTone: tone(leg.sim?.pl),   // 2026-12-08 his "Positive trade make color green and red for loss"
+    chart: legChartLink(leg),
     waiting: leg.waiting === true ? "Waiting for a fresh bid" : "",
     note: refusalNote(leg),
     error: ACTIVE.has(leg.status) && typeof leg.error === "string" && leg.error.trim() ? `Could not reach Webull just now (${leg.error.trim()}). The app tries again.` : "",
@@ -293,6 +295,49 @@ export function legRows(view) {
     outcomeKey: String(leg.outcome?.key || ""),
     outcomeDetail: String(leg.outcome?.detail || ""),
   }));
+}
+
+// 2026-12-08 (his "When I click the open position take me to the chart ... with trade took entry/target/stop loss.
+// I can move SL or target"): an open leg opens Charts & OI on its ticker with the chart's trade card set to that very
+// contract, his fill, his contracts, his stock stop and his target. Dragging Stop or Target there already moves the
+// running Webull trade (move-stop / move-target by entryId), so this only has to get him there.
+const isoDay = (value) => {
+  const digits = String(value || "").replace(/\D/g, "");
+  return /^\d{8}$/.test(digits) ? `${digits.slice(0, 4)}-${digits.slice(4, 6)}-${digits.slice(6, 8)}` : "";
+};
+
+/** {ticker, side, expiry, strike, entry, contracts, stop, target} for a live leg; null when it is finished or a
+ *  detail is missing (nothing to show on the chart). */
+export function legChartLink(leg) {
+  if (!leg || !ACTIVE.has(leg.status)) return null;
+  const ticker = String(leg.ticker || "").trim().toUpperCase();
+  const expiry = isoDay(leg.expiry);
+  const strike = num(leg.strike);
+  if (!/^[A-Z][A-Z0-9.\-]{0,11}$/.test(ticker) || !expiry || !(strike > 0)) return null;
+  const paid = num(leg.paid), held = num(leg.held), qty = num(leg.qty), stop = num(leg.stopStock), target = num(leg.targetStock);
+  return {
+    ticker, side: String(leg.side || "").toUpperCase().startsWith("P") ? "PUT" : "CALL", expiry, strike,
+    entry: paid > 0 ? paid : null,
+    contracts: held > 0 ? held : qty > 0 ? qty : 1,
+    stop: stop > 0 ? stop : null,
+    target: target > 0 ? target : null,
+  };
+}
+
+/** The chart trade card's saved plan for that leg, merged into `plan` (the ticker's saved plan or undefined).
+ *  The same contract already on the card keeps its own fill point (entrySpot) and drawing choices; another
+ *  contract (or none) is replaced. Side is fixed (Auto off) so the card never flips to the other side. */
+export function legChartPlan(plan, link) {
+  if (!link) return plan;
+  const same = plan && typeof plan === "object" && String(plan.expiry || "").slice(0, 10) === link.expiry
+    && Number(plan.strike) === link.strike && String(plan.side || "CALL").toUpperCase() === link.side;
+  const base = same ? { ...plan } : {};
+  const out = { ...base, side: link.side, auto: false, both: false, expiry: link.expiry, strike: link.strike,
+    contracts: link.contracts, hidden: false, fromTrade: true };
+  if (link.entry) out.entry = link.entry;
+  if (link.stop) out.stop = link.stop; else delete out.stop;
+  if (link.target) { out.target = link.target; out.targetKey = "target"; }
+  return out;
 }
 
 /** Minutes since midnight on the ET clock. */

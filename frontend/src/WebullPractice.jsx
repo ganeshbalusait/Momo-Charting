@@ -7,11 +7,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   NO_KEYS_TEXT, WEBULL_DEFAULT_MODE, WEBULL_MODES, WEBULL_MODE_URL, WEBULL_STOP_URL, WEBULL_URL, accountSummary, asOfText, legRows,
-  modeFailText, orderRows, TARGET_TEXT, tradeCards, shownAccounts, stopFailText, positionTable, readFailText, unsoldBanner, webullPollMs,
+  legChartPlan, modeFailText, orderRows, TARGET_TEXT, tradeCards, shownAccounts, stopFailText, positionTable, readFailText, unsoldBanner, webullPollMs,
 } from "./webullPractice.js";
 import WebullPnl from "./WebullPnl.jsx";
+import { setChartPlanFor } from "./ChartProjectRoiCard.jsx";
+import { openAppLink } from "./appLinks.js";
 import "./tickerTrader.css";   // 2026-12-02: the same boxes as the Ticker trader page
 import "./webullPractice.css";
+
+// 2026-12-08 (his "When I click the open position take me to the chart"): the chart's trade card is set to this
+// trade, then Charts & OI opens on its ticker at 5m. Drag Stop or Target there and the Webull trade follows.
+export function openLegChart(link) {
+  if (!link) return;
+  setChartPlanFor(link.ticker, (current) => legChartPlan(current, link));
+  openAppLink({ view: "Charts & OI", ticker: link.ticker, timeframe: "5m", label: `${link.ticker} chart` });
+}
 
 async function readJson(res) {
   try { return await res.json(); } catch { return null; }
@@ -223,7 +233,12 @@ export default function WebullPractice() {
             {legs.map((l) => (
               <div className="bh-row wb-row" key={l.key} data-testid="wb-leg">
                 <span className="bh-row-l">
-                  <span className="bh-row-t">{l.title}</span>
+                  {l.chart ? (
+                    <button type="button" className="bh-row-t wb-leg-open" data-testid="wb-leg-chart"
+                      aria-label={"Open the chart of " + l.title} onClick={() => openLegChart(l.chart)}>
+                      {l.title} <span className="wb-leg-open-hint">Chart ›</span>
+                    </button>
+                  ) : <span className="bh-row-t">{l.title}</span>}
                   <span className="bh-row-s bh-num">{[l.paid ? `paid ${l.paid}` : "", l.held, l.sold].filter(Boolean).join(" · ")}</span>
                   {l.levels.length ? (
                     <span className="wb-levels" data-testid="wb-leg-levels">
@@ -246,7 +261,7 @@ export default function WebullPractice() {
                 <span className="bh-row-r">
                   {l.pl ? <b className={"bh-num " + l.tone}>{l.pl}</b> : null}
                   {l.plPct ? <span className={"bh-row-s bh-num " + l.tone} data-testid="wb-leg-pct">{l.plPct}</span> : null}
-                  <span className="bh-row-s bh-num" data-testid="wb-leg-sim">{l.sim.includes(": ")
+                  <span className={"bh-row-s bh-num wb-leg-sim " + l.simTone} data-testid="wb-leg-sim">{l.sim.includes(": ")
                     ? <>{l.sim.slice(0, l.sim.indexOf(": ") + 1)} <span className="wb-nowrap">{l.sim.slice(l.sim.indexOf(": ") + 2)}</span></>
                     : l.sim}</span>
                   {l.canStop ? (

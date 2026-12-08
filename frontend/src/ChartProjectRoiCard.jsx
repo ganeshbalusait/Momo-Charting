@@ -85,6 +85,17 @@ function subscribePlans(listener) {
   };
 }
 
+/** Set one ticker's saved plan from outside the chart (2026-12-08: the Bot page's open Webull trade opens the chart
+ *  on its own contract, fill and levels). `make(current)` returns the new plan; every chart panel of that ticker
+ *  redraws at once. Not a trader edit of the card, so the carried choices stay as they were. */
+export function setChartPlanFor(ticker, make) {
+  const name = String(ticker || "").trim().toUpperCase();
+  if (!name || typeof make !== "function") return;
+  const next = make(sharedPlans[name]);
+  if (!next || typeof next !== "object") return;
+  savePlans({ ...sharedPlans, [name]: next });
+}
+
 function shortExpiry(expiry) {
   const [, month, day] = String(expiry || "").split("-");
   return month && day ? `${Number(month)}/${Number(day)}` : String(expiry || "");
@@ -157,7 +168,9 @@ export default function ChartProjectRoiCard({
   const updatePlan = (changes) => {
     const current = getPlans();
     const base = current[ticker] || freshRoiPlan(carry, spot);
-    savePlans({ ...current, [ticker]: { ...base, ...changes } }, ticker);
+    // His own ROI on/off, Odds/ROI or Auto tap ends a Bot-page trade's hold on the plan (fromTrade, 2026-12-08).
+    const own = ["auto", "hidden", "show"].some((key) => Object.prototype.hasOwnProperty.call(changes || {}, key));
+    savePlans({ ...current, [ticker]: { ...base, ...changes, ...(own ? { fromTrade: false } : {}) } }, ticker);
   };
   const updatePlanRef = useRef(updatePlan);
   updatePlanRef.current = updatePlan;
@@ -753,7 +766,8 @@ export function ChartProjectRoiToolbar({ symbol = "", spot = 0, autoLevel = 0, a
   const plan = plans[ticker] || null;
   const on = Boolean(plan) && plan.hidden !== true;
   const view = roiViewOf(plan);
-  const save = (next) => savePlans({ ...getPlans(), [ticker]: next }, ticker);
+  // A toolbar tap is his own choice: it ends a Bot-page trade's hold on the plan (fromTrade, 2026-12-08).
+  const save = (next) => savePlans({ ...getPlans(), [ticker]: next && typeof next === "object" ? { ...next, fromTrade: false } : next }, ticker);
   const fresh = () => ({ ...freshRoiPlan(carry, spot), hidden: false });
   // A ticker coming on screen takes the last ROI choices: ROI on/off and
   // ROI / Odds / Both, and a fresh plan when it has none and ROI is on.

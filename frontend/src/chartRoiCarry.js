@@ -51,6 +51,9 @@ export function freshRoiPlan(carry, spot, now = Date.now()) {
 export function roiPlanOnArrival(current, carry, spot, now = Date.now()) {
   if (!carry) return null;
   if (!current) return carry.on && Number(spot) > 0 ? freshRoiPlan(carry, spot, now) : null;
+  // A plan set from an open Webull trade (2026-12-08, Bot page "Chart ›") shows that trade: ROI on, its own side,
+  // never Auto, whatever the last choice on another ticker was.
+  if (current.fromTrade === true) return null;
   const hidden = !carry.on;
   const show = carry.show || "roi";
   const currentShow = SHOWS.has(current.show) ? current.show : "roi";

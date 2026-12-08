@@ -157,3 +157,11 @@
 .wb .wb-ai-label { font-size: 12px; }
 .wb .wb-ai-look { font-size: 13px; }
 .wb .wb-ai-read .desk-btn { justify-self: start; }
+
+/* 2026-12-08 his "Positive trade make color green and red for loss": the simulation result in the trade's colour. */
+.bh .wb-leg-sim.is-up { color: var(--tt-up); }
+.bh .wb-leg-sim.is-down { color: var(--tt-down); }
+/* An open trade's name opens its chart (Entry / Target / Stop to drag). Looks like the title, plus a cyan hint. */
+.bh .wb-leg-open { all: unset; cursor: pointer; font-family: inherit; font-weight: 600; font-size: 15px; color: inherit; text-align: left; overflow-wrap: anywhere; -webkit-tap-highlight-color: transparent; }
+.bh .wb-leg-open:focus-visible { outline: 2px solid var(--tt-cyan); outline-offset: 2px; border-radius: 4px; }
+.bh .wb-leg-open-hint { color: var(--tt-cyan); font-size: 13px; font-weight: 600; white-space: nowrap; }
