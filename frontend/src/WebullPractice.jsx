@@ -5,6 +5,7 @@
 // tab is hidden. The only thing it sends is a switch tap (POST .../webull-mode), then it reads again.
 // Words and numbers: webullPractice.js.
 import { useCallback, useEffect, useRef, useState } from "react";
+import WebullAccountDetail from "./WebullAccountDetail.jsx";
 import {
   NO_KEYS_TEXT, WEBULL_DEFAULT_MODE, WEBULL_MODES, WEBULL_MODE_URL, WEBULL_STOP_URL, WEBULL_URL, accountSummary, asOfText, legRows,
   legChartPlan, modeFailText, orderRows, TARGET_TEXT, tradeCards, shownAccounts, stopFailText, positionTable, readFailText, unsoldBanner, webullPollMs,
@@ -87,8 +88,10 @@ function useWebull() {
 
 // 2026-12-02 (his "I want like this position in our app", Webull's Assets page): Net Account Value and Day's P&L,
 // Open P&L / Market Value, the buying powers, then My Positions as Webull's table.
-function AccountCard({ account, target, today }) {
+function AccountCard({ account, target, today, journal }) {
   const s = accountSummary(account);
+  // 2026-12-08 (his "I want detail like Webull in our Webull bot"): Webull's Detail page, as a pop-up
+  const [detail, setDetail] = useState(false);
   const positions = positionTable(account, today);
   const asOf = asOfText(account.asOf);
   // 2026-12-03 (his "My position why you in same box put it below box"): the account box, then My Positions in its
@@ -99,7 +102,9 @@ function AccountCard({ account, target, today }) {
         <h4>{String(account.name || "").toUpperCase()}{account.idTail ? <span className="wb-tail"> ···{account.idTail}</span> : null}</h4>
         {target ? <span className="bh-pill wb-target" data-testid="wb-target">{TARGET_TEXT}</span> : null}
         {asOf ? <span className="tt-dim" data-testid="wb-asof">{asOf}</span> : null}
+        <button type="button" className="wb-detail-btn" data-testid="wb-detail-open-btn" onClick={() => setDetail(true)}>Detail ›</button>
       </div>
+      {detail ? <WebullAccountDetail account={account} journal={journal} today={today} onClose={() => setDetail(false)} /> : null}
       <div className="wb-assets">
         <span className="wb-k">Net Account Value</span>
         <b className="wb-nav" data-testid="wb-nav">{s.value}</b>
@@ -229,7 +234,7 @@ export default function WebullPractice() {
         <>
           {otherError ? <p className="wb-note" data-testid="wb-error">{otherError}</p> : null}
           <div className="wb-cards">
-            {tradeCards(accounts, mode, view).map(({ account: a, target }) => <AccountCard key={a.key} account={a} target={target} today={etToday()} />)}
+            {tradeCards(accounts, mode, view).map(({ account: a, target }) => <AccountCard key={a.key} account={a} target={target} today={etToday()} journal={view?.journal?.accounts?.[a.key] || null} />)}
           </div>
         </>
       )}

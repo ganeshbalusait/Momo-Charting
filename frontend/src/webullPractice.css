@@ -167,7 +167,7 @@
 .bh .wb-leg-open-hint { color: var(--tt-cyan); font-size: 13px; font-weight: 600; white-space: nowrap; }
 
 /* The simple trade chart pop-up (2026-12-08): today's line with the trade's levels, phone first. */
-.wb-tc-backdrop { position: fixed; inset: 0; z-index: 1200; background: rgba(4, 6, 12, 0.72); display: flex; align-items: center; justify-content: center; padding: 12px; }
+.wb-tc-backdrop { position: fixed; inset: 0; z-index: 1900; background: rgba(4, 6, 12, 0.72); display: flex; align-items: center; justify-content: center; padding: 12px; }
 .wb-tc { width: min(560px, 100%); max-height: calc(100dvh - 24px); overflow-y: auto; background: #0f1420; border: 1px solid #22304a; border-radius: 16px; padding: 14px 14px 16px; color: #e6edf7; display: flex; flex-direction: column; gap: 8px; }
 .wb-tc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .wb-tc-head h4 { margin: 0; font-size: 17px; font-weight: 700; overflow-wrap: anywhere; }
@@ -218,3 +218,51 @@
 .wb-tc-fills li.is-up { color: #3dff8a; }
 .wb-tc-fills li.is-down { color: #ff8a96; }
 .wb-tc-fill-when { color: #8a8f9c; }
+
+/* Account Detail (2026-12-08, his "I want detail like Webull in our Webull bot") */
+.wb-detail-btn { all: unset; cursor: pointer; margin-left: auto; padding: 4px 12px; border: 1px solid #2b6cdf; border-radius: 999px; color: #5b9bff; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.wb-detail-btn:focus-visible { outline: 2px solid #22d3ee; }
+.wb-ad .wb-k { color: #9aa8c0; font-size: 13px; }
+.wb-ad-nav { font-size: 30px; font-weight: 800; letter-spacing: -0.5px; font-variant-numeric: tabular-nums; }
+.wb-ad-pl { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.wb-ad-pl > div { display: flex; flex-direction: column; gap: 2px; font-variant-numeric: tabular-nums; }
+.wb-ad-pl b { font-size: 16px; }
+.wb-ad .is-up { color: #3dff8a; }
+.wb-ad .is-down { color: #ff4d6d; }
+.wb-ad-chart { margin: 6px 0 0; }
+.wb-ad-plot { position: relative; height: 150px; padding-right: 64px; }
+.wb-ad-plot svg { width: 100%; height: 100%; display: block; }
+.wb-ad-line { fill: none; stroke: #9aa8c0; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.wb-ad-line.is-up { stroke: #3dff8a; }
+.wb-ad-line.is-down { stroke: #ff4d6d; }
+.wb-ad-fill { fill: rgba(154, 168, 192, 0.12); stroke: none; }
+.wb-ad-fill.is-up { fill: rgba(61, 255, 138, 0.14); }
+.wb-ad-fill.is-down { fill: rgba(255, 77, 109, 0.18); }
+.wb-ad-hi, .wb-ad-lo { position: absolute; right: 0; font-size: 12px; color: #9aa8c0; font-variant-numeric: tabular-nums; }
+.wb-ad-hi { top: 0; }
+.wb-ad-lo { bottom: 0; }
+.wb-ad-days { display: flex; justify-content: space-between; padding-right: 64px; margin-top: 6px; font-size: 12px; color: #9aa8c0; font-variant-numeric: tabular-nums; }
+.wb-ad-change { margin: 4px 0 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.wb-ad-ranges { display: flex; justify-content: space-between; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid #22304a; padding-bottom: 10px; }
+.wb-ad-range { all: unset; cursor: pointer; padding: 5px 10px; border-radius: 8px; font-size: 13px; font-weight: 700; color: #e6edf7; }
+.wb-ad-range.is-on { background: #2b6cdf; color: #fff; }
+.wb-ad-range:focus-visible, .wb-ad-tab:focus-visible { outline: 2px solid #22d3ee; }
+.wb-ad-note { margin: 0; font-size: 12px; }
+.wb-ad-tabs { display: flex; gap: 8px; margin-top: 6px; }
+.wb-ad-tab { all: unset; cursor: pointer; padding: 6px 12px; border-radius: 8px; background: #1a2233; color: #c8d3e6; font-size: 13px; font-weight: 600; }
+.wb-ad-tab.is-on { background: #12274a; color: #5b9bff; }
+.wb-ad-ring { display: grid; grid-template-columns: 120px 1fr; gap: 14px; align-items: center; }
+.wb-ad-ring svg { width: 120px; height: 120px; }
+.wb-ad-ring-bg { fill: none; stroke: #1f2a3d; stroke-width: 12; }
+.wb-ad-seg { fill: none; stroke-width: 12; }
+.wb-ad-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.wb-ad-legend li { display: grid; grid-template-columns: 10px 1fr auto; gap: 8px; align-items: center; font-size: 14px; }
+.wb-ad-legend i { width: 8px; height: 8px; border-radius: 50%; }
+.wb-ad-legend span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wb-ad-legend b { font-variant-numeric: tabular-nums; }
+@media (max-width: 420px) {
+  .wb-ad-ring { grid-template-columns: 96px 1fr; gap: 10px; }
+  .wb-ad-ring svg { width: 96px; height: 96px; }
+  .wb-ad-legend li { font-size: 13px; }
+  .wb-ad-range { padding: 5px 7px; }
+}
