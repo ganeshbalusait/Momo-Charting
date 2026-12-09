@@ -5,7 +5,7 @@ import test from "node:test";
 import { dayChartModel } from "./momxDayChart.js";
 import { buildProjectRoi, projectRoiChartLines } from "./chartProjectRoi.js";
 import { legChartLink, legChartPlan, legFills, legRows } from "./webullPractice.js";
-import { finishedTradeMarks, spreadLabels, tagSides, tradeChartDays, tradeChartMarks, tradeChartResult } from "./webullTradeChart.js";
+import { finishedTradeMarks, labelGap, labelParts, pctTag, spreadLabels, tagSides, tradeChartDays, tradeChartMarks, tradeChartResult } from "./webullTradeChart.js";
 
 const SPOT = 200.4;
 const DAY = "2026-12-08";
@@ -38,7 +38,7 @@ test("the simple chart draws the same lines as the full chart, named as the Jour
   const full = projectRoiChartLines(buildProjectRoi({ rows: CHAIN.selectedExpiryChainRows, spot: SPOT, defaultExpiry: EXPIRY,
     expiryExpectedMoves: CHAIN.expiryExpectedMoves, plan: legChartPlan(undefined, LINK) }));
   assert.deepEqual(marks.map((m) => [m.key, m.price]), full.map((l) => [l.key, l.price]));
-  assert.deepEqual(marks.map((m) => m.label), ["Entry $1.20", "Target $2.40", "Stop 198.00", `Opt stop $0.60`]);
+  assert.deepEqual(marks.map((m) => m.label), ["Entry $1.20", "Target $2.40 (+100%)", "Stop 198.00 (−1.1%)", "Opt stop $0.60 (−50%)"]);
   assert.deepEqual(marks.map((m) => m.tone), ["entry", "target", "stop", "stop"]);
 });
 
@@ -46,9 +46,9 @@ test("his own target and, up 100%, the trailing stop are drawn too", () => {
   const link = legChartLink({ ...LEG, targetStock: 204, levels: { ...LEG.levels, trailStop: 1.0 } });
   const { marks } = tradeChartMarks(link, CHAIN);
   const byKey = Object.fromEntries(marks.map((m) => [m.key, m]));
-  assert.equal(byKey.mine.label, "Your target 204.00");
-  assert.equal(byKey["rule-target"].label, "Target $2.40");
-  assert.equal(byKey["trail-stop"].label, "Trail $1.00");
+  assert.equal(byKey.mine.label, "Your target 204.00 (+1.9%)");
+  assert.equal(byKey["rule-target"].label, "Target $2.40 (+100%)");
+  assert.equal(byKey["trail-stop"].label, "Trail $1.00 (−17%)");
   assert.equal(byKey["trail-stop"].tone, "trail");
 });
 
@@ -170,8 +170,8 @@ test("a finished trade draws Entry where it bought, Exit where it sold and its s
   const { marks, note } = finishedTradeMarks(row.chartLevels, placed.points);
   assert.deepEqual(marks.map((m) => [m.key, m.price, m.label, m.tone]), [
     ["entry", 721.2, "Entry $0.46", "entry"],
-    ["exit-0", 720.6, "Exit $0.59", "exit-up"],
-    ["stop", 724.5, "Stock stop 724.50", "stop"],
+    ["exit-0", 720.6, "Exit $0.59 (+28%)", "exit-up"],
+    ["stop", 724.5, "Stock stop 724.50 (+0.5%)", "stop"],
   ]);
   assert.match(note, /option prices, listed below/);
   // The drawn chart keeps all three lines in view, the stop above the day's line included.
@@ -186,9 +186,32 @@ test("a finished trade sold at a loss gets a red Exit; his own stock target is d
     { kind: "sell", price: 2.0, stock: 104, tone: "up" }];
   const { marks, note } = finishedTradeMarks({ stopStock: 97, targetStock: 105 }, pts);
   assert.deepEqual(marks.map((m) => [m.key, m.label, m.tone]), [
-    ["entry", "Entry $1.20", "entry"], ["exit-0", "Exit $0.60", "exit-down"], ["exit-1", "Exit $2.00", "exit-up"],
-    ["stop", "Stock stop 97.00", "stop"], ["mine", "Your target 105.00", "target"]]);
+    ["entry", "Entry $1.20", "entry"], ["exit-0", "Exit $0.60 (−50%)", "exit-down"], ["exit-1", "Exit $2.00 (+67%)", "exit-up"],
+    ["stop", "Stock stop 97.00 (−3.0%)", "stop"], ["mine", "Your target 105.00 (+5.0%)", "target"]]);
   assert.equal(note, "");
   assert.deepEqual(finishedTradeMarks(null, []), { marks: [], note: "" });
   assert.deepEqual(finishedTradeMarks({ stopStock: 0, targetStock: null }, [{ kind: "buy", price: 1, stock: NaN }]), { marks: [], note: "" });
+});
+
+// 2026-12-08 his "Add the percentage also for target/SL in charts": each level says how far it is from the entry.
+test("pctTag gives the percent from the entry, option prices whole, stock prices to one decimal", () => {
+  assert.equal(pctTag(0.92, 0.46), " (+100%)");
+  assert.equal(pctTag(0.15, 0.46), " (−67%)");
+  assert.equal(pctTag(0.59, 0.46), " (+28%)");
+  assert.equal(pctTag(724.5, 721.2, 1), " (+0.5%)");
+  assert.equal(pctTag(1, 1), " (0%)");
+  assert.equal(pctTag(1, 0), "");
+  assert.equal(pctTag(1, null), "");
+  assert.equal(pctTag(0, 1), "");
+});
+
+test("a label's percent goes on its own line, and two-line labels are spaced further apart", () => {
+  assert.deepEqual(labelParts("Stock stop 724.50 (+0.6%)"), { name: "Stock stop 724.50", pct: "(+0.6%)" });
+  assert.deepEqual(labelParts("Opt stop $0.15 (\u221267%)"), { name: "Opt stop $0.15", pct: "(\u221267%)" });
+  assert.deepEqual(labelParts("Entry $0.46"), { name: "Entry $0.46", pct: "" });
+  assert.deepEqual(labelParts("Up 100% (ROI)"), { name: "Up 100% (ROI)", pct: "" });
+  assert.deepEqual(labelParts(undefined), { name: "", pct: "" });
+  assert.equal(labelGap([{ label: "Entry $0.46" }], 13, 24), 13);
+  assert.equal(labelGap([{ label: "Entry $0.46" }, { label: "Exit $0.59 (+28%)" }], 13, 24), 24);
+  assert.equal(labelGap(null), 13);
 });

@@ -248,9 +248,17 @@ function chartLevelsOf(leg) {
 }
 
 // 2026-12-03 (his "Just show here 1. Targets and stop loss"): the levels the exit rule works to, the one hit marked.
-function levelItems(levels) {
+// 2026-12-08 (his "Add the percentage also for target/SL"): each option level carries its percent from the price paid.
+function levelItems(levels, paid) {
   if (!levels || typeof levels !== "object") return [];
   const money = (v) => `$${Number(v).toFixed(2)}`;
+  const base = num(paid) > 0 ? num(paid) : null;
+  const pct = (v, fallback = "") => {
+    if (!base) return fallback;
+    const p = ((Number(v) - base) / base) * 100;
+    const shown = Math.abs(p).toFixed(0);
+    return Number(shown) === 0 ? " (0%)" : ` (${p > 0 ? "+" : "−"}${shown}%)`;
+  };
   const out = [];
   if (num(levels.targetStock) !== null) {
     // review 2026-12-07: his own dragged target, first; marked hit when it sold the leg
@@ -258,12 +266,12 @@ function levelItems(levels) {
     out.push(levels.targetStockHit ? { text: `Your target ${level} hit`, cls: "is-hit" } : { text: `Your target ${level}`, cls: "" });
   }
   if (num(levels.target) !== null) {
-    out.push(levels.targetHit ? { text: `Target ${money(levels.target)} hit`, cls: "is-hit" } : { text: `Target ${money(levels.target)} (+100%)`, cls: "" });
+    out.push(levels.targetHit ? { text: `Target ${money(levels.target)}${pct(levels.target)} hit`, cls: "is-hit" } : { text: `Target ${money(levels.target)}${pct(levels.target, " (+100%)")}`, cls: "" });
   }
-  if (num(levels.trailStop) !== null) out.push({ text: `Trailing stop ${money(levels.trailStop)}`, cls: "" });
+  if (num(levels.trailStop) !== null) out.push({ text: `Trailing stop ${money(levels.trailStop)}${pct(levels.trailStop)}`, cls: "" });
   if (num(levels.optionStop) !== null) {
-    out.push(levels.stopHit === "option" ? { text: `Option stop ${money(levels.optionStop)} hit`, cls: "is-stop-hit" }
-      : { text: `Option stop ${money(levels.optionStop)} (−${Number(levels.stopPct) > 0 ? Number(levels.stopPct) : 50}%)`, cls: "" });
+    out.push(levels.stopHit === "option" ? { text: `Option stop ${money(levels.optionStop)}${pct(levels.optionStop)} hit`, cls: "is-stop-hit" }
+      : { text: `Option stop ${money(levels.optionStop)}${pct(levels.optionStop, ` (−${Number(levels.stopPct) > 0 ? Number(levels.stopPct) : 50}%)`)}`, cls: "" });
   }
   if (num(levels.stopStock) !== null) {
     const level = Number(levels.stopStock).toFixed(2);
@@ -304,7 +312,7 @@ export function legRows(view) {
     canStop: canStopLeg(leg),
     stopLabel: stopLabel(leg),
     stopping: ACTIVE.has(leg.status) && (leg.sellAll || leg.stopAsked) ? "Selling all" : "",
-    levels: levelItems(leg.levels),
+    levels: levelItems(leg.levels, leg.paid),
     // raw numbers for the simple chart's lines on a finished trade (webullTradeChart.finishedTradeMarks)
     chartLevels: chartLevelsOf(leg),
     outcome: String(leg.outcome?.label || ""),

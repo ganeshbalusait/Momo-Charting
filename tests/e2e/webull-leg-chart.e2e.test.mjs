@@ -103,13 +103,14 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       await pop.locator(tid("wb-trade-chart-figure")).waitFor({ timeout: 30_000 });
       assert.match(await pop.locator("h4").innerText(), /NVDA 104 Call · Margin/);
       assert.match(await pop.locator("figcaption").innerText(), /today 4:00.20:00 ET/);
-      const labels = await pop.locator(`${tid("wb-trade-chart-labels")} li`).evaluateAll((els) => els.map((el) => [el.dataset.key, el.innerText]));
+      const labels = await pop.locator(`${tid("wb-trade-chart-labels")} li`).evaluateAll((els) => els.map((el) => [el.dataset.key, el.innerText.replace(/\s+/g, " ").trim()]));
       const byKey = Object.fromEntries(labels);
       assert.equal(byKey.entry, "Entry $1.08");
-      assert.equal(byKey["rule-target"], "Target $2.16");
-      assert.equal(byKey.mine, "Your target 112.00");
-      assert.equal(byKey.stop, "Stop 98.50");
-      assert.equal(byKey["option-stop"], "Opt stop $0.54");
+      // 2026-12-08 "Add the percentage also for target/SL": option levels from the $1.08 paid, stock levels from the entry.
+      assert.equal(byKey["rule-target"], "Target $2.16 (+100%)");
+      assert.match(byKey.mine, /^Your target 112\.00 \(\+\d+\.\d%\)$/);
+      assert.match(byKey.stop, /^Stop 98\.50 \(−\d+\.\d%\)$/);
+      assert.equal(byKey["option-stop"], "Opt stop $0.54 (−50%)");
       const lineKeys = await pop.locator("svg line.wb-tc-level").evaluateAll((els) => els.map((el) => el.dataset.key));
       assert.deepEqual([...lineKeys].sort(), labels.map(([key]) => key).sort(), "a dashed line for every label");
       assert.equal(await pop.locator(tid("wb-trade-chart-note")).count(), 0, "the option prices loaded");
@@ -142,8 +143,11 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       await pop.locator("svg line.wb-tc-level").nth(2).waitFor({ state: "attached", timeout: 10_000 });  // a flat line has no height
       assert.deepEqual(await pop.locator("svg line.wb-tc-level").evaluateAll((els) => els.map((el) => [el.dataset.key, el.getAttribute("class")])),
         [["entry", "wb-tc-level is-entry"], ["exit-0", "wb-tc-level is-exit-down"], ["stop", "wb-tc-level is-stop"], ["mine", "wb-tc-level is-target"]]);
-      assert.deepEqual((await pop.locator(`${tid("wb-trade-chart-labels")} li`).allInnerTexts()).map((t) => t.trim()),
-        ["Entry $0.50", "Exit $0.20", "Stock stop 98.50", "Your target 112.00"]);
+      const done = (await pop.locator(`${tid("wb-trade-chart-labels")} li`).allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim());
+      assert.deepEqual(done.slice(0, 2), ["Entry $0.50", "Exit $0.20 (−60%)"]);
+      assert.match(done[2], /^Stock stop 98\.50 \([+−]\d+\.\d%\)$/);
+      assert.match(done[3], /^Your target 112\.00 \([+−]\d+\.\d%\)$/);
+      assert.equal(done.length, 4);
       assert.match(await pop.locator(tid("wb-trade-chart-note")).innerText(), /option prices, listed below/);
       if (viewport) assert.equal(await overflowsSideways(page), false);
       await page.keyboard.press("Escape");

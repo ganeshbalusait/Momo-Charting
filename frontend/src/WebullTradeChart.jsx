@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { dayChartModel } from "./momxDayChart.js";
 import { loadChain, useDayBars } from "./MomxTickerCard.jsx";
-import { finishedTradeMarks, spreadLabels, tagSides, tradeChartMarks, tradeChartDays } from "./webullTradeChart.js";
+import { finishedTradeMarks, labelGap, labelParts, spreadLabels, tagSides, tradeChartMarks, tradeChartDays } from "./webullTradeChart.js";
 
 const WIDTH = 360;
 const HEIGHT = 180;
@@ -45,7 +45,7 @@ export default function WebullTradeChart({ leg, onClose, onFullChart }) {
     return placed ? finishedTradeMarks(leg?.chartLevels, placed.points) : { marks: [], note: "" };
   }, [link, chain, day, fills, leg]);
   const model = useMemo(() => (day ? dayChartModel(day.bars, null, { width: WIDTH, height: HEIGHT, marks, points: fills }) : null), [day, marks, fills]);
-  const labelYs = useMemo(() => (model ? spreadLabels(model.marks, HEIGHT, LABEL_GAP) : []), [model]);
+  const labelYs = useMemo(() => (model ? spreadLabels(model.marks, HEIGHT, labelGap(model.marks, LABEL_GAP)) : []), [model]);
   const sides = useMemo(() => (model ? tagSides(model.points, HEIGHT) : []), [model]);
 
   useEffect(() => {
@@ -99,7 +99,10 @@ export default function WebullTradeChart({ leg, onClose, onFullChart }) {
             </div>
             <ul className="wb-tc-labels" data-testid="wb-trade-chart-labels">
               {model.marks.map((m, i) => (
-                <li key={m.key} className={"is-" + m.tone} data-key={m.key} style={{ top: pct(labelYs[i], HEIGHT) }}>{m.label}</li>
+                <li key={m.key} className={"is-" + m.tone} data-key={m.key} style={{ top: pct(labelYs[i], HEIGHT) }}>
+                  {labelParts(m.label).name}
+                  {labelParts(m.label).pct ? <span className="wb-tc-pct">{labelParts(m.label).pct}</span> : null}
+                </li>
               ))}
             </ul>
             </div>

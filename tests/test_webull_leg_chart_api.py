@@ -10,6 +10,7 @@ chart's move-stop and move-target requests back through the proxy, and the Bot p
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -128,3 +129,9 @@ def test_a_finished_trade_has_no_chart_link_but_shows_where_it_bought_and_sold(t
     levels = view["legs"][0]["levels"]
     assert row["chartLevels"]["stopStock"] == levels["stopStock"] and row["chartLevels"]["stopStock"] > 0, row["chartLevels"]
     assert row["chartLevels"]["optionStop"] == levels["optionStop"]
+    # 2026-12-08 "Add the percentage also for target/SL": the option stop says how far it is from the $1.10 paid.
+    texts = [item["text"] for item in row["levels"]]
+    want = round(abs(levels["optionStop"] - 1.1) / 1.1 * 100)
+    # the number only: the node pipe's minus sign arrives in the console code page on Windows
+    stops = [re.search(r"\(\D*(\d+)%\)$", t) for t in texts if t.startswith("Option stop $")]
+    assert stops and stops[0] and abs(int(stops[0].group(1)) - want) <= 1, texts

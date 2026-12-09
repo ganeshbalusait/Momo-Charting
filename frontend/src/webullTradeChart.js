@@ -10,6 +10,17 @@ import { legChartPlan } from "./webullPractice.js";
 const money = (value) => `$${Number(value).toFixed(2)}`;
 const level = (value) => Number(value).toFixed(2);
 
+/** " (+28%)" - how far `value` is from `base`, as a percent (2026-12-08, his "Add the percentage also for
+ *  target/SL in charts"). Option prices to whole percents, stock prices to one decimal. "" without a base. */
+export function pctTag(value, base, digits = 0) {
+  const v = Number(value), b = Number(base);
+  if (!(v > 0) || !(b > 0)) return "";
+  const pct = ((v - b) / b) * 100;
+  const shown = Math.abs(pct).toFixed(digits);
+  if (Number(shown) === 0) return " (0%)";
+  return ` (${pct > 0 ? "+" : "−"}${shown}%)`;
+}
+
 // tone -> colour class on the chart: entry white, targets green, stops red, the trailing stop amber.
 const TONE = { entry: "entry", target: "target", mine: "target", "rule-target": "target", stop: "stop", "option-stop": "stop", "trail-stop": "trail" };
 
@@ -50,12 +61,13 @@ export function tradeChartMarks(link, chain, current = undefined) {
   const marks = projectRoiChartLines(result).map((line) => {
     const key = line.key;
     let label;
+    const paid = result.entry, spot = result.entrySpot;
     if (key === "entry") label = `Entry ${money(result.entry)}`;
-    else if ((key === "target" || key === "rule-target") && exit.target) label = `Target ${money(exit.target)}`;
-    else if (key === "mine") label = `Your target ${level(line.price)}`;
-    else if (key === "stop") label = `Stop ${level(line.price)}`;
-    else if (key === "option-stop") label = `Opt stop ${money(result.tradeOptionStop)}`;
-    else if (key === "trail-stop") label = `Trail ${money(result.tradeTrailStop)}`;
+    else if ((key === "target" || key === "rule-target") && exit.target) label = `Target ${money(exit.target)}${pctTag(exit.target, paid)}`;
+    else if (key === "mine") label = `Your target ${level(line.price)}${pctTag(line.price, spot, 1)}`;
+    else if (key === "stop") label = `Stop ${level(line.price)}${pctTag(line.price, spot, 1)}`;
+    else if (key === "option-stop") label = `Opt stop ${money(result.tradeOptionStop)}${pctTag(result.tradeOptionStop, paid)}`;
+    else if (key === "trail-stop") label = `Trail ${money(result.tradeTrailStop)}${pctTag(result.tradeTrailStop, paid)}`;
     else label = `${String(line.title || "").split(/\s+/)[0]} ${level(line.price)}`;
     return { key, price: line.price, label, tone: TONE[key] || "target" };
   });
@@ -81,16 +93,31 @@ export function finishedTradeMarks(levels, points) {
   const sells = list.filter((p) => p && p.kind === "sell" && Number.isFinite(Number(p.stock)));
   sells.forEach((p, i) => {
     const up = p.tone === "up";
-    marks.push({ key: `exit-${i}`, price: Number(p.stock), label: p.price ? `Exit ${money(p.price)}` : "Exit", tone: up ? "exit-up" : "exit-down" });
+    const label = p.price ? `Exit ${money(p.price)}${pctTag(p.price, buy?.price)}` : "Exit";
+    marks.push({ key: `exit-${i}`, price: Number(p.stock), label, tone: up ? "exit-up" : "exit-down" });
   });
   const lv = levels && typeof levels === "object" ? levels : {};
   const stop = Number(lv.stopStock);
-  if (lv.stopStock !== null && lv.stopStock !== undefined && stop > 0) marks.push({ key: "stop", price: stop, label: `Stock stop ${level(stop)}`, tone: "stop" });
+  if (lv.stopStock !== null && lv.stopStock !== undefined && stop > 0) marks.push({ key: "stop", price: stop, label: `Stock stop ${level(stop)}${pctTag(stop, buy?.stock, 1)}`, tone: "stop" });
   const mine = Number(lv.targetStock);
-  if (lv.targetStock !== null && lv.targetStock !== undefined && mine > 0) marks.push({ key: "mine", price: mine, label: `Your target ${level(mine)}`, tone: "target" });
+  if (lv.targetStock !== null && lv.targetStock !== undefined && mine > 0) marks.push({ key: "mine", price: mine, label: `Your target ${level(mine)}${pctTag(mine, buy?.stock, 1)}`, tone: "target" });
   const optionOnly = ["target", "optionStop", "trailStop"].some((k) => Number(lv[k]) > 0);
   const note = optionOnly ? "Target, trailing stop and option stop are option prices, listed below; once a trade is over they cannot be placed on the stock line." : "";
   return { marks, note };
+}
+
+/** A label split into its name and its percent ("Stock stop 724.50", "(+0.6%)"), so the percent can sit on its own
+ *  small line under the name and a phone's narrow label column does not cut it off. pct is "" without one. */
+export function labelParts(label) {
+  const text = String(label ?? "");
+  const cut = text.lastIndexOf(" (");
+  if (cut > 0 && /\([+\u2212-]?\d+(\.\d+)?%\)$/.test(text.slice(cut + 1))) return { name: text.slice(0, cut), pct: text.slice(cut + 1) };
+  return { name: text, pct: "" };
+}
+
+/** The gap between label centres: a two-line label (name + percent) needs more room than a one-line one. */
+export function labelGap(marks, oneLine = 13, twoLine = 24) {
+  return (Array.isArray(marks) ? marks : []).some((m) => labelParts(m?.label).pct) ? twoLine : oneLine;
 }
 
 /** Label heights for the marks (y in the chart's own units), pushed apart by at least `gap` so two near levels

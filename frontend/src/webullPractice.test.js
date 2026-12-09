@@ -282,7 +282,7 @@ test("a Webull trade row shows its target and stops, and marks the one that was 
     { text: "Target $2.00 (+100%)", cls: "" }, { text: "Option stop $0.50 (−50%)", cls: "" }, { text: "Stock stop 100.00", cls: "" }]);
   const ran = { ...live, levels: { ...live.levels, targetHit: true, trailStop: 1.0 } };
   assert.deepEqual(legRows({ legs: [ran] })[0].levels, [
-    { text: "Target $2.00 hit", cls: "is-hit" }, { text: "Trailing stop $1.00", cls: "" }, { text: "Option stop $0.50 (−50%)", cls: "" },
+    { text: "Target $2.00 (+100%) hit", cls: "is-hit" }, { text: "Trailing stop $1.00 (0%)", cls: "" }, { text: "Option stop $0.50 (−50%)", cls: "" },
     { text: "Stock stop 100.00", cls: "" }]);
   const stopped = { ...live, status: "closed", levels: { ...live.levels, stopHit: "stock" },
     outcome: { key: "stop", label: "Stop loss", detail: "Stock stop 100.00 reached" } };
