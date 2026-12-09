@@ -368,9 +368,16 @@ export function legFills(leg) {
     const priced = num(price) > 0 ? num(price) : null;
     const word = kind === "buy" ? "Bought" : "Sold";
     const tone = kind === "buy" ? "buy" : priced !== null && paid > 0 ? (priced >= paid ? "up" : "down") : "down";
+    // 2026-12-08 his "Sold I don't see the percentage": a sell says how far it sold from the price paid.
+    let pct = "";
+    if (kind === "sell" && priced !== null && paid > 0) {
+      const p = ((priced - paid) / paid) * 100;
+      const shown = Math.abs(p).toFixed(0);
+      pct = Number(shown) === 0 ? " (0%)" : ` (${p > 0 ? "+" : "−"}${shown}%)`;
+    }
     out.push({
       key: `${kind}-${index}`, kind, at, day: etDayOf(at), time: etClockOf(at), qty, price: priced, why, tone,
-      label: `${word} ${qty}${priced !== null ? ` at ${money(priced)}` : ""}${why ? ` · ${why}` : ""}`,
+      label: `${word} ${qty}${priced !== null ? ` at ${money(priced)}${pct}` : ""}${why ? ` · ${why}` : ""}`,
       short: `${kind === "buy" ? "B" : "S"} ${qty}${priced !== null ? ` @${priced.toFixed(2)}` : ""}`,
     });
   };

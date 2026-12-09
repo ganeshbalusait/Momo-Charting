@@ -99,7 +99,8 @@ test("a trade's fills: the buy, each filled sell with why it sold, a Webull-side
     ["buy", "2026-12-07", "9:57 AM", 3, 0.26, "", "buy"],
     ["sell", "2026-12-08", "9:42 AM", 3, 0.09, "Option stop", "down"],
   ]);
-  assert.equal(fills[1].label, "Sold 3 at $0.09 · Option stop");
+  assert.equal(fills[1].label, "Sold 3 at $0.09 (−65%) · Option stop");
+  assert.equal(fills[0].label, "Bought 3 at $0.26", "the buy has no percent");
   assert.equal(fills[0].short, "B 3 @0.26");
 
   // the trailing stop sold a winner (SPY 12-08); Webull's own close comes after it, in time order
@@ -108,6 +109,8 @@ test("a trade's fills: the buy, each filled sell with why it sold, a Webull-side
     outsideCloses: [{ at: Date.parse("2026-12-08T11:00:00-05:00") / 1000, n: 1, price: 0.4 }],
     events: [{ at: "2026-12-08T10:48:20-05:00", text: "Trailing stop: the bid $0.59 is at or under the stop $0.60 (...), selling 1 at $0.59." }] });
   assert.deepEqual(won.map((f) => [f.kind, f.why, f.tone]), [["buy", "", "buy"], ["sell", "Trailing stop", "up"], ["sell", "Closed in Webull", "down"]]);
+  // 2026-12-08 "Sold I don't see the percentage": each sell from the $0.46 paid
+  assert.deepEqual(won.map((f) => f.label), ["Bought 1 at $0.46", "Sold 1 at $0.59 (+28%) · Trailing stop", "Sold 1 at $0.40 (−13%) · Closed in Webull"]);
 
   // a reason from before an earlier fill is not this sell's reason
   const two = legFills({ ...STOPPED, sells: [{ filled: 1, price: 0.5, filledAt: "2026-12-08T10:00:00-05:00" }, { filled: 2, price: 0.3, filledAt: "2026-12-08T11:00:00-05:00" }],

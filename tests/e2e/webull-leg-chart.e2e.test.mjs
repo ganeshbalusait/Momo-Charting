@@ -137,7 +137,7 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       const dots = await pop.locator(`${tid("wb-trade-chart-fills")} .wb-tc-dot`).evaluateAll((els) => els.map((el) => [el.dataset.key, el.className, el.innerText]));
       assert.deepEqual(dots, [["buy-0", "wb-tc-dot is-buy", "B 1 @0.50"], ["sell-0", "wb-tc-dot is-down", "S 1 @0.20"]]);
       const fillList = await pop.locator(`${tid("wb-trade-chart-fill-list")} li`).allInnerTexts();
-      assert.deepEqual(fillList.map((t) => t.replace(/\s+/g, " ").trim()), ["9:40 AM Bought 1 at $0.50", "10:31 AM Sold 1 at $0.20 · Option stop"]);
+      assert.deepEqual(fillList.map((t) => t.replace(/\s+/g, " ").trim()), ["9:40 AM Bought 1 at $0.50", "10:31 AM Sold 1 at $0.20 (−60%) · Option stop"]);
       assert.equal(await pop.locator(tid("wb-trade-chart-full")).count(), 0);
       // 2026-12-08 evening "I dont see the entry, exit & stop loss": its own Entry, Exit and stock stop lines, labelled.
       await pop.locator("svg line.wb-tc-level").nth(2).waitFor({ state: "attached", timeout: 10_000 });  // a flat line has no height

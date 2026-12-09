@@ -125,6 +125,9 @@ def test_a_finished_trade_has_no_chart_link_but_shows_where_it_bought_and_sold(t
     fills = [(f["kind"], f["qty"], f["price"], f["why"], f["tone"]) for f in row["fills"]]
     assert fills == [("buy", 3, 1.1, "", "buy"), ("sell", 3, 1.0, "You pressed Stop", "down")], row["fills"]
     assert row["fills"][0]["at"] <= row["fills"][1]["at"]
+    # 2026-12-08 "Sold I don't see the percentage": the sell line says how far from the $1.10 paid (1.00 -> -9%)
+    assert re.search(r"^Sold 3 at \$1\.00 \(\D*9%\) .*You pressed Stop$", row["fills"][1]["label"]), row["fills"][1]["label"]
+    assert row["fills"][0]["label"] == "Bought 3 at $1.10"
     # 2026-12-08 evening "I dont see the entry, exit & stop loss": the row carries the numbers its lines are drawn from.
     levels = view["legs"][0]["levels"]
     assert row["chartLevels"]["stopStock"] == levels["stopStock"] and row["chartLevels"]["stopStock"] > 0, row["chartLevels"]
