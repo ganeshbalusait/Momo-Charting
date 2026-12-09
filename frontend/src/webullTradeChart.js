@@ -82,9 +82,72 @@ export function tradeChartMarks(link, chain, current = undefined) {
  *   Entry  - the stock price where it bought ("Entry $0.46"), white
  *   Exit   - the stock price at each sell ("Exit $0.59"), green when sold above the buy, red below
  *   Stop   - his stock stop ("Stock stop 724.50"), red; "Your target 204.00" green
- * The option-price levels (Target $0.92, option stop, trailing stop) cannot be put on the stock line once the trade
- * is over; the note says so and the row under the chart lists them.
+ * The option-price levels (Target $0.92, option stop, trailing stop) have no option chain once the trade is over.
+ * 2026-12-08 his "In chart I don't see the target lines ... I don't see stop loss line": they are placed with a
+ * standard option model instead (optionLevelStock): from what the option cost at the buy, the strike, the stock
+ * then and the time left, the stock price where the option would have been worth each level at that moment. Time
+ * decay after the buy is not counted, so they are marked "≈". Without the strike/expiry, or a price the model
+ * cannot match, they stay listed under the chart and the note says why.
+ * (The first try, the move between the buy and the sell, failed on his real SPY put: SPY rose 720.11 -> 720.82
+ * while the put rose too - the fill caught a dip inside the 5m bar.)
  */
+
+// Standard normal CDF (Abramowitz-Stegun 7.1.26, error < 1e-7).
+function normCdf(x) {
+  const t = 1 / (1 + 0.3275911 * Math.abs(x) / Math.SQRT2);
+  const poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+  const erf = 1 - poly * Math.exp(-(x * x) / 2);
+  return x >= 0 ? (1 + erf) / 2 : (1 - erf) / 2;
+}
+
+/** Black-Scholes value, no rates or dividends (fine for days to expiry). */
+export function optionValue(put, spot, strike, years, vol) {
+  const intrinsic = put ? Math.max(strike - spot, 0) : Math.max(spot - strike, 0);
+  if (!(years > 0) || !(vol > 0)) return intrinsic;
+  const sd = vol * Math.sqrt(years);
+  const d1 = (Math.log(spot / strike) + (sd * sd) / 2) / sd;
+  const d2 = d1 - sd;
+  return put ? strike * normCdf(-d2) - spot * normCdf(-d1) : spot * normCdf(d1) - strike * normCdf(d2);
+}
+
+function bisect(fn, lo, hi, want, rising) {
+  for (let i = 0; i < 80; i += 1) {
+    const mid = (lo + hi) / 2;
+    if ((fn(mid) < want) === rising) lo = mid; else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+/** Years from `atSec` (epoch seconds) to 16:00 ET on the expiry day (YYYY-MM-DD); at least 15 minutes. */
+export function yearsToExpiry(expiry, atSec) {
+  const day = String(expiry || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Number(atSec))) return null;
+  const noonUtc = new Date(`${day}T17:00:00Z`);
+  const name = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", timeZoneName: "shortOffset" })
+    .formatToParts(noonUtc).find((x) => x.type === "timeZoneName")?.value || "GMT-5";
+  const hours = Number((name.match(/GMT([+-]\d+)/) || [])[1] ?? -5);
+  const closeSec = Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8, 10)), 16 - hours) / 1000;
+  const secs = closeSec - Number(atSec);
+  if (secs < -60) return null;
+  return Math.max(secs, 15 * 60) / (365 * 24 * 3600);
+}
+
+/** The stock price where the option would be worth `value`, given it cost `paid` with the stock at `spot` and
+ *  `years` left; null when the model cannot match it (paid under its intrinsic value, value out of reach). */
+export function optionLevelStock({ put, strike, spot, paid, years, value }) {
+  const K = Number(strike), S = Number(spot), P = Number(paid), T = Number(years), V = Number(value);
+  if (!(K > 0) || !(S > 0) || !(P > 0) || !(T > 0) || !(V > 0)) return null;
+  const at = (vol) => optionValue(put, S, K, T, vol);
+  if (P <= at(0.001) + 0.005 || P >= at(5)) return null;
+  const vol = bisect(at, 0.001, 5, P, true);
+  const lo = S * 0.8, hi = S * 1.2;
+  const worth = (x) => optionValue(put, x, K, T, vol);
+  const range = [worth(lo), worth(hi)];
+  if (V < Math.min(...range) || V > Math.max(...range)) return null;
+  const level = bisect(worth, lo, hi, V, !put);
+  return Math.round(level * 100) / 100;
+}
+
 export function finishedTradeMarks(levels, points) {
   const list = Array.isArray(points) ? points : [];
   const marks = [];
@@ -102,8 +165,24 @@ export function finishedTradeMarks(levels, points) {
   const mine = Number(lv.targetStock);
   if (lv.targetStock !== null && lv.targetStock !== undefined && mine > 0) marks.push({ key: "mine", price: mine, label: `Your target ${level(mine)}${pctTag(mine, buy?.stock, 1)}`, tone: "target" });
   const optionOnly = ["target", "optionStop", "trailStop"].some((k) => Number(lv[k]) > 0);
-  const note = optionOnly ? "Target, trailing stop and option stop are option prices, listed below; once a trade is over they cannot be placed on the stock line." : "";
-  return { marks, note };
+  if (!optionOnly) return { marks, note: "" };
+  const years = buy ? yearsToExpiry(lv.expiry, buy.at) : null;
+  const put = String(lv.side || "").toUpperCase().startsWith("P");
+  const base = buy ? Number(buy.stock) : 0, paid = buy ? Number(buy.price) : 0;
+  const before = marks.length;
+  const place = (key, value, name, tone) => {
+    const v = Number(value);
+    if (!(v > 0) || years === null) return;
+    const at = optionLevelStock({ put, strike: lv.strike, spot: base, paid, years, value: v });
+    if (at !== null && Math.abs(at - base) <= base * 0.1) marks.push({ key, price: at, label: `≈ ${name} ${money(v)}${pctTag(v, paid)}`, tone });
+  };
+  place("rule-target", lv.target, "Target", "target");
+  place("trail-stop", lv.trailStop, "Trail", "trail");
+  place("option-stop", lv.optionStop, "Opt stop", "stop");
+  if (marks.length === before) {
+    return { marks, note: "Target, trailing stop and option stop are option prices, listed below; this trade's prices could not place them on the stock line." };
+  }
+  return { marks, note: "≈ Target, trailing stop and option stop are estimates: the stock price where the option would have been worth that much at your buy (time decay after the buy not counted)." };
 }
 
 /** A label split into its name and its percent ("Stock stop 724.50", "(+0.6%)"), so the percent can sit on its own

@@ -5,7 +5,7 @@ import test from "node:test";
 import { dayChartModel } from "./momxDayChart.js";
 import { buildProjectRoi, projectRoiChartLines } from "./chartProjectRoi.js";
 import { legChartLink, legChartPlan, legFills, legRows } from "./webullPractice.js";
-import { finishedTradeMarks, labelGap, labelParts, pctTag, spreadLabels, tagSides, tradeChartDays, tradeChartMarks, tradeChartResult } from "./webullTradeChart.js";
+import { finishedTradeMarks, labelGap, optionLevelStock, optionValue, yearsToExpiry, labelParts, pctTag, spreadLabels, tagSides, tradeChartDays, tradeChartMarks, tradeChartResult } from "./webullTradeChart.js";
 
 const SPOT = 200.4;
 const DAY = "2026-12-08";
@@ -161,27 +161,34 @@ test("tags of a quick in-and-out go either side of the line: the higher dot's ab
 test("a finished trade draws Entry where it bought, Exit where it sold and its stock stop", () => {
   const t = (h, m) => Date.UTC(2026, 11, 8, h + 5, m) / 1000;
   const bars = [[t(10, 30), 723.1], [t(10, 35), 722.4], [t(10, 40), 721.2], [t(10, 45), 720.6], [t(10, 50), 722.9]];
-  const put = { ...LEG, ticker: "SPY", side: "PUT", strike: 717, status: "closed", paid: 0.46, held: 0, sold: 1,
+  const put = { ...LEG, ticker: "SPY", side: "PUT", strike: 717, expiry: "2026-12-08", status: "closed", paid: 0.46, held: 0, sold: 1,
     buy: { filled: 1, price: 0.46, filledAt: at("2026-12-08T10:40:12-05:00") },
     sells: [{ filled: 1, price: 0.59, filledAt: at("2026-12-08T10:48:30-05:00"), status: "FILLED" }],
     events: [{ at: "2026-12-08T10:48:20-05:00", text: "Trailing stop: the bid $0.59 fell under the $0.60 trail, selling 1." }],
     stopStock: 724.5, levels: { target: 0.92, targetHit: true, optionStop: 0.15, stopPct: 66, stopStock: 724.5, trailStop: 0.6 } };
   const [row] = legRows({ legs: [put] });
   assert.equal(row.chart, null);
-  assert.deepEqual(row.chartLevels, { stopStock: 724.5, targetStock: null, target: 0.92, optionStop: 0.15, trailStop: 0.6 });
+  assert.deepEqual(row.chartLevels, { stopStock: 724.5, targetStock: null, target: 0.92, optionStop: 0.15, trailStop: 0.6, side: "PUT", strike: 717, expiry: "2026-12-08" });
   const placed = dayChartModel(bars, null, { width: 360, height: 180, points: row.fills });
   const { marks, note } = finishedTradeMarks(row.chartLevels, placed.points);
   assert.deepEqual(marks.map((m) => [m.key, m.price, m.label, m.tone]), [
     ["entry", 721.2, "Entry $0.46", "entry"],
     ["exit-0", 720.6, "Exit $0.59 (+28%)", "exit-up"],
     ["stop", 724.5, "Stock stop 724.50 (+0.5%)", "stop"],
+    // 2026-12-08 "In chart I don't see the target lines ... stop loss line": the option levels, placed from the fills
+    // (an option model from the $0.46 paid with SPY at 721.20), marked as estimates
+    ["rule-target", 719.3, "≈ Target $0.92 (+100%)", "target"],
+    ["trail-stop", 720.51, "≈ Trail $0.60 (+30%)", "trail"],
+    ["option-stop", 723.76, "≈ Opt stop $0.15 (−67%)", "stop"],
   ]);
-  assert.match(note, /option prices, listed below/);
-  // The drawn chart keeps all three lines in view, the stop above the day's line included.
+  assert.match(note, /estimates/);
+  // The drawn chart keeps every line in view, the stop above the day's line included.
   const model = dayChartModel(bars, null, { width: 360, height: 180, marks, points: row.fills });
-  assert.deepEqual(model.marks.map((m) => m.key), ["entry", "exit-0", "stop"]);
+  assert.deepEqual(model.marks.map((m) => m.key), ["entry", "exit-0", "stop", "rule-target", "trail-stop", "option-stop"]);
   assert.ok(model.marks.every((m) => m.y >= 0 && m.y <= 180));
   assert.ok(model.marks[2].y < model.marks[0].y, "the stock stop of a put sits above the entry");
+  assert.ok(model.marks[3].y > model.marks[0].y, "a put's target sits below the entry");
+  assert.ok(model.marks[5].y < model.marks[0].y, "a put's option stop sits above the entry");
 });
 
 test("a finished trade sold at a loss gets a red Exit; his own stock target is drawn; no levels, no note", () => {
@@ -217,4 +224,38 @@ test("a label's percent goes on its own line, and two-line labels are spaced fur
   assert.equal(labelGap([{ label: "Entry $0.46" }], 13, 24), 13);
   assert.equal(labelGap([{ label: "Entry $0.46" }, { label: "Exit $0.59 (+28%)" }], 13, 24), 24);
   assert.equal(labelGap(null), 13);
+});
+
+test("a finished trade whose fills cannot place the option levels keeps them listed, with the reason", () => {
+  const at = Date.parse("2026-12-08T10:00:00-05:00") / 1000;
+  const pts = [{ kind: "buy", price: 0.5, stock: 100.8, at }, { kind: "sell", price: 0.2, stock: 100.8, tone: "down", at: at + 60 }];
+  // no strike / expiry known
+  const bare = finishedTradeMarks({ target: 1, optionStop: 0.25, side: "CALL" }, pts);
+  assert.deepEqual(bare.marks.map((m) => m.key), ["entry", "exit-0"]);
+  assert.match(bare.note, /could not place them/);
+  // paid less than the option was already worth in the money: the model cannot match it
+  const deep = finishedTradeMarks({ target: 1, optionStop: 0.25, side: "CALL", strike: 90, expiry: "2026-12-11" }, pts);
+  assert.deepEqual(deep.marks.map((m) => m.key), ["entry", "exit-0"]);
+  assert.match(deep.note, /could not place them/);
+});
+
+test("the option model: the stock price where the option is worth a level, from its price at the buy", () => {
+  // a fair value check against a textbook Black-Scholes value (S=K=100, 1 year, 20% vol: 7.97)
+  assert.ok(Math.abs(optionValue(false, 100, 100, 1, 0.2) - 7.97) < 0.01);
+  assert.ok(Math.abs(optionValue(true, 100, 100, 1, 0.2) - 7.97) < 0.01);
+  // his SPY 717 put: $0.46 with SPY 720.11 at 10:40 ET on its expiry day
+  const years = yearsToExpiry("2026-12-08", Date.parse("2026-12-08T10:40:00-05:00") / 1000);
+  assert.ok(Math.abs(years * 365 * 24 - 5 / 3 - 3.6667) < 0.01, "5h20m to the 16:00 ET close");
+  const put = { put: true, strike: 717, spot: 720.11, paid: 0.46, years };
+  assert.equal(optionLevelStock({ ...put, value: 0.92 }), 718.45, "worth double lower down");
+  assert.equal(optionLevelStock({ ...put, value: 0.15 }), 722.32, "the option stop higher up");
+  assert.equal(optionLevelStock({ ...put, value: 0.46 }), 720.11, "worth what it cost where it was bought");
+  // a call mirrors it: the target above, the stop below
+  const call = { put: false, strike: 105, spot: 100, paid: 1, years: 7 / 365 };
+  assert.ok(optionLevelStock({ ...call, value: 2 }) > 100 && optionLevelStock({ ...call, value: 0.5 }) < 100);
+  // summer time: the close is 20:00 UTC
+  assert.ok(Math.abs(yearsToExpiry("2026-07-10", Date.UTC(2026, 6, 10, 19) / 1000) * 365 * 24 - 1) < 1e-9);
+  assert.equal(yearsToExpiry("", 1), null);
+  assert.equal(optionLevelStock({ ...put, paid: 0 , value: 1 }), null);
+  assert.equal(optionLevelStock({ ...put, strike: 750, value: 1 }), null, "paid under what it was already worth");
 });

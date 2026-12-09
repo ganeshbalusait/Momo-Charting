@@ -132,6 +132,7 @@ def test_a_finished_trade_has_no_chart_link_but_shows_where_it_bought_and_sold(t
     levels = view["legs"][0]["levels"]
     assert row["chartLevels"]["stopStock"] == levels["stopStock"] and row["chartLevels"]["stopStock"] > 0, row["chartLevels"]
     assert row["chartLevels"]["optionStop"] == levels["optionStop"]
+    assert row["chartLevels"]["side"] == "CALL"  # which way the option levels sit from the entry
     # 2026-12-08 "Add the percentage also for target/SL": the option stop says how far it is from the $1.10 paid.
     texts = [item["text"] for item in row["levels"]]
     want = round(abs(levels["optionStop"] - 1.1) / 1.1 * 100)

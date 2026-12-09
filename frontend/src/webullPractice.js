@@ -244,6 +244,8 @@ function chartLevelsOf(leg) {
   return {
     stopStock: pick(lv.stopStock, leg?.stopStock), targetStock: pick(lv.targetStock, leg?.targetStock),
     target: pick(lv.target), optionStop: pick(lv.optionStop), trailStop: pick(lv.trailStop),
+    side: String(leg?.side || "").toUpperCase().startsWith("P") ? "PUT" : "CALL",
+    strike: num(leg?.strike) > 0 ? num(leg.strike) : null, expiry: isoDay(leg?.expiry) || null,
   };
 }
 

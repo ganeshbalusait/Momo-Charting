@@ -33,12 +33,14 @@ function view() {
       leg({ entryId: "e-amzn", ticker: "AMZN", strike: 265, stopStock: 254.5, targetStock: null, sim: { status: "open", qty: 1, entry: 0.99, pl: -15 } }),
       leg({ entryId: "e-old", ticker: "TSLA", strike: 340, status: "closed", pl: -12, closeReason: "Stop", sim: { status: "closed", qty: 1, entry: 2, pl: -12 } }),
       // 2026-12-08 "Show that also where it hit ?": a finished trade with its buy and its stop-out
-      leg({ entryId: "e-meta", ticker: "META", strike: 640, status: "closed", paid: 0.5, pl: -30, held: 0, sold: 1,
+      // strike near the canned ~$100 day line, so the option model can price its target and option stop
+      leg({ entryId: "e-meta", ticker: "META", strike: 102, status: "closed", paid: 0.5, pl: -30, held: 0, sold: 1,
+        levels: { target: 1.0, optionStop: 0.25, stopPct: 50, stopStock: 98.5, trailStop: null, targetHit: false, stopHit: "option", targetStock: 112 },
         buy: { filled: 1, price: 0.5, filledAt: "2026-12-08T09:40:10-05:00" },
-        sells: [{ filled: 1, price: 0.2, filledAt: "2026-12-08T10:31:05-05:00", status: "FILLED" }],
+        sells: [{ filled: 1, price: 0.2, filledAt: "2026-12-08T10:21:05-05:00", status: "FILLED" }],
         events: [{ at: "2026-12-08T09:40:10-05:00", text: "Bought 1 at $0.50." },
-          { at: "2026-12-08T10:31:00-05:00", text: "Option stop: the bid $0.20 is down 60% from the $0.50 paid (the stop is 50%), selling 1 at $0.20." },
-          { at: "2026-12-08T10:31:05-05:00", text: "Sold 1 at $0.20." }],
+          { at: "2026-12-08T10:21:00-05:00", text: "Option stop: the bid $0.20 is down 60% from the $0.50 paid (the stop is 50%), selling 1 at $0.20." },
+          { at: "2026-12-08T10:21:05-05:00", text: "Sold 1 at $0.20." }],
         sim: { status: "closed", qty: 1, entry: 0.5, pl: -30 } }),
     ],
     unsold: [], journal: null,
@@ -137,18 +139,25 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       const dots = await pop.locator(`${tid("wb-trade-chart-fills")} .wb-tc-dot`).evaluateAll((els) => els.map((el) => [el.dataset.key, el.className, el.innerText]));
       assert.deepEqual(dots, [["buy-0", "wb-tc-dot is-buy", "B 1 @0.50"], ["sell-0", "wb-tc-dot is-down", "S 1 @0.20"]]);
       const fillList = await pop.locator(`${tid("wb-trade-chart-fill-list")} li`).allInnerTexts();
-      assert.deepEqual(fillList.map((t) => t.replace(/\s+/g, " ").trim()), ["9:40 AM Bought 1 at $0.50", "10:31 AM Sold 1 at $0.20 (−60%) · Option stop"]);
+      assert.deepEqual(fillList.map((t) => t.replace(/\s+/g, " ").trim()), ["9:40 AM Bought 1 at $0.50", "10:21 AM Sold 1 at $0.20 (−60%) · Option stop"]);
       assert.equal(await pop.locator(tid("wb-trade-chart-full")).count(), 0);
       // 2026-12-08 evening "I dont see the entry, exit & stop loss": its own Entry, Exit and stock stop lines, labelled.
       await pop.locator("svg line.wb-tc-level").nth(2).waitFor({ state: "attached", timeout: 10_000 });  // a flat line has no height
       assert.deepEqual(await pop.locator("svg line.wb-tc-level").evaluateAll((els) => els.map((el) => [el.dataset.key, el.getAttribute("class")])),
-        [["entry", "wb-tc-level is-entry"], ["exit-0", "wb-tc-level is-exit-down"], ["stop", "wb-tc-level is-stop"], ["mine", "wb-tc-level is-target"]]);
+        [["entry", "wb-tc-level is-entry"], ["exit-0", "wb-tc-level is-exit-down"], ["stop", "wb-tc-level is-stop"], ["mine", "wb-tc-level is-target"],
+          // 2026-12-08 "In chart I don't see the target lines": the option target and option stop, placed from the fills
+          ["rule-target", "wb-tc-level is-target"], ["option-stop", "wb-tc-level is-stop"]]);
       const done = (await pop.locator(`${tid("wb-trade-chart-labels")} li`).allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim());
       assert.deepEqual(done.slice(0, 2), ["Entry $0.50", "Exit $0.20 (−60%)"]);
       assert.match(done[2], /^Stock stop 98\.50 \([+−]\d+\.\d%\)$/);
       assert.match(done[3], /^Your target 112\.00 \([+−]\d+\.\d%\)$/);
-      assert.equal(done.length, 4);
-      assert.match(await pop.locator(tid("wb-trade-chart-note")).innerText(), /option prices, listed below/);
+      assert.equal(done[4], "≈ Target $1.00 (+100%)");
+      assert.equal(done[5], "≈ Opt stop $0.25 (−50%)");
+      // a call: its target sits above the entry
+      const ys = Object.fromEntries(await pop.locator("svg line.wb-tc-level").evaluateAll((els) => els.map((el) => [el.dataset.key, Number(el.getAttribute("y1"))])));
+      assert.ok(ys["rule-target"] < ys.entry, JSON.stringify(ys));
+      assert.equal(done.length, 6);
+      assert.match(await pop.locator(tid("wb-trade-chart-note")).innerText(), /estimates/);
       if (viewport) assert.equal(await overflowsSideways(page), false);
       await page.keyboard.press("Escape");
 

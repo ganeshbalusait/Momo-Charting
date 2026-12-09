@@ -2,6 +2,14 @@
   "note": "One entry per DEPLOY, newest first, timestamped in ET. Written for the trader, not for developers: each line says what he would NOTICE. The time matters - four deploys landed on 2026-08-31, so 'that day' cannot answer 'was that fix in the build I was running at 3pm?'. Add a new entry at the TOP each time something ships.",
   "releases": [
     {
+      "at": "2026-12-08T23:35:00-05:00",
+      "heading": "Bot page: a finished trade's chart now draws its target, trailing stop and option stop",
+      "items": [
+        "On a trade that has already sold, the option target, trailing stop and option stop are now lines on the chart too (for example \"\u2248 Target $0.92 (+100%)\" and \"\u2248 Opt stop $0.15 (\u221267%)\"), next to Entry, Exit and the stock stop.",
+        "They are estimates, marked \u2248: the stock price where the option would have been worth that much at your buy, worked out from what you paid, the strike and the stock price then (time decay after the buy is not counted). When the prices cannot be matched they stay listed under the chart instead, and the chart says why."
+      ]
+    },
+    {
       "at": "2026-12-08T23:15:00-05:00",
       "heading": "Bot page: each sell on a trade's chart shows its percent",
       "items": [
