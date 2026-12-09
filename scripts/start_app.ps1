@@ -75,6 +75,13 @@ else {
 if (-not (Test-FrontendUp)) {
     Write-Host "Starting frontend via the 24/7 watchdog task..."
     & schtasks.exe /Run /TN "AgenticAI-Trading-24x7" 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        # A new PC (2026-12-08, his "my app will work on any windows machine") has no 24/7 task: start the
+        # dev server directly, hidden, from the frontend folder.
+        Write-Host "No 24/7 task on this PC; starting the frontend directly..."
+        Start-Process -WindowStyle Hidden -FilePath "cmd.exe" -WorkingDirectory (Join-Path $repoRoot "frontend") `
+            -ArgumentList @("/c", "npx vite --host 0.0.0.0 --port 5173 > ..\frontend.out.log 2> ..\frontend.err.log")
+    }
     $deadline = (Get-Date).AddSeconds(90)
     while (-not (Test-FrontendUp)) {
         if ((Get-Date) -gt $deadline) { throw "Frontend did not come up on :5173 within 90s. Check artifacts\scanner_watchdog.log" }

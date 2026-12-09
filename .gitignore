@@ -111,3 +111,11 @@ artifacts/ai_picks_data/
 # Webull SDK token file (written only if a client is built without token_dir)
 conf/
 webull_trade_sdk.log*
+
+# 2026-12-08 (his "All changes push it to GitHub"): never upload these, even with "add everything".
+# Per-user broker logins (Schwab OAuth tokens) and personal chart layouts:
+artifacts/user_tokens/
+artifacts/user_chart_profiles/
+# Temporary files the app and tools leave behind:
+*.tmp
+artifacts/tmp*/
