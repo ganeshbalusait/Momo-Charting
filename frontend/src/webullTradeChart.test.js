@@ -9,21 +9,24 @@ import { spreadLabels, tagSides, tradeChartDays, tradeChartMarks, tradeChartResu
 
 const SPOT = 200.4;
 const DAY = "2026-12-08";
+// The contract's expiry. Not DAY: after 16:00 ET on DAY the chart model treats a DAY expiry as gone and draws
+// nothing, so these tests failed every evening. A far date keeps them independent of the clock.
+const EXPIRY = "2099-12-18";
 const priceOf = (side, strike) => {
   const intrinsic = side === "CALL" ? Math.max(SPOT - strike, 0) : Math.max(strike - SPOT, 0);
   return Math.round((intrinsic + Math.max(0.1, 2.2 - Math.abs(SPOT - strike) * 0.2)) * 100) / 100;
 };
 const row = (side, strike) => {
   const mark = priceOf(side, strike);
-  return { side, strike, expiry: DAY, days_to_expiration: 1, mark, bid: mark - 0.05, ask: Math.round((mark + 0.05) * 100) / 100,
+  return { side, strike, expiry: EXPIRY, days_to_expiration: 1, mark, bid: mark - 0.05, ask: Math.round((mark + 0.05) * 100) / 100,
     delta: side === "CALL" ? 0.45 : -0.45, gamma: 0.04, open_interest: 500, expected_move: 5 };
 };
 const CHAIN = {
-  underlyingPrice: SPOT, currentAtm: { expiry: DAY, expectedMove: 5 }, expiryExpectedMoves: { [DAY]: 5 },
+  underlyingPrice: SPOT, currentAtm: { expiry: EXPIRY, expectedMove: 5 }, expiryExpectedMoves: { [EXPIRY]: 5 },
   selectedExpiryChainRows: [190, 195, 200, 205, 210].flatMap((k) => [row("CALL", k), row("PUT", k)]),
 };
 const LEG = {
-  entryId: "e1", account: "margin", name: "Margin", ticker: "XYZ", side: "CALL", strike: 205, expiry: DAY, status: "open",
+  entryId: "e1", account: "margin", name: "Margin", ticker: "XYZ", side: "CALL", strike: 205, expiry: EXPIRY, status: "open",
   paid: 1.2, filled: 1, held: 1, qty: 1, stopStock: 198, targetStock: null,
   levels: { target: 2.4, optionStop: 0.6, stopPct: 50, stopStock: 198, trailStop: null },
 };
@@ -32,7 +35,7 @@ const LINK = legChartLink(LEG);
 test("the simple chart draws the same lines as the full chart, named as the Journal names them", () => {
   const { marks, note } = tradeChartMarks(LINK, CHAIN);
   assert.equal(note, "");
-  const full = projectRoiChartLines(buildProjectRoi({ rows: CHAIN.selectedExpiryChainRows, spot: SPOT, defaultExpiry: DAY,
+  const full = projectRoiChartLines(buildProjectRoi({ rows: CHAIN.selectedExpiryChainRows, spot: SPOT, defaultExpiry: EXPIRY,
     expiryExpectedMoves: CHAIN.expiryExpectedMoves, plan: legChartPlan(undefined, LINK) }));
   assert.deepEqual(marks.map((m) => [m.key, m.price]), full.map((l) => [l.key, l.price]));
   assert.deepEqual(marks.map((m) => m.label), ["Entry $1.20", "Target $2.40", "Stop 198.00", `Opt stop $0.60`]);

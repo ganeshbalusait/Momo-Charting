@@ -4825,7 +4825,7 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
   // the memo'd rows get ONE `columns` reference until the layout or the Time
   // switch changes (never a fresh array per poll).
   const liveColumnSource = showTimeColumn || newsOnly ? MOMX_LIVE_COLUMNS : MOMX_COLUMNS;
-  // Top 2 (Mag7) / Top 5 (Watchlist) column right after Symbol (momxTopRank.js).
+  // Top 2 (Mag7) / Top 5 (Watchlist, Liquid Movers, Breakout, EMA Touch) column right after Symbol (momxTopRank.js).
   const topRankN = newsOnly ? 0 : topRankSize(activeList);
   const liveColumnList = useMemo(
     () => applyLayout(withTopRankColumn(liveColumnSource, topRankN), columnLayout),

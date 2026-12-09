@@ -9,12 +9,20 @@ const row = (symbol, degree) => ({ symbol, highLow: degree === null ? null : { d
 // Tue 2026-12-08 10:00 ET = 15:00 UTC.
 const T10 = Date.UTC(2026, 11, 8, 15, 0, 0);
 
-test("Mag7 stars 2, Watchlist 5, other lists none", () => {
+test("Mag7 stars 2; Watchlist, Liquid Movers, Breakout and EMA Touch lists 5; other lists none", () => {
   assert.equal(topRankSize("Mag7"), 2);
   assert.equal(topRankSize("Watchlist"), 5);
-  assert.equal(topRankSize("Liquid Movers"), 0);
-  assert.equal(topRankSize(null), 0);
-  assert.equal(topRankSize("toString"), 0);
+  assert.equal(topRankSize("Liquid Movers"), 5);
+  for (const tf of ["Monthly", "Weekly", "Daily"]) {
+    assert.equal(topRankSize(tf + " Bull Breakout"), 5, tf);
+    assert.equal(topRankSize(tf + " Bear Breakout"), 5, tf);
+    assert.equal(topRankSize("21 EMA Touch " + tf), 5, tf);
+    assert.equal(topRankSize("50 EMA Touch " + tf), 5, tf);
+  }
+  for (const other of ["Chips", "Semis", "Movers", "Daily news", "VCP Daily", "Swing", "Daily Bull Breakout copy",
+    "my Daily Bull Breakout", "21 EMA Touch", "EMA Touch Daily", "Hourly Bull Breakout", "", null, undefined, 7, "toString"]) {
+    assert.equal(topRankSize(other), 0, String(other));
+  }
 });
 
 test("bull top N is highest H/L first, ties A to Z, no reading never starred", () => {

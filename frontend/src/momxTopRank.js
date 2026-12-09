@@ -1,4 +1,5 @@
-// Top-of-board star + count (his ask 2026-12-08: "mag7 top2 and watchlist top5").
+// Top-of-board star + count (his ask 2026-12-08: "mag7 top2 and watchlist top5";
+// later the same day Liquid Movers, the Bull/Bear Breakout and EMA Touch lists, top 5).
 //
 // The board's own default order is H/L: bull highest first, bear lowest first,
 // ties A->Z (momxCells sortRows). The top N rows of THAT order, over the whole
@@ -19,13 +20,24 @@
 import { etParts, isTradingDay } from "./marketSession.js";
 import { highLowSortValue } from "./momxCells.js";
 
-export const TOP_RANK_LISTS = Object.freeze({ Mag7: 2, Watchlist: 5 });
+export const TOP_RANK_LISTS = Object.freeze({ Mag7: 2, Watchlist: 5, "Liquid Movers": 5 });
+// His ask 2026-12-08: "Liquid movers, Bull/bear breakout, EMA touches scanner -
+// build same as mag7/watchlist star and top5". The Breakout and EMA Touch lists
+// carry their chart in the NAME ("Daily Bull Breakout", "21 EMA Touch Weekly"),
+// so they match by pattern; every timeframe gets the Top 5.
+export const TOP_RANK_PATTERNS = Object.freeze([
+  [/^(Monthly|Weekly|Daily) (Bull|Bear) Breakout$/, 5],
+  [/^\d+ EMA Touch (Monthly|Weekly|Daily)$/, 5],
+]);
 export const TOP_GAP_MS = 3 * 60 * 1000;
 export const TOP_RANK_STORAGE_KEY = "momx.topRank.v1";
 
 /** How many rows get the star on this list, or 0 when the list has none. */
 export function topRankSize(list) {
-  return Object.prototype.hasOwnProperty.call(TOP_RANK_LISTS, list) ? TOP_RANK_LISTS[list] : 0;
+  if (typeof list !== "string" || !list) return 0;
+  if (Object.prototype.hasOwnProperty.call(TOP_RANK_LISTS, list)) return TOP_RANK_LISTS[list];
+  const hit = TOP_RANK_PATTERNS.find(([pattern]) => pattern.test(list));
+  return hit ? hit[1] : 0;
 }
 
 /** Symbols in the board's default H/L order (bear: lowest first). Rows with no

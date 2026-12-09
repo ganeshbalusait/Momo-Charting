@@ -80,9 +80,25 @@ def test_watchlist_stars_five_including_rows_past_the_first_cut(tmp_path, monkey
     assert rank(body, "Watchlist", False) == ["DDD", "EEE", "FFF", "CCC", "BBB"]
 
 
+@pytest.mark.parametrize("list_name", ["Liquid Movers", "Daily Bull Breakout", "Weekly Bear Breakout", "21 EMA Touch Daily", "50 EMA Touch Monthly"])
+def test_movers_breakout_and_ema_lists_star_five(tmp_path, monkeypatch, list_name):
+    """His ask 2026-12-08: the same star and Top 5 on Liquid Movers, Bull/Bear Breakout and EMA Touch."""
+    rows = [hl_row(s, d) for s, d in [("AAA", 0.1), ("BBB", 0.2), ("CCC", 0.3)]]
+    rest = [hl_row(s, d) for s, d in [("DDD", 0.95), ("EEE", 0.8), ("FFF", 0.7), ("GGG", -0.2)]]
+    with running_worker(tmp_path, monkeypatch) as worker, running_api(worker_port=worker.port) as api:
+        worker.seed_board("Watchlist", board(list_name, rows, rest))
+        worker.seed_board("Watchlist", board(list_name, rows, rest, direction="bear"), direction="bear")
+        status, body = api.get(BOARD + "?list=Watchlist")
+        bear_status, bear_body = api.get(BOARD + "?list=Watchlist&dir=bear")
+    assert status == bear_status == 200, body
+    assert rank(body, list_name, False) == ["DDD", "EEE", "FFF", "CCC", "BBB"]
+    assert rank(bear_body, list_name, True) == ["GGG", "AAA", "BBB", "CCC", "FFF"]
+
+
 def test_other_lists_get_no_star(tmp_path, monkeypatch):
     with running_worker(tmp_path, monkeypatch) as worker, running_api(worker_port=worker.port) as api:
         worker.seed_board("Mag7", board("Mag7", [hl_row("NVDA", 1.0)]))
         status, body = api.get(BOARD + "?list=Mag7")
     assert status == 200
-    assert rank(body, "Liquid Movers", False) == []
+    for name in ("Chips", "Movers", "VCP Daily", "Daily news"):
+        assert rank(body, name, False) == [], name

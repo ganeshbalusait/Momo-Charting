@@ -1,5 +1,5 @@
 // MomX Scanner Top 2 / Top 5 star (his ask 2026-12-08: "mag7 top2 and
-// watchlist top5"). A gold star next to the ticker while it sits in the top N
+// watchlist top5"; later Liquid Movers, Bull/Bear Breakout, EMA Touch: top 5). A gold star next to the ticker while it sits in the top N
 // of the board's default H/L order, and a "Top N" column right after Symbol
 // with today's count. Label only: nothing is hidden or re-sorted.
 //
@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 
 import { PHONE, e2eTest, overflowsSideways, withApp } from "./harness.mjs";
-import { boardReads, boardReady, liveHeaderKeys } from "./scanner-board-fixtures.mjs";
+import { boardReads, boardReady, emaList, listsFixture, liveHeaderKeys } from "./scanner-board-fixtures.mjs";
 
 const VIEW = "MomX Scanner";
 const MAIN = "table.momx-table:not(.momx-history-table):not(.momx-other-side-table)";
@@ -103,6 +103,50 @@ e2eTest("Watchlist reads Top 5; a list without a top has no star and no column",
     await boardReady(app.page);
     assert.equal(await app.page.locator(`${MAIN} thead th[data-col='topRank']`).count(), 0);
     assert.equal(await app.page.locator(`${MAIN} [data-testid='momx-top-star']`).count(), 0);
+    assert.deepEqual(app.pageErrors, []);
+  });
+});
+
+// His ask 2026-12-08: "Liquid movers, Bull/bear breakout, EMA touches scanner -
+// build same as mag7/watchlist star and top5".
+const listEntry = (name) => ({ name, count: 3, builtAt: "2026-12-08T15:00:00+00:00", warming: false, builtIn: true });
+for (const [list, entry] of [
+  ["Liquid Movers", listEntry("Liquid Movers")],
+  ["Daily Bull Breakout", listEntry("Daily Bull Breakout")],
+  ["Daily Bear Breakout", listEntry("Daily Bear Breakout")],
+  ["21 EMA Touch Daily", emaList("Daily")],
+]) {
+  e2eTest(`${list} reads Top 5 after Symbol with the star`, async () => {
+    const reads = boardReads({ lists: () => listsFixture({ extra: [entry], active: list }) });
+    await withApp({ view: VIEW, clockAt: AT_10, storage: storage(list), fakeReads: reads }, async (app) => {
+      await boardReady(app.page);
+      await app.page.locator(`${MAIN} thead th[data-col='topRank']`).waitFor({ timeout: 15_000 });
+      assert.equal((await app.page.locator(`${MAIN} thead th[data-col='topRank']`).innerText()).trim(), "Top 5");
+      const keys = await liveHeaderKeys(app.page, MAIN);
+      assert.equal(keys[keys.indexOf("symbol") + 1], "topRank", keys.join(","));
+      await app.page.locator(`${MAIN} [data-testid='momx-top-star']`).first().waitFor({ timeout: 15_000 });
+      assert.deepEqual(await starred(app.page), ["AAPL", "NVDA"], "every ranked match of a 3-ticker list is in a top 5");
+      assert.ok(app.reads.some((r) => r.path === "/api/momx-scanner" && new URLSearchParams(r.search).get("list") === list), "read the chosen list");
+      assert.equal(app.writes.length, 0);
+      assert.deepEqual(app.pageErrors, []);
+    });
+  });
+}
+
+e2eTest("on a phone Liquid Movers shows the star and Top 5 on screen", async () => {
+  const reads = boardReads({ lists: () => listsFixture({ extra: [listEntry("Liquid Movers")], active: "Liquid Movers" }) });
+  await withApp({ view: VIEW, clockAt: AT_10, viewport: PHONE, storage: storage("Liquid Movers"), fakeReads: reads }, async (app) => {
+    await boardReady(app.page);
+    const star = app.page.locator(`${MAIN} [data-testid='momx-top-star']`).first();
+    await star.waitFor({ timeout: 15_000 });
+    const head = app.page.locator(`${MAIN} thead th[data-col='topRank']`);
+    await head.scrollIntoViewIfNeeded();
+    assert.equal((await head.innerText()).trim(), "Top 5");
+    for (const el of [star, head]) {
+      const box = await el.boundingBox();
+      assert.ok(box && box.x >= 0 && box.x + box.width <= PHONE.width, JSON.stringify(box));
+    }
+    assert.equal(await overflowsSideways(app.page), false);
     assert.deepEqual(app.pageErrors, []);
   });
 });
