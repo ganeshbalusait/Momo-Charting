@@ -3,12 +3,12 @@
 // as dashed lines. "Full chart ›" opens Charts & OI on the trade, where Stop and Target are dragged.
 // 2026-12-08 "Show that also where it hit ?": every buy and sell is a dot on the stock line at its time, with the
 // price and why it sold; a trade that spans days gets a tab per day. A finished trade opens here too (no levels to
-// move, so no Full chart).
+// move, so no Full chart); since the evening of 12-08 it draws that trade's Entry, Exit and stock stop lines.
 // Reads only: the day's 5m closes (/api/momx-scanner/daybars) and the option chain the ticker card reads.
 import { useEffect, useMemo, useState } from "react";
 import { dayChartModel } from "./momxDayChart.js";
 import { loadChain, useDayBars } from "./MomxTickerCard.jsx";
-import { spreadLabels, tagSides, tradeChartMarks, tradeChartDays } from "./webullTradeChart.js";
+import { finishedTradeMarks, spreadLabels, tagSides, tradeChartMarks, tradeChartDays } from "./webullTradeChart.js";
 
 const WIDTH = 360;
 const HEIGHT = 180;
@@ -36,7 +36,14 @@ export default function WebullTradeChart({ leg, onClose, onFullChart }) {
   const shown = days.find((d) => d.day === pick) || days[days.length - 1] || null;
   const day = useDayBars(ticker || null, shown && !shown.today ? shown.day : "");
   const chain = useChain(link ? ticker : "");
-  const { marks, note } = useMemo(() => (link && chain.done ? tradeChartMarks(link, chain.payload) : { marks: [], note: "" }), [link, chain]);
+  const { marks, note } = useMemo(() => {
+    if (link) return chain.done ? tradeChartMarks(link, chain.payload) : { marks: [], note: "" };
+    // A finished trade (2026-12-08 "I dont see the entry, exit & stop loss"): its own Entry, Exit and stock stop,
+    // placed where it bought and sold on the drawn day.
+    if (!day) return { marks: [], note: "" };
+    const placed = dayChartModel(day.bars, null, { width: WIDTH, height: HEIGHT, points: fills });
+    return placed ? finishedTradeMarks(leg?.chartLevels, placed.points) : { marks: [], note: "" };
+  }, [link, chain, day, fills, leg]);
   const model = useMemo(() => (day ? dayChartModel(day.bars, null, { width: WIDTH, height: HEIGHT, marks, points: fills }) : null), [day, marks, fills]);
   const labelYs = useMemo(() => (model ? spreadLabels(model.marks, HEIGHT, LABEL_GAP) : []), [model]);
   const sides = useMemo(() => (model ? tagSides(model.points, HEIGHT) : []), [model]);

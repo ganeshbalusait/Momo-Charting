@@ -62,6 +62,37 @@ export function tradeChartMarks(link, chain, current = undefined) {
   return { marks, note: "" };
 }
 
+/**
+ * A FINISHED trade's lines (2026-12-08, his "I dont see the entry, exit & stop loss" on a closed SPY put): the open
+ * trade's lines come from today's option chain, which says nothing about a trade that is over, so these come from
+ * what the trade itself recorded. `points` are the chart's placed fills ({kind, price, why, tone, stock}); `levels`
+ * the leg's own levels (stock prices only are drawn: stopStock, targetStock).
+ *   Entry  - the stock price where it bought ("Entry $0.46"), white
+ *   Exit   - the stock price at each sell ("Exit $0.59"), green when sold above the buy, red below
+ *   Stop   - his stock stop ("Stock stop 724.50"), red; "Your target 204.00" green
+ * The option-price levels (Target $0.92, option stop, trailing stop) cannot be put on the stock line once the trade
+ * is over; the note says so and the row under the chart lists them.
+ */
+export function finishedTradeMarks(levels, points) {
+  const list = Array.isArray(points) ? points : [];
+  const marks = [];
+  const buy = list.find((p) => p && p.kind === "buy" && Number.isFinite(Number(p.stock)));
+  if (buy) marks.push({ key: "entry", price: Number(buy.stock), label: buy.price ? `Entry ${money(buy.price)}` : "Entry", tone: "entry" });
+  const sells = list.filter((p) => p && p.kind === "sell" && Number.isFinite(Number(p.stock)));
+  sells.forEach((p, i) => {
+    const up = p.tone === "up";
+    marks.push({ key: `exit-${i}`, price: Number(p.stock), label: p.price ? `Exit ${money(p.price)}` : "Exit", tone: up ? "exit-up" : "exit-down" });
+  });
+  const lv = levels && typeof levels === "object" ? levels : {};
+  const stop = Number(lv.stopStock);
+  if (lv.stopStock !== null && lv.stopStock !== undefined && stop > 0) marks.push({ key: "stop", price: stop, label: `Stock stop ${level(stop)}`, tone: "stop" });
+  const mine = Number(lv.targetStock);
+  if (lv.targetStock !== null && lv.targetStock !== undefined && mine > 0) marks.push({ key: "mine", price: mine, label: `Your target ${level(mine)}`, tone: "target" });
+  const optionOnly = ["target", "optionStop", "trailStop"].some((k) => Number(lv[k]) > 0);
+  const note = optionOnly ? "Target, trailing stop and option stop are option prices, listed below; once a trade is over they cannot be placed on the stock line." : "";
+  return { marks, note };
+}
+
 /** Label heights for the marks (y in the chart's own units), pushed apart by at least `gap` so two near levels
  *  (the stock stop and the option stop) stay readable. Kept inside 0..height. Same order as given. */
 export function spreadLabels(marks, height, gap) {

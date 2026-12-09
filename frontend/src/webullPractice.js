@@ -237,6 +237,16 @@ function simText(sim) {
 }
 
 /** The app's own trades in Webull, one row per account, with the simulation's result under the P&L. */
+// 2026-12-08 (his "I dont see the entry, exit & stop loss"): the numbers behind levelItems, for the chart.
+function chartLevelsOf(leg) {
+  const lv = leg && leg.levels && typeof leg.levels === "object" ? leg.levels : {};
+  const pick = (...vals) => { for (const v of vals) { const n = num(v); if (n !== null && n > 0) return n; } return null; };
+  return {
+    stopStock: pick(lv.stopStock, leg?.stopStock), targetStock: pick(lv.targetStock, leg?.targetStock),
+    target: pick(lv.target), optionStop: pick(lv.optionStop), trailStop: pick(lv.trailStop),
+  };
+}
+
 // 2026-12-03 (his "Just show here 1. Targets and stop loss"): the levels the exit rule works to, the one hit marked.
 function levelItems(levels) {
   if (!levels || typeof levels !== "object") return [];
@@ -295,6 +305,8 @@ export function legRows(view) {
     stopLabel: stopLabel(leg),
     stopping: ACTIVE.has(leg.status) && (leg.sellAll || leg.stopAsked) ? "Selling all" : "",
     levels: levelItems(leg.levels),
+    // raw numbers for the simple chart's lines on a finished trade (webullTradeChart.finishedTradeMarks)
+    chartLevels: chartLevelsOf(leg),
     outcome: String(leg.outcome?.label || ""),
     outcomeKey: String(leg.outcome?.key || ""),
     outcomeDetail: String(leg.outcome?.detail || ""),

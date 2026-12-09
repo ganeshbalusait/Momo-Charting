@@ -5,7 +5,7 @@ import test from "node:test";
 import { dayChartModel } from "./momxDayChart.js";
 import { buildProjectRoi, projectRoiChartLines } from "./chartProjectRoi.js";
 import { legChartLink, legChartPlan, legFills, legRows } from "./webullPractice.js";
-import { spreadLabels, tagSides, tradeChartDays, tradeChartMarks, tradeChartResult } from "./webullTradeChart.js";
+import { finishedTradeMarks, spreadLabels, tagSides, tradeChartDays, tradeChartMarks, tradeChartResult } from "./webullTradeChart.js";
 
 const SPOT = 200.4;
 const DAY = "2026-12-08";
@@ -151,4 +151,44 @@ test("tags of a quick in-and-out go either side of the line: the higher dot's ab
   assert.deepEqual(tagSides([{ x: 100, y: 100 }, { x: 110, y: 120 }], 180), ["above", "below"]);
   assert.deepEqual(tagSides([{ x: 10, y: 20 }, { x: 300, y: 120 }], 180), ["below", "above"], "far apart: above unless near the top");
   assert.deepEqual(tagSides([], 180), []);
+});
+
+// 2026-12-08 evening, his "I dont see the entry, exit & stop loss" on a finished SPY 717 put (bought $0.46, sold $0.59
+// on the trailing stop, stock stop 724.50, target $0.92): a finished trade draws its own Entry, Exit and stock stop.
+test("a finished trade draws Entry where it bought, Exit where it sold and its stock stop", () => {
+  const t = (h, m) => Date.UTC(2026, 11, 8, h + 5, m) / 1000;
+  const bars = [[t(10, 30), 723.1], [t(10, 35), 722.4], [t(10, 40), 721.2], [t(10, 45), 720.6], [t(10, 50), 722.9]];
+  const put = { ...LEG, ticker: "SPY", side: "PUT", strike: 717, status: "closed", paid: 0.46, held: 0, sold: 1,
+    buy: { filled: 1, price: 0.46, filledAt: at("2026-12-08T10:40:12-05:00") },
+    sells: [{ filled: 1, price: 0.59, filledAt: at("2026-12-08T10:48:30-05:00"), status: "FILLED" }],
+    events: [{ at: "2026-12-08T10:48:20-05:00", text: "Trailing stop: the bid $0.59 fell under the $0.60 trail, selling 1." }],
+    stopStock: 724.5, levels: { target: 0.92, targetHit: true, optionStop: 0.15, stopPct: 66, stopStock: 724.5, trailStop: 0.6 } };
+  const [row] = legRows({ legs: [put] });
+  assert.equal(row.chart, null);
+  assert.deepEqual(row.chartLevels, { stopStock: 724.5, targetStock: null, target: 0.92, optionStop: 0.15, trailStop: 0.6 });
+  const placed = dayChartModel(bars, null, { width: 360, height: 180, points: row.fills });
+  const { marks, note } = finishedTradeMarks(row.chartLevels, placed.points);
+  assert.deepEqual(marks.map((m) => [m.key, m.price, m.label, m.tone]), [
+    ["entry", 721.2, "Entry $0.46", "entry"],
+    ["exit-0", 720.6, "Exit $0.59", "exit-up"],
+    ["stop", 724.5, "Stock stop 724.50", "stop"],
+  ]);
+  assert.match(note, /option prices, listed below/);
+  // The drawn chart keeps all three lines in view, the stop above the day's line included.
+  const model = dayChartModel(bars, null, { width: 360, height: 180, marks, points: row.fills });
+  assert.deepEqual(model.marks.map((m) => m.key), ["entry", "exit-0", "stop"]);
+  assert.ok(model.marks.every((m) => m.y >= 0 && m.y <= 180));
+  assert.ok(model.marks[2].y < model.marks[0].y, "the stock stop of a put sits above the entry");
+});
+
+test("a finished trade sold at a loss gets a red Exit; his own stock target is drawn; no levels, no note", () => {
+  const pts = [{ kind: "buy", price: 1.2, stock: 100, tone: "buy" }, { kind: "sell", price: 0.6, stock: 98, tone: "down" },
+    { kind: "sell", price: 2.0, stock: 104, tone: "up" }];
+  const { marks, note } = finishedTradeMarks({ stopStock: 97, targetStock: 105 }, pts);
+  assert.deepEqual(marks.map((m) => [m.key, m.label, m.tone]), [
+    ["entry", "Entry $1.20", "entry"], ["exit-0", "Exit $0.60", "exit-down"], ["exit-1", "Exit $2.00", "exit-up"],
+    ["stop", "Stock stop 97.00", "stop"], ["mine", "Your target 105.00", "target"]]);
+  assert.equal(note, "");
+  assert.deepEqual(finishedTradeMarks(null, []), { marks: [], note: "" });
+  assert.deepEqual(finishedTradeMarks({ stopStock: 0, targetStock: null }, [{ kind: "buy", price: 1, stock: NaN }]), { marks: [], note: "" });
 });

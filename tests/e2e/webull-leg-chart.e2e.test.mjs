@@ -138,7 +138,13 @@ for (const [label, viewport] of [["desktop", undefined], ["phone", PHONE]]) {
       const fillList = await pop.locator(`${tid("wb-trade-chart-fill-list")} li`).allInnerTexts();
       assert.deepEqual(fillList.map((t) => t.replace(/\s+/g, " ").trim()), ["9:40 AM Bought 1 at $0.50", "10:31 AM Sold 1 at $0.20 · Option stop"]);
       assert.equal(await pop.locator(tid("wb-trade-chart-full")).count(), 0);
-      assert.equal(await pop.locator("svg line.wb-tc-level").count(), 0, "no levels to move on a finished trade");
+      // 2026-12-08 evening "I dont see the entry, exit & stop loss": its own Entry, Exit and stock stop lines, labelled.
+      await pop.locator("svg line.wb-tc-level").nth(2).waitFor({ state: "attached", timeout: 10_000 });  // a flat line has no height
+      assert.deepEqual(await pop.locator("svg line.wb-tc-level").evaluateAll((els) => els.map((el) => [el.dataset.key, el.getAttribute("class")])),
+        [["entry", "wb-tc-level is-entry"], ["exit-0", "wb-tc-level is-exit-down"], ["stop", "wb-tc-level is-stop"], ["mine", "wb-tc-level is-target"]]);
+      assert.deepEqual((await pop.locator(`${tid("wb-trade-chart-labels")} li`).allInnerTexts()).map((t) => t.trim()),
+        ["Entry $0.50", "Exit $0.20", "Stock stop 98.50", "Your target 112.00"]);
+      assert.match(await pop.locator(tid("wb-trade-chart-note")).innerText(), /option prices, listed below/);
       if (viewport) assert.equal(await overflowsSideways(page), false);
       await page.keyboard.press("Escape");
 
