@@ -3,7 +3,7 @@
 // and the RVOL timeframes stay.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { strategyTags, skittlesBreaks, rvolBuilding, setMomxSimpleSetup } from "./momxFilters.js";
+import { strategyTags, skittlesBreaks, rvolBuilding, setMomxSimpleSetup, setupTagKey } from "./momxFilters.js";
 
 const AT = Date.parse("2026-09-28T10:30:00-04:00");
 const barAt = (hm) => Date.parse("2026-09-28T" + hm + ":00-04:00") / 1000;
@@ -333,4 +333,22 @@ test("hotPick: 🔥1 / 🔥2 for the Symbol column, nothing for other rows", () 
   assert.equal(hotPick(null), null);
   // A leader stamp without a time still shows the rank.
   assert.equal(hotPick({ symbol: "Y", hotLeader: { rank: 1, sector: "Quantum" } }).title.startsWith("🔥#1 of today's hot Quantum sector."), true);
+});
+
+test("two Skittles pills in one row get different React keys (the duplicate 'skit' key warning)", () => {
+  const ev = (hm, what) => ({ at: "2026-09-28T" + hm + ":00-04:00", what });
+  const row = {
+    symbol: "M",
+    skittles: { "2h": { bg: "cyan" }, D: { bg: "lime" } },
+    gradeFresh: { timeline: [ev("10:05", "SKIT 2h bg cyan"), ev("10:20", "SKIT D bg lime")] },
+  };
+  const pills = skittlesBreaks(row, AT);
+  assert.equal(pills.length, 2);
+  assert.ok(pills.every((p) => p.key === "skit"));
+  const keys = pills.map((p, i) => setupTagKey(p, i));
+  assert.equal(new Set(keys).size, 2, keys.join(" / "));
+  // Every other tag keeps its plain key.
+  assert.equal(setupTagKey({ key: "hotlead", text: "#1 Crypto" }, 3), "hotlead");
+  // Two identical pills still differ by position.
+  assert.notEqual(setupTagKey(pills[0], 0), setupTagKey(pills[0], 1));
 });

@@ -31,6 +31,10 @@ const cardReads = (news) => ({
   "GET /api/momx-scanner/daybars": { json: { symbol: "NVDA", day: "2026-11-03",
     bars: [[1762182000, 180.1], [1762182300, 181.4], [1762182600, 180.9], [1762182900, 182.4]], low: 180.1, high: 182.4 } },
   "GET /api/oi-finder": { json: { symbol: "NVDA", callRows: [], putRows: [], errors: [] } },
+  // Spreads are a fixture too: the live server's answer changes with the day
+  // (every Mag7 name had one on 2026-12-09), and the dim-state check needs
+  // empty Spread cells on screen. NVDA has one, so a filled cell shows too.
+  "GET /api/momx-scanner/option-spreads": { json: { spreads: { NVDA: { cls: "OK", medPct: 3.2, medUsd: 0.05 } } } },
 });
 
 async function openScanner({ viewport = MONITOR, news } = {}, fn) {

@@ -350,7 +350,20 @@ def test_the_route_answers_by_session(saved_charts, monkeypatch, question, at, e
 REAL = Path(os.environ.get("AGX_REAL_ARTIFACTS", r"C:\GANESH\AgenticAI-Trading 7\AgenticAI-Trading 2\artifacts"))
 
 
-@pytest.mark.skipif(not (REAL / "oi_chart_cache" / "NVDA.json.gz").exists(), reason="the real saved charts are not on this PC")
+def _readable(path: Path) -> bool:
+    """True when this login can open the real file. The app that starts at boot
+    runs under its own account and its saved charts can be unreadable here
+    (Access is denied): then these read-only checks cannot run on this PC."""
+    try:
+        with open(path, "rb") as handle:
+            handle.read(2)
+        return True
+    except OSError:
+        return False
+
+
+@pytest.mark.skipif(not all(_readable(REAL / "oi_chart_cache" / f"{s}.json.gz") for s in ("NVDA", "SPY")),
+                    reason="the real saved charts are not on this PC or this login cannot read them")
 @pytest.mark.parametrize("symbol", ["NVDA", "SPY"])
 def test_real_saved_chart_split_by_session_read_only(symbol, monkeypatch, capsys):
     """Reads the real saved chart file (never writes) with the child's sum in this process; prints what it shows."""
@@ -451,7 +464,8 @@ def test_with_no_spy_chart_the_calendar_is_the_newest_weekday_whose_close_has_pa
     assert "NVDA is down after hours, not up." in current and not any("stops at the" in line for line in current)
 
 
-@pytest.mark.skipif(not (REAL / "oi_chart_cache" / "AXP.json.gz").exists(), reason="the real saved AXP chart is not on this PC")
+@pytest.mark.skipif(not _readable(REAL / "oi_chart_cache" / "AXP.json.gz"),
+                    reason="the real saved AXP chart is not on this PC or this login cannot read it")
 def test_real_axp_chart_asked_two_sessions_later_read_only(world, monkeypatch):
     """The real AXP.json.gz (copied into the scratch folder; the real one is only read), asked at 00:07 ET two
     weekdays after its newest regular session, with no SPY chart: the calendar says a newer session has closed, so

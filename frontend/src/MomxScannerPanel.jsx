@@ -120,6 +120,7 @@ import {
   setRuleRecord,
   selectedSetupRules,
   hotPick,
+  setupTagKey,
 } from "./momxFilters.js";
 
 import MomxGradeWhy from "./MomxGradeWhy.jsx";
@@ -2686,9 +2687,11 @@ function gradeCell(column, row, onOpenGrade, base = "momx-cell", asOfMs = undefi
         ) : null}
         {/* V2 / V3 / "D2 #n" - inside this cell, not a new column (his ask,
             2026-09-23). The worker decides them (momx/strategy.py). */}
-        {tags.filter((tag) => tag.key !== "bolt").map((tag) => (
+        {/* key: Skittles can show several pills at once (one per cross time and
+            colour), all with tag.key "skit" - their text tells them apart. */}
+        {tags.filter((tag) => tag.key !== "bolt").map((tag, index) => (
           <span
-            key={tag.key}
+            key={setupTagKey(tag, index)}
             className={"momx-strategy-tag is-" + tag.key + (tag.color ? " is-color-" + tag.color : "") + (tag.fresh ? " is-fresh" : "") + (tag.gone ? " is-gone" : "") + (tag.strong ? " is-strong" : "")}
             title={tag.title}
             data-testid={"momx-strategy-tag-" + tag.key}

@@ -35,6 +35,12 @@ function scanner({ rows = [row("NVDA", 8, "STRONG", 4), row("AAPL", 5, "MODERATE
 
 async function cards(page) {
   await page.locator(CARDS).nth(3).waitFor({ timeout: 90_000 });
+  // The cards paint before the first scanner read lands (Matches 0, no live
+  // tapes); wait for the answer itself, not just for the cards to exist.
+  await page.waitForFunction((selector) => {
+    const live = [...document.querySelectorAll(selector)].find((card) => /Live tapes/.test(card.textContent || ""));
+    return Boolean(live && /\d+\/[1-9]/.test(live.querySelector("strong")?.textContent || ""));
+  }, CARDS, { timeout: 30_000 });
   const out = {};
   for (const card of await page.locator(CARDS).all()) {
     const label = (await card.locator(".scanner-overview-heading b").innerText()).trim();

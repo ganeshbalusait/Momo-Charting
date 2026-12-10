@@ -498,7 +498,19 @@ REAL = Path(os.environ.get("AGX_REAL_ARTIFACTS", r"C:\GANESH\AgenticAI-Trading 7
 VERIFIED = {"SPY": (-0.98, -1.36), "NVDA": (-3.69, -5.89), "AVGO": (-5.90, -3.83), "GOOGL": (-1.63, -3.00)}
 
 
-@pytest.mark.skipif(not all((REAL / f"{s}.json.gz").exists() for s in VERIFIED), reason="the real saved charts are not on this PC")
+def _readable(path: Path) -> bool:
+    """True when this login can open the real file: the app that starts at boot
+    runs under its own account and its saved charts can be unreadable here."""
+    try:
+        with open(path, "rb") as handle:
+            handle.read(2)
+        return True
+    except OSError:
+        return False
+
+
+@pytest.mark.skipif(not all(_readable(REAL / f"{s}.json.gz") for s in VERIFIED),
+                    reason="the real saved charts are not on this PC or this login cannot read them")
 def test_real_saved_tapes_give_the_verified_friday_morning_read_only(tmp_path, monkeypatch):
     """Copies of the real files in a scratch folder (never written), the child's sum in this process."""
     from test_momx_chat_search_acceptance import _child_in_process

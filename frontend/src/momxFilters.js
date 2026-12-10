@@ -1375,6 +1375,14 @@ const SIMPLE_KEEP = (t) => ["bolt", "go", "go-rvol-macd", "go-rvol-macd-bear", "
  * strongest names fixed when the sector lit - the pick the Nov 9-Dec 8 back-test
  * liked - as {rank, sector, clock, text, title}, or null.
  */
+// React key for one Setup tag. Most keys appear once per row, but Skittles
+// gives one "skit" pill per cross time and colour, so the key carries the
+// pill's text; the position only breaks a tie of two identical pills.
+export function setupTagKey(tag, index) {
+  const key = String((tag && tag.key) || "tag");
+  return key === "skit" || key.startsWith("chart-") ? key + "|" + String((tag && tag.text) || "") + "|" + index : key;
+}
+
 export function hotPick(row) {
   const lead = row && row.hotLeader && Number.isFinite(Number(row.hotLeader.rank)) ? row.hotLeader : null;
   if (!lead || Number(lead.rank) < 1) return null;
