@@ -32,18 +32,32 @@ function keysList(defaultKeys) {
   return uniqueStrings(defaultKeys, null);
 }
 
-export function defaultLayout(defaultKeys) {
-  return { version: LAYOUT_VERSION, order: keysList(defaultKeys), hidden: [] };
+// Columns hidden until the trader shows them (2026-12-10, his ask: hide "Record").
+// A key here is hidden ONCE in every layout - new or already saved - and the
+// layout remembers that in `seenHidden`, so showing it again from the column
+// menu sticks. Callers pass this list; without it a layout has no seenHidden.
+export const MOMX_DEFAULT_HIDDEN_KEYS = Object.freeze(["jev"]);
+
+function defaultHiddenList(defaultHidden, keys) {
+  const known = new Set(keys);
+  return uniqueStrings(defaultHidden, known).filter((key) => !LOCKED_KEYS.has(key));
+}
+
+export function defaultLayout(defaultKeys, defaultHidden) {
+  const order = keysList(defaultKeys);
+  if (!Array.isArray(defaultHidden)) return { version: LAYOUT_VERSION, order, hidden: [] };
+  const hidden = defaultHiddenList(defaultHidden, order);
+  return { version: LAYOUT_VERSION, order, hidden, seenHidden: hidden.slice() };
 }
 
 // Repair a stored layout against today's column set: unknown keys are dropped,
 // keys added since it was saved are inserted after their nearest default
 // predecessor (so a new column lands where it would by default, relative to
 // wherever the trader moved its neighbour), and locked keys are never hidden.
-export function normalizeLayout(layout, defaultKeys) {
+export function normalizeLayout(layout, defaultKeys, defaultHidden) {
   const keys = keysList(defaultKeys);
   if (!layout || typeof layout !== "object" || layout.version !== LAYOUT_VERSION) {
-    return defaultLayout(keys);
+    return defaultLayout(keys, defaultHidden);
   }
   const known = new Set(keys);
   const order = uniqueStrings(layout.order, known);
@@ -62,7 +76,14 @@ export function normalizeLayout(layout, defaultKeys) {
     present.add(key);
   });
   const hidden = uniqueStrings(layout.hidden, known).filter((key) => !LOCKED_KEYS.has(key));
-  return { version: LAYOUT_VERSION, order, hidden };
+  if (!Array.isArray(defaultHidden)) return { version: LAYOUT_VERSION, order, hidden };
+  const seenHidden = uniqueStrings(layout.seenHidden, null);
+  for (const key of defaultHiddenList(defaultHidden, keys)) {
+    if (seenHidden.includes(key)) continue;
+    seenHidden.push(key);
+    if (!hidden.includes(key)) hidden.push(key);
+  }
+  return { version: LAYOUT_VERSION, order, hidden, seenHidden };
 }
 
 // Reorder `columns` by the layout and drop the hidden ones. Column objects keep
@@ -273,13 +294,13 @@ export function effectiveSort(sort, visibleColumns, defaultSort) {
   return fallback;
 }
 
-export function readStoredLayout(defaultKeys) {
+export function readStoredLayout(defaultKeys, defaultHidden) {
   try {
     const raw = window.localStorage.getItem(LAYOUT_STORAGE_KEY);
-    if (!raw) return defaultLayout(defaultKeys);
-    return normalizeLayout(JSON.parse(raw), defaultKeys);
+    if (!raw) return defaultLayout(defaultKeys, defaultHidden);
+    return normalizeLayout(JSON.parse(raw), defaultKeys, defaultHidden);
   } catch {
-    return defaultLayout(defaultKeys);
+    return defaultLayout(defaultKeys, defaultHidden);
   }
 }
 

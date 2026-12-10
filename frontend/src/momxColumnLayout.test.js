@@ -431,3 +431,43 @@ test("live board: no column sorted means H/L, never a blank 'no sort' (his rule 
   assert.deepEqual(liveSavedSort({ key: "pctChange", direction: "asc" }, bull), { key: "pctChange", direction: "asc" });
   assert.equal(liveSavedSort(null, bull), bull);
 });
+
+// ---- Record hidden by default (2026-12-10, his ask: hide "Record") ----
+import { MOMX_DEFAULT_HIDDEN_KEYS, defaultLayout as freshLayout, normalizeLayout as repair, toggleHidden as flip } from "./momxColumnLayout.js";
+
+const BOARD_KEYS = ["industry", "symbol", "setup", "fresh", "news", "jev", "event"];
+
+test("Record is the one column hidden by default", () => {
+  assert.deepEqual([...MOMX_DEFAULT_HIDDEN_KEYS], ["jev"]);
+  const layout = freshLayout(BOARD_KEYS, MOMX_DEFAULT_HIDDEN_KEYS);
+  assert.deepEqual(layout.hidden, ["jev"]);
+  assert.deepEqual(layout.seenHidden, ["jev"]);
+  assert.deepEqual(layout.order, BOARD_KEYS);
+});
+
+test("a layout saved before the change gets Record hidden once, keeping the trader's own choices", () => {
+  const saved = { version: 1, order: ["symbol", "industry", "setup", "fresh", "news", "jev", "event"], hidden: ["news"] };
+  const layout = repair(saved, BOARD_KEYS, MOMX_DEFAULT_HIDDEN_KEYS);
+  assert.deepEqual(layout.hidden, ["news", "jev"]);
+  assert.deepEqual(layout.order, saved.order);
+  assert.deepEqual(layout.seenHidden, ["jev"]);
+});
+
+test("Record shown again from the column menu stays shown on the next open", () => {
+  const hidden = repair({ version: 1, order: BOARD_KEYS, hidden: [] }, BOARD_KEYS, MOMX_DEFAULT_HIDDEN_KEYS);
+  const shown = flip(hidden, "jev");
+  assert.deepEqual(shown.hidden, []);
+  const reopened = repair(JSON.parse(JSON.stringify(shown)), BOARD_KEYS, MOMX_DEFAULT_HIDDEN_KEYS);
+  assert.deepEqual(reopened.hidden, []);
+  assert.deepEqual(reopened.seenHidden, ["jev"]);
+});
+
+test("callers that pass no default-hidden list get the old layout shape", () => {
+  assert.deepEqual(freshLayout(BOARD_KEYS), { version: 1, order: BOARD_KEYS, hidden: [] });
+  assert.deepEqual(repair({ version: 1, order: BOARD_KEYS, hidden: [] }, BOARD_KEYS), { version: 1, order: BOARD_KEYS, hidden: [] });
+});
+
+test("a default-hidden key the board does not have, or Symbol, is never hidden", () => {
+  const layout = freshLayout(["industry", "symbol"], ["jev", "symbol"]);
+  assert.deepEqual(layout.hidden, []);
+});

@@ -1,6 +1,7 @@
 import { readScannerSort, writeScannerSort } from "./scannerSortPreferences.js";
 import { Fragment, createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { draggedFreshWidth, fitZoom, readFreshWidth, writeFreshWidth } from "./momxFitWidth.js";
 import { TOS_LINK_GROUPS, sendTickerToCharts, warmTickerForCharts, tosLinkGroup } from "./tosLinkGroups.js";
 import { createScannerRequestScope, isAbortError } from "./scannerRequestScope.js";
 import { readScannerBoard } from "./scannerBoardRead.js";
@@ -137,6 +138,7 @@ import {
   liveSavedSort,
   HL_BOLT_SORT,
   readStoredLayout,
+  MOMX_DEFAULT_HIDDEN_KEYS,
   writeStoredLayout,
 } from "./momxColumnLayout.js";
 import {
@@ -412,6 +414,117 @@ const EMPTY_SELECTION = new Set();
 // One shared empty Set for "nothing is starred", so the memo below returns an
 // identical reference between builds and never re-renders the whole board.
 const EMPTY_STARS = new Set();
+
+// Fit the board to the screen (2026-12-10, momxFitWidth.js): the table box is
+// drawn just small enough that every column is on screen. While it is shrunk
+// the box is max-content wide, so the table's own width (not a width stretched
+// to the screen) is what is measured; at full size it fills the board as
+// before. Re-measured when the screen, the columns or the rows change width.
+// Sets data-fit on the box (the zoom, or "1") for the tests.
+function useFitBoardZoom() {
+  const boxRef = useRef(null);
+  const watched = useRef({ box: null, observer: null });
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    const seen = watched.current;
+    if (seen.box === box) return;
+    if (seen.observer) seen.observer.disconnect();
+    seen.observer = null;
+    seen.box = box;
+    if (!box || typeof window === "undefined") return;
+    const view = box.closest(".momx-scanner-view");
+    const panel = box.closest(".momx-scanner-panel");
+    const write = () => {
+      const table = box.querySelector(":scope > table");
+      if (!table || !view) return;
+      // The bars above the board are sized in cqw, which counts the view's
+      // vertical scrollbar: tell them its width so they end inside the view
+      // (they made a 10px sideways scroll on their own, 2026-12-10).
+      view.style.setProperty("--momx-vscroll", Math.max(0, view.offsetWidth - view.clientWidth) + "px");
+      const style = panel ? window.getComputedStyle(panel) : null;
+      const pad = style ? (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0) : 0;
+      const borders = box.offsetWidth - box.clientWidth;
+      const zoom = fitZoom(table.offsetWidth + borders, view.clientWidth - pad - 1, window.innerWidth);
+      const next = zoom === 1 ? "" : String(zoom);
+      if (box.style.zoom !== next) {
+        box.style.zoom = next;
+        box.style.width = zoom === 1 ? "" : "max-content";
+      }
+      box.dataset.fit = String(zoom);
+    };
+    write();
+    if (typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(() => write());
+    if (view) observer.observe(view);
+    const table = box.querySelector(":scope > table");
+    if (table) observer.observe(table);
+    seen.observer = observer;
+  });
+  useEffect(() => () => {
+    // Forget the box too, so a remount (React's dev double-mount included)
+    // measures and watches it again instead of finding it "already seen".
+    if (watched.current.observer) watched.current.observer.disconnect();
+    watched.current = { box: null, observer: null };
+  }, []);
+  return boxRef;
+}
+
+// The Fresh column's width (momxFitWidth.js): one CSS variable on the page,
+// so the Live board and History share it; the header's right-edge handle
+// drags it and the width is saved when the drag ends.
+function useFreshWidth() {
+  const [width, setWidth] = useState(() => readFreshWidth());
+  useLayoutEffect(() => {
+    document.documentElement.style.setProperty("--momx-fresh-w", width + "px");
+  }, [width]);
+  const startDrag = useCallback((event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const handle = event.currentTarget;
+    const box = handle.closest(".momx-table-scroll");
+    const zoom = Number(box && box.dataset.fit) || 1;
+    const startX = event.clientX;
+    const startWidth = width;
+    let last = startWidth;
+    if (handle.setPointerCapture && event.pointerId != null) {
+      try { handle.setPointerCapture(event.pointerId); } catch { /* old browser */ }
+    }
+    const move = (e) => {
+      last = draggedFreshWidth(startWidth, e.clientX - startX, zoom);
+      setWidth(last);
+    };
+    const end = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", end);
+      handle.removeEventListener("pointercancel", end);
+      writeFreshWidth(last);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", end);
+  }, [width]);
+  return startDrag;
+}
+
+// The drag handle on the Fresh header's right edge. Stops its own clicks so a
+// resize never sorts the column or starts a column move.
+function FreshResizeHandle({ onPointerDown }) {
+  const stop = (event) => event.stopPropagation();
+  return (
+    <span
+      className="momx-col-resize"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Drag to make the Fresh column wider or narrower"
+      title="Drag to resize"
+      draggable={false}
+      onPointerDown={onPointerDown}
+      onMouseDown={stop}
+      onClick={stop}
+      onDragStart={(event) => { event.preventDefault(); event.stopPropagation(); }}
+    />
+  );
+}
 
 // Column order is the trader's window, left to right. The RVOL band is
 // deliberately SPLIT by the High/Low column and the SKIT band by Quote Trend -
@@ -3841,6 +3954,7 @@ const MomxHistorySection = memo(function MomxHistorySection({ onOpenSnapshot, on
   // Frozen Symbol | Time | Setup block (usePinnedColumns): offsets are CSS
   // variables on the table, so the memo'd rows never re-render for them.
   const historyPin = usePinnedColumns(historyColumnList);
+  const historyFitRef = useFitBoardZoom();
   const historyColumnGroups = useMemo(
     () => columnGroupSpans(historyColumnList, historyPin.pinned),
     [historyColumnList, historyPin.pinned],
@@ -4347,7 +4461,7 @@ const MomxHistorySection = memo(function MomxHistorySection({ onOpenSnapshot, on
         </p>
       ) : null}
 
-      <div className="momx-table-scroll">
+      <div className="momx-table-scroll" ref={historyFitRef}>
         <table ref={historyPin.tableRef} className="momx-table momx-history-table" {...historyPin.tableAttrs}>
           <thead>
             <tr className="momx-group-row">
@@ -4468,13 +4582,14 @@ const TIME_LINK_STYLE = Object.freeze({
 });
 
 export const MomxDayTable = memo(function MomxDayTable({ rows, onOpenTime, dataTick = 0 }) {
-  const [columnLayout] = useState(() => readStoredLayout(MOMX_COLUMN_KEYS));
+  const [columnLayout] = useState(() => readStoredLayout(MOMX_COLUMN_KEYS, MOMX_DEFAULT_HIDDEN_KEYS));
   const columns = useMemo(() => applyLayout(MOMX_HISTORY_COLUMNS, columnLayout), [columnLayout]);
   const pin = usePinnedColumns(columns);
+  const dayFitRef = useFitBoardZoom();
   const groups = useMemo(() => columnGroupSpans(columns, pin.pinned), [columns, pin.pinned]);
   const entries = useMemo(() => observeConfirmationHistory(annotateChanges(flattenHistoryRows(rows))), [rows]);
   return (
-    <div className="momx-table-scroll">
+    <div className="momx-table-scroll" ref={dayFitRef}>
       <table ref={pin.tableRef} className="momx-table momx-history-table momx-day-table" {...pin.tableAttrs}>
         <thead>
           <tr className="momx-group-row">
@@ -4818,7 +4933,7 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
   useEffect(() => { writeStoredShowTime(showTimeColumn); }, [showTimeColumn]);
   // Column order and show/hide (the Columns button), saved per device. One
   // layout for the Live board and the History table.
-  const [columnLayout, setColumnLayout] = useState(() => readStoredLayout(MOMX_COLUMN_KEYS));
+  const [columnLayout, setColumnLayout] = useState(() => readStoredLayout(MOMX_COLUMN_KEYS, MOMX_DEFAULT_HIDDEN_KEYS));
   const [columnsOpen, setColumnsOpen] = useState(false);
   useEffect(() => { writeStoredLayout(columnLayout); }, [columnLayout]);
   const [showIndustries, setShowIndustries] = useState(readStoredShowIndustries);
@@ -4861,6 +4976,10 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
   // Frozen Symbol | Setup | Time block (usePinnedColumns): offsets are CSS
   // variables on the table, so the memo'd rows never re-render for them.
   const livePin = usePinnedColumns(liveColumnList);
+  // Every column on screen on a desktop (useFitBoardZoom / momxFitWidth.js).
+  const liveFitRef = useFitBoardZoom();
+  const startFreshResize = useFreshWidth();
+  const otherSideFitRef = useFitBoardZoom();
   const liveColumnGroups = useMemo(
     () => columnGroupSpans(liveColumnList, livePin.pinned),
     [liveColumnList, livePin.pinned],
@@ -7556,7 +7675,7 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
             columns={MOMX_COLUMNS}
             layout={columnLayout}
             onChange={setColumnLayout}
-            onReset={() => setColumnLayout(defaultLayout(MOMX_COLUMN_KEYS))}
+            onReset={() => setColumnLayout(defaultLayout(MOMX_COLUMN_KEYS, MOMX_DEFAULT_HIDDEN_KEYS))}
             onClose={() => setColumnsOpen(false)}
           />
         ) : null}
@@ -8064,7 +8183,7 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
           topStars={topRankN ? topRankStars : null}
         />
       ) : (
-      <div className="momx-table-scroll">
+      <div className="momx-table-scroll" ref={liveFitRef}>
         <table ref={livePin.tableRef} className="momx-table" {...livePin.tableAttrs}>
           <thead>
             <tr className="momx-group-row">
@@ -8141,6 +8260,7 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
                         {active ? (
                           <span className="momx-sort-arrow">{sort.direction === "asc" ? "▲" : "▼"}</span>
                         ) : null}
+                        {column.kind === "fresh" ? <FreshResizeHandle onPointerDown={startFreshResize} /> : null}
                       </>
                     )}
                   </th>
@@ -8225,7 +8345,7 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
               testId="momx-phone-board-other"
             />
           ) : (
-          <div className="momx-table-scroll">
+          <div className="momx-table-scroll" ref={otherSideFitRef}>
             <table className="momx-table momx-other-side-table">
               <thead>
                 <tr className="momx-head-row">

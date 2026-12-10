@@ -114,7 +114,7 @@ test("the sheet draws the real History table: no second copy of the columns", ()
   assert.doesNotMatch(source, /MomxHistoryRow|columns:\s*\[/);
   const table = panel.slice(panel.indexOf("export const MomxDayTable"), panel.indexOf("export function loadMomxDayData"));
   assert.match(table, /applyLayout\(MOMX_HISTORY_COLUMNS, columnLayout\)/);
-  assert.match(table, /readStoredLayout\(MOMX_COLUMN_KEYS\)/);
+  assert.match(table, /readStoredLayout\(MOMX_COLUMN_KEYS, MOMX_DEFAULT_HIDDEN_KEYS\)/); // the board's own layout, Record hidden (2026-12-10)
   assert.match(table, /<MomxHistoryRow /);
   assert.match(table, /observeConfirmationHistory\(annotateChanges\(flattenHistoryRows\(rows\)\)\)/);
 });

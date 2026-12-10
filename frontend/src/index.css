@@ -17227,7 +17227,7 @@ button.avatar {
 .momx-scanner-panel > :not(.momx-table-scroll, .momx-other-side) {
   position: sticky;
   left: var(--momx-gutter);
-  max-width: calc(100cqw - 2 * var(--momx-gutter));
+  max-width: calc(100cqw - 2 * var(--momx-gutter) - var(--momx-vscroll, 0px));
 }
 /* The Mag7 other-side table (2026-11-16) lines up with the board and pans
    sideways with it; only its title stays pinned like the widgets above. */
@@ -17235,7 +17235,7 @@ button.avatar {
 .momx-scanner-panel > .momx-other-side > .momx-phone-board {
   position: sticky;
   left: var(--momx-gutter);
-  max-width: calc(100cqw - 2 * var(--momx-gutter));
+  max-width: calc(100cqw - 2 * var(--momx-gutter) - var(--momx-vscroll, 0px));
 }
 
 .momx-scanner-panel .momx-table {
@@ -21433,6 +21433,43 @@ body:has(.oi-chart-scrollbar) .auto-alert-toast { bottom: 40px; }
   text-align: left;
   color: #9fd8ff;
 }
+
+/* Fresh has a set width (2026-12-10, momxFitWidth.js): the text wraps inside
+   it instead of widening the board, and the header's right-edge handle drags
+   it (--momx-fresh-w, saved). */
+.momx-scanner-panel .momx-table th[data-col="fresh"],
+.momx-scanner-panel .momx-table td[data-col="fresh"] {
+  width: var(--momx-fresh-w, 180px);
+  min-width: var(--momx-fresh-w, 180px);
+  max-width: var(--momx-fresh-w, 180px);
+}
+.momx-scanner-panel .momx-table td[data-col="fresh"] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+.momx-scanner-panel .momx-table .momx-head-row th[data-col="fresh"] { position: sticky; }
+.momx-scanner-panel .momx-col-resize {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  z-index: 2;
+  width: 9px;
+  height: 100%;
+  cursor: col-resize;
+  touch-action: none;
+}
+.momx-scanner-panel .momx-col-resize::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: 3px;
+  border-radius: 2px;
+  background: rgba(155, 238, 245, 0.35);
+}
+.momx-scanner-panel .momx-col-resize:hover::after { background: #9beef5; }
 
 /* Why panel - reuses the FILTERS dialog shell (.momx-filters*). */
 .momx-grade-why { width: min(520px, 94vw); }

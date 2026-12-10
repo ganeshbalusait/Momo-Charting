@@ -110,11 +110,15 @@ export function usePinnedColumns(columns) {
       });
     const write = () => {
       const ths = heads();
+      // offsetWidth, not the on-screen width: the board may be drawn smaller
+      // to fit the screen (CSS zoom, 2026-12-10), and the offsets are in the
+      // table's own px. A zoom change resizes nothing here, so an on-screen
+      // width measured before it went stale and Symbol slid over Industry.
       let offset = 0;
       for (let i = 0; i < PIN_SLOTS; i += 1) {
         if (i < keys.length) {
           table.style.setProperty("--momx-pin-" + i, offset + "px");
-          offset += ths[i] ? ths[i].getBoundingClientRect().width : 0;
+          offset += ths[i] ? ths[i].offsetWidth : 0;
         } else {
           table.style.removeProperty("--momx-pin-" + i);
         }
@@ -127,7 +131,12 @@ export function usePinnedColumns(columns) {
     seen.observer = observer;
   });
   useEffect(() => () => {
+    // Forget the table too (2026-12-10): React's dev double-mount ran this
+    // cleanup, and the next layout pass found the table "already seen" and
+    // never watched it again - Symbol kept the offset of an empty Industry
+    // column (57px) and slid over it once the rows filled Industry in.
     if (watched.current.observer) watched.current.observer.disconnect();
+    watched.current = { table: null, signature: null, observer: null };
   }, []);
 
   const pinIndex = useMemo(() => new Map(pinned.slice(0, PIN_SLOTS).map((key, i) => [key, i])), [pinned]);
