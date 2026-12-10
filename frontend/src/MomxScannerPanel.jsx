@@ -119,6 +119,7 @@ import {
   jevRecordTag,
   setRuleRecord,
   selectedSetupRules,
+  hotPick,
 } from "./momxFilters.js";
 
 import MomxGradeWhy from "./MomxGradeWhy.jsx";
@@ -2923,7 +2924,15 @@ const MomxRow = memo(function MomxRow({ row, isNew, showNewTag, sinceLabel, live
                   <Newspaper size={11} aria-hidden="true" />
                 </button>
               ) : null}
-              {hotLeaderRank(row) ? (
+              {hotPick(row) ? (
+                <span
+                  className="momx-hot-symbol is-pick"
+                  data-testid="momx-hot-pick"
+                  title={hotPick(row).title}
+                >
+                  {hotPick(row).text}
+                </span>
+              ) : hotLeaderRank(row) ? (
                 <span
                   className="momx-hot-symbol"
                   title={"#" + hotLeaderRank(row) + " stock of the HOT " + (row.industry || "") + " sector right now (top 5 by % today). Where money is going - not a tested buy signal on its own."}
@@ -3237,6 +3246,11 @@ const MomxPhoneCard = memo(function MomxPhoneCard({ row, nowMs, bolt, isNew, sho
           {summary.industry}
         </span>
         {topStar ? <span className="momx-top-star" data-testid="momx-top-star" aria-label="In the top of this board now">★</span> : null}
+        {hotPick(row) ? (
+          <span className="momx-hot-symbol is-pick" data-testid="momx-hot-pick" title={hotPick(row).title} aria-label={hotPick(row).title}>
+            {hotPick(row).text}
+          </span>
+        ) : null}
         <MomxSymbolLink className={"momx-symbol momx-phone-symbol is-" + (summary.tone || "flat")} symbol={summary.symbol} />
         <span className="momx-phone-hl">{hlBlock(row && row.highLow)}</span>
         {summary.skittles.map((cell) => (
@@ -3420,7 +3434,15 @@ const MomxHistoryRow = memo(function MomxHistoryRow({ entry, newsTime, onOpenSna
                   <Newspaper size={11} aria-hidden="true" />
                 </span>
               ) : null}
-              {hotLeaderRank(row) ? (
+              {hotPick(row) ? (
+                <span
+                  className="momx-hot-symbol is-pick"
+                  data-testid="momx-hot-pick"
+                  title={hotPick(row).title}
+                >
+                  {hotPick(row).text}
+                </span>
+              ) : hotLeaderRank(row) ? (
                 <span
                   className="momx-hot-symbol"
                   title={"#" + hotLeaderRank(row) + " stock of the HOT " + (row.industry || "") + " sector right now (top 5 by % today). Where money is going - not a tested buy signal on its own."}

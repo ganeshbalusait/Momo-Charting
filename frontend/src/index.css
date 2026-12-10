@@ -22271,6 +22271,12 @@ body:has(.oi-chart-scrollbar) .auto-alert-toast { bottom: 40px; }
   font-size: 11px;
   line-height: 1;
 }
+/* 🔥1 / 🔥2 (2026-12-09): the hot sector's fixed picks, number in bold orange. */
+.momx-scanner-panel .momx-hot-symbol.is-pick {
+  font-weight: 700;
+  color: #fb923c;
+  white-space: nowrap;
+}
 
 /* MARKET TURN tag (2026-09-25): white-on-teal, one of the 5 strongest names
    when SPY reclaimed VWAP after the morning dip. */

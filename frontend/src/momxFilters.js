@@ -444,7 +444,7 @@ export const STRATEGY_RULES = Object.freeze({
     "Exit at the target, at -50% on the option, or at the close",
   // The chart's own arrows (momx/chart_signals.py runs the chart's calculator).
   chart: "the chart printed a CALL2H (last 2 hours) or CALL4H (last 4 hours) arrow - the same arrows as your chart; the time is the chart candle, ET",
-  hotLead: "The two strongest stocks (up and above VWAP) of a 🔥 hot sector, fixed when the sector lit (09:35-11:00 ET). CAUTION: in the careful all-day back-test the single #1 stock lost about half the time - the hot sector's GROUP of rising stocks is the reliable signal (45% win, 25% loss), not one name. Best used together with GO / OPT",
+  hotLead: "The two strongest stocks of a 🔥 hot sector, fixed for the day when the sector lit (from 09:35 ET). Back-test Nov 9 - Dec 8 (21 days, real option prices): calls on 🔥#1 / 🔥#2 bought at 09:40 and sold at 11:00 beat random calls (+14.7% vs +0.5% without the two biggest days); HELD TO THE CLOSE they did no better than random. One month only - not proven: be out by 11:00",
   solo: "Big money in ONE stock (09:45-11:00 ET): volume 5-20x its normal for that time of day, up 1%+, above VWAP and the 09:30 close, $5+, while its sector is not moving. Sep 1-23: 57% ran +4%, but about half gave it back by the close - a fast mover, take profit into strength",
   bestHot: "Best setups (GO, or OPT before 10:00) whose industry is a 🔥 HOT sector today - up to 2 sectors, picked between 09:35 and 11:00 ET by one score (how much of it is up and above VWAP + how fast its 3-day lead over SPY is growing). Back-test Sep 1-23: GO in a hot sector won 4 of 6 - a small sample; plain Best setups is the tested everyday choice",
   newsMomo: "His order (2026-09-24): the AI reads the news first and finds it POSITIVE (medium or high confidence), then 5m momentum is Building or Extended, then the letter is A+ or A. Not back-tested yet - the AI reads started 2026-09-25",
@@ -1368,8 +1368,26 @@ export let MOMX_SIMPLE_SETUP = true;
 export function setMomxSimpleSetup(on) {
   MOMX_SIMPLE_SETUP = Boolean(on);
 }
-const SIMPLE_KEEP = (t) => ["bolt", "go", "go-rvol-macd", "go-rvol-macd-bear", "mxaplus", "warn", "adx", "skit", "rvol", "dayline", "dayreclaim", "dayline100", "sqzmom", "sqzmom-bear", "momflip", "momflip-bear", "zsrule", "abvx", "sector", "chartsqz", "ai"].includes(t.key)
+const SIMPLE_KEEP = (t) => ["bolt", "go", "go-rvol-macd", "go-rvol-macd-bear", "mxaplus", "warn", "adx", "skit", "rvol", "dayline", "dayreclaim", "dayline100", "sqzmom", "sqzmom-bear", "momflip", "momflip-bear", "zsrule", "abvx", "sector", "chartsqz", "ai", "hotlead"].includes(t.key)
   || t.key.startsWith("sqzfire-") || t.key.startsWith("chart-") || (t.key === "rank" && t.text === "⭐1");
+/**
+ * 🔥#1 / 🔥#2 for the Symbol column (his ask 2026-12-09): the hot sector's two
+ * strongest names fixed when the sector lit - the pick the Nov 9-Dec 8 back-test
+ * liked - as {rank, sector, clock, text, title}, or null.
+ */
+export function hotPick(row) {
+  const lead = row && row.hotLeader && Number.isFinite(Number(row.hotLeader.rank)) ? row.hotLeader : null;
+  if (!lead || Number(lead.rank) < 1) return null;
+  const rank = Number(lead.rank);
+  const sector = String(lead.sector || "");
+  const clock = etClock(lead.at);
+  return {
+    rank, sector, clock,
+    text: "🔥" + rank,
+    title: "🔥#" + rank + " of today's hot " + (sector || "") + " sector" + (clock ? " (picked when it lit at " + clock + " ET)" : "") +
+      ". Fixed for the day. Back-test: sold by 11:00 it beat random; held to the close it did not.",
+  };
+}
 /** The first fresh setup tag on this row ({key, text, atMs, ...}), or null. */
 export function freshAlert(row, nowMs = Date.now()) {
   if (!row) return null;

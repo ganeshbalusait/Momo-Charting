@@ -301,3 +301,36 @@ test("Record column leads with the OVERALL similar-trades win % and its reliabil
   assert.match(rec.title, /no better than a coin flip/);
   assert.equal(f.recordCell({ symbol: "Q" }), null);
 });
+
+// 🔥#1 / 🔥#2 back in the simple Setup column and the Symbol column (his ask
+// 2026-12-09, after the Nov 9-Dec 8 back-test: calls on the two picks sold by
+// 11:00 beat random; the rest of the hot sector did not).
+import { hotPick } from "./momxFilters.js";
+
+test("simple mode keeps the hot sector's 🔥#1 / 🔥#2 tag", () => {
+  setMomxSimpleSetup(true);
+  const lit = "2026-12-09T09:35:49-05:00";
+  const mara = { symbol: "MARA", industry: "Crypto", pctChange: 10.1, hotLeader: { rank: 1, sector: "Crypto", at: lit, pct: 10.67 } };
+  const tag = strategyTags(mara, Date.parse("2026-12-09T09:45:00-05:00")).find((t) => t.key === "hotlead");
+  assert.ok(tag, "the tag survives the simple filter");
+  assert.equal(tag.text, "🔥#1 Crypto");
+  assert.match(tag.title, /lit at 09:35 ET/);
+  assert.match(tag.title, /11:00/, "the rule text says to be out by 11:00");
+  const plain = { symbol: "RIOT", industry: "Crypto", pctChange: 4 };
+  assert.equal(strategyTags(plain, Date.parse("2026-12-09T09:45:00-05:00")).some((t) => t.key === "hotlead"), false);
+});
+
+test("hotPick: 🔥1 / 🔥2 for the Symbol column, nothing for other rows", () => {
+  const pick = hotPick({ symbol: "SBET", hotLeader: { rank: 2, sector: "Capital Markets", at: "2026-12-09T09:36:38-05:00" } });
+  assert.equal(pick.text, "🔥2");
+  assert.equal(pick.rank, 2);
+  assert.equal(pick.clock, "09:36");
+  assert.match(pick.title, /^🔥#2 of today's hot Capital Markets sector \(picked when it lit at 09:36 ET\)/);
+  assert.match(pick.title, /held to the close it did not/);
+  assert.equal(hotPick({ symbol: "X" }), null);
+  assert.equal(hotPick({ symbol: "X", hotLeader: null }), null);
+  assert.equal(hotPick({ symbol: "X", hotLeader: { rank: "?" } }), null);
+  assert.equal(hotPick(null), null);
+  // A leader stamp without a time still shows the rank.
+  assert.equal(hotPick({ symbol: "Y", hotLeader: { rank: 1, sector: "Quantum" } }).title.startsWith("🔥#1 of today's hot Quantum sector."), true);
+});

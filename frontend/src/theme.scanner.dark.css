@@ -1234,6 +1234,10 @@
   color: #67e8f9;
 }
 
+:root:not([data-theme="light"])[data-agx-skin~="scanner"] .momx-scanner-panel .momx-hot-symbol.is-pick {
+  color: #fb923c;
+}
+
 :root:not([data-theme="light"])[data-agx-skin~="scanner"] :is(.momx-scanner-panel, .momx-setup-picker) .momx-strategy-tag[data-testid="momx-strategy-tag-turn"] {
   color: #f0fdfa;
 }
