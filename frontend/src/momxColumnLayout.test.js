@@ -15,6 +15,9 @@ import {
   effectiveSort,
   nextSortState,
   NO_SORT,
+  HL_BOLT_SORT,
+  liveNextSort,
+  liveSavedSort,
   moveKey,
   moveKeyTo,
   normalizeLayout,
@@ -399,4 +402,32 @@ test("header clicks cycle high-to-low, low-to-high, then NO SORT", () => {
   assert.equal(nextSortState({ key: "time", direction: "desc" }, { key: "time" }, "asc"), NO_SORT);
   // NO SORT survives the hidden-column fallback instead of snapping back.
   assert.equal(effectiveSort(NO_SORT, [hl], { key: "highLow", direction: "desc" }), NO_SORT);
+});
+
+test("live board: no column sorted means H/L, never a blank 'no sort' (his rule 2026-12-09)", () => {
+  const hl = { key: "highLow", kind: "bar" };
+  const pct = { key: "pctChange", kind: "cell" };
+  const bull = { key: "highLow", direction: "desc" };
+  const bear = { key: "highLow", direction: "asc" };
+  // Bull H/L only flips high-first <-> low-first.
+  let s = liveNextSort(bull, hl, bull);
+  assert.deepEqual(s, { key: "highLow", direction: "asc" });
+  assert.equal(liveNextSort(s, hl, bull), bull);
+  // Bear starts low-first and flips the other way.
+  s = liveNextSort(bear, hl, bear);
+  assert.deepEqual(s, { key: "highLow", direction: "desc" });
+  assert.equal(liveNextSort(s, hl, bear), bear);
+  // Another column: high, low, then back to H/L (not "no sort").
+  s = liveNextSort(bull, pct, bull);
+  assert.deepEqual(s, { key: "pctChange", direction: "desc" });
+  s = liveNextSort(s, pct, bull);
+  assert.deepEqual(s, { key: "pctChange", direction: "asc" });
+  assert.equal(liveNextSort(s, pct, bull), bull);
+  assert.equal(liveNextSort(liveNextSort(liveNextSort(bear, pct, bear), pct, bear), pct, bear), bear);
+  // A saved old "no sort" opens on H/L; the ticked H/L⚡ box is kept.
+  assert.equal(liveSavedSort({ key: null, direction: "none" }, bull), bull);
+  assert.equal(liveSavedSort({ key: null, direction: "none" }, bear), bear);
+  assert.equal(liveSavedSort({ key: null, direction: "none", bolt: true }, bull), HL_BOLT_SORT);
+  assert.deepEqual(liveSavedSort({ key: "pctChange", direction: "asc" }, bull), { key: "pctChange", direction: "asc" });
+  assert.equal(liveSavedSort(null, bull), bull);
 });

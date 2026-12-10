@@ -132,7 +132,9 @@ import {
   defaultLayout,
   effectiveSort,
   nextSortState,
-  NO_SORT,
+  liveNextSort,
+  liveSavedSort,
+  HL_BOLT_SORT,
   readStoredLayout,
   writeStoredLayout,
 } from "./momxColumnLayout.js";
@@ -4867,10 +4869,10 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
   // high on top), per the trader (2026-08-28, "keep high/low sort by default").
   // MOMX_DEFAULT_SORT stays the generic sortRows fallback (%chg); this is only
   // the panel's initial view, and clicking any header still re-sorts.
-  const [liveSort, setLiveSort] = useState(() => readScannerSort("live:" + direction, [...MOMX_LIVE_COLUMN_BY_KEY.keys()], bear ? MOMX_BEAR_DEFAULT_SORT : MOMX_LIVE_DEFAULT_SORT));
+  const [liveSort, setLiveSort] = useState(() => liveSavedSort(readScannerSort("live:" + direction, [...MOMX_LIVE_COLUMN_BY_KEY.keys()], bear ? MOMX_BEAR_DEFAULT_SORT : MOMX_LIVE_DEFAULT_SORT), bear ? MOMX_BEAR_DEFAULT_SORT : MOMX_LIVE_DEFAULT_SORT));
   // Each side restores its own chosen column; untouched boards default to H/L.
   useEffect(() => {
-    setLiveSort(readScannerSort("live:" + direction, [...MOMX_LIVE_COLUMN_BY_KEY.keys()], bear ? MOMX_BEAR_DEFAULT_SORT : MOMX_LIVE_DEFAULT_SORT));
+    setLiveSort(liveSavedSort(readScannerSort("live:" + direction, [...MOMX_LIVE_COLUMN_BY_KEY.keys()], bear ? MOMX_BEAR_DEFAULT_SORT : MOMX_LIVE_DEFAULT_SORT), bear ? MOMX_BEAR_DEFAULT_SORT : MOMX_LIVE_DEFAULT_SORT));
   }, [bear, direction]);
   // The NEWS view keeps its OWN order - newest headline first - so pressing
   // NEWS does not disturb whatever he sorted the live board by, and unpressing
@@ -6653,16 +6655,19 @@ function MomxScannerPanel({ initialList = null, embedded = false, background = f
   const onSort = useCallback((column) => {
     if (!column.sortable) return;
     // desc -> asc -> NO SORT (names: asc -> desc -> no sort); momxColumnLayout.
-    const next = nextSortState(rawSort, column);
+    // The live board never rests on "no sort": it goes back to H/L (his rule
+    // 2026-12-09, "Until other columns are sort then H/L sort default").
+    const next = newsOnly ? nextSortState(rawSort, column)
+      : liveNextSort(rawSort, column, bear ? MOMX_BEAR_DEFAULT_SORT : MOMX_LIVE_DEFAULT_SORT);
     writeScannerSort(newsOnly ? "news" : "live:" + direction, next);
     setSort(next);
-  }, [setSort, rawSort, newsOnly, direction]);
+  }, [setSort, rawSort, newsOnly, direction, bear]);
 
   // The H/L⚡ box is "no column sort" (H/L⚡ is the default order then):
   // ticking it clears the column sort; unticking restores the board default.
   const hlSort = !bear && !newsOnly && sort.direction === "none";
   const setHlSort = useCallback((on) => {
-    const next = on ? NO_SORT : (bear ? MOMX_BEAR_DEFAULT_SORT : MOMX_LIVE_DEFAULT_SORT);
+    const next = on ? HL_BOLT_SORT : (bear ? MOMX_BEAR_DEFAULT_SORT : MOMX_LIVE_DEFAULT_SORT);
     writeScannerSort("live:" + direction, next);
     setLiveSort(next);
   }, [bear, direction]);

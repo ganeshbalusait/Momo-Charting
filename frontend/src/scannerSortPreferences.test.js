@@ -32,3 +32,10 @@ test("explicit no-sort survives while invalid preferences fall back safely",()=>
  assert.equal(readScannerSort("live:bull",keys,fallback,blocked),fallback);
  assert.doesNotThrow(()=>writeScannerSort("live:bull",fallback,blocked));
 });
+test("the H/L⚡ box's no-sort keeps its marker; a plain no-sort does not gain one",()=>{
+ const storage=store();
+ writeScannerSort("live:bull",{key:null,direction:"none",bolt:true},storage);
+ assert.deepEqual(readScannerSort("live:bull",keys,fallback,storage),{key:null,direction:"none",bolt:true});
+ writeScannerSort("live:bull",{key:null,direction:"none"},storage);
+ assert.deepEqual(readScannerSort("live:bull",keys,fallback,storage),{key:null,direction:"none"});
+});

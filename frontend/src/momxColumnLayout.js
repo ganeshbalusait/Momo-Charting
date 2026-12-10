@@ -227,6 +227,29 @@ export function nextSortState(current, column, firstDirection) {
   return NO_SORT;
 }
 
+// The H/L⚡ sort box is the ONE "no column sort" the live board keeps: it is
+// saved with bolt:true so it can be told apart from an old no-sort state.
+export const HL_BOLT_SORT = Object.freeze({ key: null, direction: "none", bolt: true });
+
+/**
+ * Live board header click (his rule 2026-12-09: "Until other columns are
+ * sort then H/L sort default, make it hard"). Same cycle as nextSortState,
+ * but where that would leave NO sort the board goes back to its H/L default
+ * (bull high first, bear low first). The H/L column itself only flips
+ * between its two directions, starting from the board's default direction.
+ */
+export function liveNextSort(current, column, defaultSort) {
+  const isDefault = Boolean(column && defaultSort && column.key === defaultSort.key);
+  const next = nextSortState(current, column, isDefault ? defaultSort.direction : undefined);
+  return next.direction === "none" ? defaultSort : next;
+}
+
+/** A saved live sort: an old plain no-sort reads as the H/L default; the H/L⚡ box stays. */
+export function liveSavedSort(saved, defaultSort) {
+  if (saved && saved.direction === "none") return saved.bolt ? HL_BOLT_SORT : defaultSort;
+  return saved || defaultSort;
+}
+
 export function effectiveSort(sort, visibleColumns, defaultSort) {
   if (sort && typeof sort === "object" && sort.direction === "none") return NO_SORT;
   const columns = Array.isArray(visibleColumns) ? visibleColumns : [];
