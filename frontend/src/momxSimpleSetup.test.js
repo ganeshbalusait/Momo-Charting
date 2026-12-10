@@ -352,3 +352,19 @@ test("two Skittles pills in one row get different React keys (the duplicate 'ski
   // Two identical pills still differ by position.
   assert.notEqual(setupTagKey(pills[0], 0), setupTagKey(pills[0], 1));
 });
+
+test("two squeeze-flame pills in one row get different React keys (the duplicate 'chartsqz' key warning, 2026-12-10)", async () => {
+  const f = await import("./momxFilters.js");
+  const row = { symbol: "MU", direction: "bull", chartSqueeze: [
+    { timeframe: "1h", at: "2026-10-09T09:00:00-04:00", seenAt: "2026-10-09T09:05:00-04:00" },
+    { timeframe: "4h", at: "2026-10-09T08:00:00-04:00", seenAt: "2026-10-09T09:05:00-04:00" },
+  ] };
+  const pills = f.chartSqueezeTags(row, Date.parse("2026-10-09T09:31:00-04:00"));
+  assert.equal(pills.length, 2);
+  assert.ok(pills.every((p) => p.key === "chartsqz"));
+  const keys = pills.map((p, i) => setupTagKey(p, i));
+  assert.equal(new Set(keys).size, 2, keys.join(" / "));
+  // And on the whole Setup column of that row, no two pills share a key.
+  const all = f.strategyTags(row, Date.parse("2026-10-09T09:31:00-04:00")).map((t, i) => setupTagKey(t, i));
+  assert.equal(new Set(all).size, all.length, all.join(" / "));
+});

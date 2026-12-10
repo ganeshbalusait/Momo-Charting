@@ -1378,9 +1378,15 @@ const SIMPLE_KEEP = (t) => ["bolt", "go", "go-rvol-macd", "go-rvol-macd-bear", "
 // React key for one Setup tag. Most keys appear once per row, but Skittles
 // gives one "skit" pill per cross time and colour, so the key carries the
 // pill's text; the position only breaks a tie of two identical pills.
+// Tag kinds that can show more than one pill in a row: Skittles (one per
+// cross), the chart's arrow pills, and the chart's squeeze flames (one per
+// candle time - "🔥1h 2h 09:00" and "🔥4h 10:00" both keyed "chartsqz", the
+// duplicate-key warning of 2026-12-10).
+const REPEATING_TAG_KEYS = new Set(["skit", "chartsqz"]);
+
 export function setupTagKey(tag, index) {
   const key = String((tag && tag.key) || "tag");
-  return key === "skit" || key.startsWith("chart-") ? key + "|" + String((tag && tag.text) || "") + "|" + index : key;
+  return REPEATING_TAG_KEYS.has(key) || key.startsWith("chart-") ? key + "|" + String((tag && tag.text) || "") + "|" + index : key;
 }
 
 export function hotPick(row) {
