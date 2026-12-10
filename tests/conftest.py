@@ -229,3 +229,26 @@ def _guard_coverage_tests(request):
     from live_guard import network_guard, write_guard
     with network_guard(), write_guard():
         yield
+
+
+@pytest.fixture(autouse=True)
+def _no_stuck_method_copies_on_the_app_state():
+    """Clear method copies a test's patch left on the shared app state (2026-12-10).
+
+    monkeypatch.setattr(api_server.STATE, "<method>", fake) puts the original back as a BOUND method in
+    STATE's own __dict__ when the test ends. That copy then hides every later patch made on DashboardState
+    itself: test_chart_tail_rescue_api left the real _start_oi_finder_chart_refresh there, so
+    test_cov_charts-core_chart_route_api's recorder never saw the cold-ticker build and failed only in a
+    full run. Before each test, a bound copy of the class's own method is dropped (the method is unchanged).
+    It runs at the start, not the end, because monkeypatch's own undo runs after this fixture's teardown."""
+    import sys
+    module = sys.modules.get("api_server")
+    state = getattr(module, "STATE", None) if module is not None else None
+    own = getattr(state, "__dict__", None)
+    if own:
+        cls = type(state)
+        for name, value in list(own.items()):
+            func = getattr(value, "__func__", None)
+            if func is not None and getattr(value, "__self__", None) is state and cls.__dict__.get(name) is func:
+                own.pop(name, None)
+    yield

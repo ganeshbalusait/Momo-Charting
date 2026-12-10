@@ -46,11 +46,14 @@ def test_an_evicted_charts_background_refresh_is_saved_and_served(tmp_path, monk
     for name in ("_chart_payload_has_twenty_year_four_hour_archive",
                  "_chart_payload_has_multi_timeframe_depth",
                  "_chart_payload_has_ready_ganesh_signals"):
-        monkeypatch.setattr(state, name, lambda payload: True)
+        monkeypatch.setattr(type(state), name, lambda self, payload: True)
     # The only thing that leaves the PC: the broker fetch behind a tail build.
-    monkeypatch.setattr(state, "_build_oi_finder_chart_payload", lambda *a, **k: dict(tail))
-    monkeypatch.setattr(state, "_upgrade_cached_ganesh_signal_tape", lambda *a, **k: None)
-    monkeypatch.setattr(state, "_start_oi_finder_chart_refresh", lambda *a, **k: None)
+    # Patched on the class: a patch on the shared STATE leaves the original behind as a bound copy that hides
+    # later tests' class patches (it broke test_cov_charts-core_chart_route_api in a full run, 2026-12-10).
+    cls = type(state)
+    monkeypatch.setattr(cls, "_build_oi_finder_chart_payload", lambda self, *a, **k: dict(tail))
+    monkeypatch.setattr(cls, "_upgrade_cached_ganesh_signal_tape", lambda self, *a, **k: None)
+    monkeypatch.setattr(cls, "_start_oi_finder_chart_refresh", lambda self, *a, **k: None)
 
     with running_api() as api:
         # Yesterday's finished chart is on disk; memory no longer holds it (evicted).
