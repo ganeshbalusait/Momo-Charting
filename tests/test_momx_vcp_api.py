@@ -22,6 +22,17 @@ import pytest
 from momx import ema_touch, feed
 from worker_harness import running_worker
 
+
+def _pin_clock(monkeypatch, at):
+    """Read the cache as of ``at``: the refresh is stamped with the test's
+    fixed day, and the 3-day staleness check would otherwise compare it with
+    the real clock and treat it as old once that day is 3 days past."""
+    class _Clock(ema_touch.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return at if tz is None else at.astimezone(tz)
+    monkeypatch.setattr(ema_touch, "datetime", _Clock)
+
 LISTS = "/api/momx-scanner/lists"
 
 
@@ -109,6 +120,7 @@ def test_refresh_fills_the_vcp_list_over_http(tmp_path, monkeypatch, vcp_scratch
 
     with running_worker(tmp_path, monkeypatch) as worker:
         _seed_watchlist(tmp_path)
+        _pin_clock(monkeypatch, datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc))
         summary = ema_touch.refresh(list(DAILY), now=datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc))
         status, body = worker.get(LISTS)
         board_status, board = worker.get("/api/momx-scanner?list=VCP%20Daily")

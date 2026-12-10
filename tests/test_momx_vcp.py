@@ -18,6 +18,17 @@ import pytest
 
 from momx import board, ema_touch, vcp
 
+
+def _pin_clock(monkeypatch, at):
+    """Read the cache as of ``at``: the refresh is stamped with the test's
+    fixed day, and the 3-day staleness check would otherwise compare it with
+    the real clock and treat it as old once that day is 3 days past."""
+    class _Clock(ema_touch.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return at if tz is None else at.astimezone(tz)
+    monkeypatch.setattr(ema_touch, "datetime", _Clock)
+
 # A 230-day rise from 50 to 100 (trend template passes), then a base:
 # 100 -> 86 (-14.7%), 98 -> 92 (-6.9%), 97.5 -> 93.6 (-4.8%), back to 96.
 BASE_POINTS = [100, 86, 98, 92, 97.5, 93.6, 96]
@@ -320,6 +331,7 @@ def test_refresh_stores_vcp_verdicts_volume_and_the_market_filter(lists_on, monk
         return {}
 
     monkeypatch.setattr(ema_touch, "_fetch", fake_fetch)
+    _pin_clock(monkeypatch, datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc))
     summary = ema_touch.refresh(["AAA"], now=datetime(2026, 12, 5, 15, 0, tzinfo=timezone.utc))
     assert "SPY" in seen["Daily"] and "QQQ" in seen["Daily"]       # the market filter's tickers ride along
     assert summary["vcp:Daily"] == 1
